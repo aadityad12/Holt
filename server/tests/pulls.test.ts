@@ -143,6 +143,49 @@ describe("the link of a pull request", () => {
   });
 });
 
+describe("an issue", () => {
+  const issue = {
+    title: "Widget\nfalls over",
+    state: "open",
+    user: by("ann"),
+    body: "It <b>falls</b>.",
+    created_at: "2026-12-01T10:00:00Z",
+    labels: [{ name: "bug" }, "help wanted", { name: null }],
+  };
+  const path = "/repos/octo/widgets/issues/7";
+
+  it("is read with what was said, and kept for a minute", async () => {
+    const t = follower(
+      github({ [path]: issue, [`${path}/comments`]: [comment(1, "bob", 13, "Same here.")] }),
+    );
+    const read = await t.service.issue("octo/widgets#7");
+    expect(read).toMatchObject({
+      key: "octo/widgets#7",
+      url: "https://github.com/octo/widgets/issues/7",
+      title: "Widget falls over",
+      state: "open",
+      labels: ["bug", "help wanted"],
+      messages_cut: false,
+    });
+    expect(read.messages.map(({ by, body }) => [by, body])).toEqual([
+      ["ann", "It <b>falls</b>."],
+      ["bob", "Same here."],
+    ]);
+    await t.service.issue("Octo/Widgets#7");
+    expect(t.fetchFn).toHaveBeenCalledTimes(2);
+    // An old answer is better than none while GitHub is away.
+    t.answers[path] = new Error("offline");
+    t.advance(61_000);
+    await expect(t.service.issue("octo/widgets#7")).resolves.toBe(read);
+    expect(t.fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it("says so when there is none", async () => {
+    const t = follower();
+    await expect(t.service.issue("octo/widgets#8")).rejects.toThrow("no such issue");
+  });
+});
+
 describe("reading GitHub", () => {
   it("sends the token to api.github.com only and follows no redirect", async () => {
     const t = await followed();

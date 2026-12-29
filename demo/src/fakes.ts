@@ -3,7 +3,14 @@
  * and sudo, tmux, GitHub, ntfy, the usage reader, the scout's text checker, ownerctl and the
  * LaTeX compiler. Each answers from the seed or says that the demo does not do it.
  */
-import type { ChangeDetail, ChangeFile, ChangesScope, WorkspaceStatus } from "@holt/shared";
+import type {
+  ChangeDetail,
+  ChangeFile,
+  ChangesScope,
+  FileContent,
+  SaveFileResponse,
+  WorkspaceStatus,
+} from "@holt/shared";
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -23,10 +30,11 @@ import { GithubProblem, type PullSource } from "../../server/src/scout/pulls/rea
 import type { SessionRunner } from "../../server/src/sessions/runner.js";
 import type { PtyFactory } from "../../server/src/terminal/pty.js";
 import type { UsageReader } from "../../server/src/usage/ingest.js";
+import type { FileEditor } from "../../server/src/workspaces/editor.js";
 import type { AgentctlRunner } from "../../server/src/workspaces/agentctl.js";
 import type { Clock } from "./clock.js";
 import { LOOPBACK } from "./listener.js";
-import type { SeedPull } from "./seed.js";
+import type { SeedPick, SeedPull } from "./seed.js";
 
 /** What every refused outside call says, so the screens show it. */
 export const NOTHING_SENT =
@@ -181,6 +189,50 @@ export function demoChangesInspector(changesOf: (dir: string) => readonly SeedCh
   };
 }
 
+/**
+ * The clones' files for the editor: what a chat changed as it is now, and the seed's few others
+ * of the repository. A save is kept in memory until the demo stops.
+ */
+export function demoFileEditor(
+  changesOf: (dir: string) => readonly SeedChange[],
+  others: readonly { repo: string; path: string; text: string }[],
+): FileEditor {
+  const saved = new Map<string, string>();
+  const textOf = (dir: string, path: string): string | undefined =>
+    saved.get(`${dir}\0${path}`) ??
+    changesOf(dir)
+      .find((change) => change.path === path && change.status !== "D")
+      ?.text.trimStart() ??
+    others.find((file) => file.path === path && sameRepo(dir, file.repo))?.text;
+  const sameRepo = (dir: string, repo: string) => dir.includes(repo.replace("/", "__"));
+  const read = async (dir: string, path: string): Promise<FileContent> => {
+    const text = textOf(dir, path);
+    return text === undefined
+      ? { state: "missing" }
+      : { state: "ok", version: sha256(text), text, read_only: null };
+  };
+  return {
+    read,
+    list: async (dir) => ({
+      state: "ok",
+      paths: [
+        ...new Set([
+          ...changesOf(dir).map((change) => change.path),
+          ...others.filter((file) => sameRepo(dir, file.repo)).map((file) => file.path),
+        ]),
+      ].sort(),
+      cut: false,
+    }),
+    save: async (dir, path, version, text): Promise<SaveFileResponse> => {
+      const before = await read(dir, path);
+      if (before.state !== "ok") return before;
+      if (before.version !== version) return { state: "conflict" };
+      saved.set(`${dir}\0${path}`, text);
+      return { state: "saved", version: sha256(text) };
+    },
+  };
+}
+
 /** `agentctl publish-preview`: the seed's commits on a fix branch, not pushed yet. */
 export function demoCloneInspector(
   previewOf: (dir: string) => Omit<ClonePreview, "head"> | undefined,
@@ -230,6 +282,7 @@ export function demoPullReader(
   pulls: readonly SeedPull[],
   author: string,
   clock: Clock,
+  picks: readonly SeedPick[] = [],
 ): PullSource {
   const found = (key: string): SeedPull => {
     const pull = pulls.find((entry) => entry.key.toLowerCase() === key.toLowerCase());
@@ -287,6 +340,32 @@ export function demoPullReader(
       files: found(key).file.map((file) => ({ ...file, old_path: null })),
       cut: false,
     }),
+    issue: async (key) => {
+      const pick = picks.find((entry) => entry.key.toLowerCase() === key.toLowerCase());
+      if (pick?.issue === undefined) throw new GithubProblem("missing", NOTHING_SENT);
+      const url = `https://github.com/${key.replace("#", "/issues/")}`;
+      return {
+        key,
+        url,
+        title: pick.issue.title,
+        state: "open",
+        labels: pick.issue.labels,
+        messages: pick.issue.message.map((message, index) => ({
+          id: `message-${index}`,
+          kind: "comment" as const,
+          by: message.by,
+          who: "person" as const,
+          at: clock.iso(message.at),
+          body: message.body.trim(),
+          cut: false,
+          url,
+          verdict: null,
+          code: null,
+        })),
+        messages_cut: false,
+        read_at: new Date().toISOString(),
+      };
+    },
     forget: () => undefined,
     close: () => undefined,
   };

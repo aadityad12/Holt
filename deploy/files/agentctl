@@ -61,6 +61,12 @@ Subcommands:
     delete-transcript <id8>         unlink <id8>.raw (fine when it is gone)
     changes <dir> <scope> [<id> <view>]
                                     print the clone's changes as JSON
+    file-list <dir>                 print the files of a clone as JSON, without
+                                    those git ignores
+    file-read <dir> <path>          print one file's text and version as JSON
+    file-write <dir> <path> <version> <size>
+                                    replace one existing file with <size> bytes of
+                                    stdin, if it still has <version>
     publish-preview <dir> [<base>]  print, as JSON, what Publish would send from
                                     that clone: branch, commits and diff
                                     against origin's base branch. Reads only
@@ -124,6 +130,8 @@ USAGE = (
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
     "agentctl changes <dir> <scope> [<file id> <view>] | "
+    "agentctl file-list <dir> | agentctl file-read <dir> <path> | "
+    "agentctl file-write <dir> <path> <version> <size> | "
     "agentctl publish-record <dir> <owner/repo> <login> <branch> <head> | "
     "agentctl usage-read <id8> <cursor>"
 )
@@ -1769,8 +1777,9 @@ def safe_switch_branch(name: str) -> bool:
     return not any(char in " ~^:?*[\\" or ord(char) < 32 or ord(char) == 127 for char in name)
 
 
-def replace_regular_file(dir_fd: int, name: str, data: bytes) -> None:
-    """Replaces a regular file in an open directory. A symlink is refused."""
+def replace_regular_file(dir_fd: int, name: str, data: bytes, mode: int | None = None) -> None:
+    """Replaces a regular file in an open directory. A symlink is refused. Without `mode`, the
+    new file has the mode of one git writes."""
     try:
         info = os.lstat(name, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -1784,6 +1793,8 @@ def replace_regular_file(dir_fd: int, name: str, data: bytes) -> None:
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view) :]
+            if mode is not None:
+                os.fchmod(fd, mode)
         finally:
             os.close(fd)
         os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
@@ -2360,6 +2371,164 @@ def cmd_changes(args: list[str], runner, root: str) -> int:
         answer = {"state": "clone_missing"}
     print(json.dumps(answer))
     return 0
+
+
+# --- the owner's editor -------------------------------------------------------
+
+MAX_EDIT_BYTES = 1024 * 1024
+MAX_LISTED_FILES = 20_000
+MAX_EDIT_PATH_CHARS = 1000
+FILE_VERSION = re.compile(r"[0-9a-f]{64}")
+
+
+def edit_path(path: str) -> list[str]:
+    """The parts of a path in the clone. Never one in .git, and never out of the clone."""
+    if len(path) > MAX_EDIT_PATH_CHARS or any(ord(char) < 32 or ord(char) == 127 for char in path):
+        raise ArgumentError("bad file path")
+    try:
+        return change_path(path)
+    except Failure as error:
+        raise ArgumentError("bad file path") from error
+
+
+def read_edit_file(fd: int) -> tuple[bytes | None, str]:
+    """What an open file holds and why it cannot be edited; "" when it can be."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        return None, "not_file"
+    if info.st_size > MAX_EDIT_BYTES:
+        return None, "too_large"
+    with open(f"/proc/self/fd/{fd}", "rb") as file:
+        data = file.read(MAX_EDIT_BYTES + 1)
+    if len(data) > MAX_EDIT_BYTES:
+        return None, "too_large"
+    return data, ""
+
+
+def cmd_file_list(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("file-list takes <dir>")
+    try:
+        with inspection_directory(root, args[0]) as (directory, clone_fd, git_fd, home):
+            git_dir = os.path.join(directory, ".git")
+            settings = read_settings(git_fd, git_dir)
+            with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+                clone = Clone(directory, clone_fd, shadow, pinned, home, runner, preserve_newlines=True)
+                listed = clone.run(
+                    "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"
+                ).stdout.split("\0")
+                gone = set(clone.run("ls-files", "-z", "--deleted").stdout.split("\0"))
+        paths = []
+        for path in listed:
+            # `--others` names a repository inside the clone as a folder.
+            if not path or path in gone or path.endswith("/"):
+                continue
+            try:
+                edit_path(path)
+            except ArgumentError:
+                continue
+            paths.append(path)
+        paths.sort()
+        answer = {
+            "state": "ok",
+            "paths": paths[:MAX_LISTED_FILES],
+            "cut": len(paths) > MAX_LISTED_FILES,
+        }
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
+    print(json.dumps(answer))
+    return 0
+
+
+def cmd_file_read(args: list[str], runner, root: str) -> int:
+    if len(args) != 2:
+        return fail("file-read takes <dir> <path>")
+    try:
+        edit_path(args[1])
+        with inspection_directory(root, args[0]) as (_, clone_fd, _, _):
+            with change_entry(clone_fd, args[1]) as fd:
+                if fd is None:
+                    answer = {"state": "missing"}
+                else:
+                    data, problem = read_edit_file(fd)
+                    if data is None:
+                        answer = {"state": problem}
+                    else:
+                        try:
+                            if b"\0" in data:
+                                raise ValueError
+                            answer = {
+                                "state": "ok",
+                                "version": hashlib.sha256(data).hexdigest(),
+                                "text": data.decode("utf-8"),
+                            }
+                        except ValueError:
+                            answer = {"state": "binary"}
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
+    print(json.dumps(answer))
+    return 0
+
+
+def cmd_file_write(args: list[str], runner, root: str) -> int:
+    """Replaces one file, for the owner's editor. It must be there and have the given version,
+    so nothing the agent wrote meanwhile is lost. No symlink is followed."""
+    if len(args) != 4 or not FILE_VERSION.fullmatch(args[2]) or not re.fullmatch(
+        r"0|[1-9][0-9]{0,8}", args[3]
+    ):
+        return fail("file-write takes <dir> <path> <version> <size>")
+    size = int(args[3])
+    if size > MAX_EDIT_BYTES:
+        return fail("the file is too large")
+    data = sys.stdin.buffer.read(size + 1)
+    if len(data) != size:
+        raise Failure("the text did not arrive whole")
+    try:
+        parts = edit_path(args[1])
+        with inspection_directory(root, args[0]) as (_, clone_fd, _, _):
+            answer = write_edit_file(clone_fd, parts, args[2], data)
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
+    print(json.dumps(answer))
+    return 0
+
+
+def write_edit_file(clone_fd: int, parts: list[str], version: str, data: bytes) -> dict:
+    name = parts[-1]
+    folder = os.dup(clone_fd)
+    try:
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, DIRECTORY_FLAGS, dir_fd=folder)
+                os.close(folder)
+                folder = child
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except (FileNotFoundError, NotADirectoryError):
+            return {"state": "missing"}
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                return {"state": "not_file"}
+            raise
+        try:
+            before, problem = read_edit_file(fd)
+            mode = stat.S_IMODE(os.fstat(fd).st_mode) & 0o777
+        finally:
+            os.close(fd)
+        if before is None:
+            return {"state": problem}
+        if hashlib.sha256(before).hexdigest() != version:
+            return {"state": "conflict"}
+        if before != data:
+            replace_regular_file(folder, name, data, mode)
+        return {"state": "saved", "version": hashlib.sha256(data).hexdigest()}
+    finally:
+        os.close(folder)
 
 
 def cmd_publish_record(args: list[str], runner, root: str) -> int:
@@ -3311,6 +3480,9 @@ COMMANDS = {
     "switch-default": cmd_switch_default,
     "publish-preview": cmd_publish_preview,
     "changes": cmd_changes,
+    "file-list": cmd_file_list,
+    "file-read": cmd_file_read,
+    "file-write": cmd_file_write,
     "publish-record": cmd_publish_record,
     "usage-read": cmd_usage_read,
     "usage-read-batch": cmd_usage_read_batch,

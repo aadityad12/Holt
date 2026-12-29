@@ -1,0 +1,1537 @@
+/* Scout on a wide screen: its own sidebar, dashboard and workbench. Holt's colours, but a
+   typeface and a density for reading code and issues all day. */
+
+/* Hanken Grotesk and JetBrains Mono, under the licences in styles/fonts. */
+@font-face {
+  font-family: "Hanken Grotesk";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../styles/fonts/hanken-grotesk-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Hanken Grotesk";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../styles/fonts/hanken-grotesk-latin-italic.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Hanken Grotesk";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../styles/fonts/hanken-grotesk-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("../styles/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+.app-shell.app-shell--scout {
+  --font: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-base: 0.875rem;
+  --text-read: 0.9375rem;
+  --text-sm: 0.8125rem;
+  --bar: 2.75rem;
+  --code-keyword: var(--accent);
+  --code-string: var(--green);
+  --code-number: var(--amber);
+  --code-type: var(--amber);
+  --code-name: var(--ink);
+
+  grid-template: auto var(--bar) 1fr / 16.5rem minmax(0, 1fr);
+  font-family: var(--font);
+  font-size: var(--text-base);
+}
+
+.app-shell.app-shell--scout[data-rail="closed"] {
+  grid-template-columns: 3.25rem minmax(0, 1fr);
+}
+
+.app-shell--scout > .topbar {
+  overflow: clip;
+  height: var(--bar);
+  padding: 0 0.75rem 0 0.5rem;
+}
+
+.app-shell--scout .main-content {
+  max-width: none;
+  padding: 0;
+}
+
+.app-shell--scout :is(.picks-page, .pull-page, .new-chat, .main-content > .card) {
+  padding: 1.5rem 2rem;
+}
+
+.app-shell--scout .new-chat {
+  max-width: 50rem;
+  margin-inline: auto;
+}
+
+/* Sidebar -------------------------------------------------------------------- */
+
+.scout-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem 0.25rem 0.125rem;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.scout-back:hover {
+  background: var(--surface-alt);
+}
+
+.scout-back > .icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+}
+
+[data-rail="closed"] .scout-back {
+  gap: 0;
+  padding-inline: 0;
+}
+
+[data-rail="closed"] > .topbar {
+  padding-inline: 0.125rem;
+}
+
+.scout-rail {
+  grid-area: 3 / 1;
+  position: sticky;
+  top: var(--bar);
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  height: calc(100dvh - var(--bar));
+  min-height: 0;
+  overflow: clip;
+  padding: 0.25rem 0.5rem 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.app-shell--chat .scout-rail {
+  position: static;
+  height: auto;
+}
+
+/* Over the page, which keeps its place under it. */
+.scout-rail[data-floats="true"] {
+  z-index: 30;
+  width: 3.25rem;
+}
+
+.scout-rail[data-floats="true"][data-closed="false"] {
+  width: 16.5rem;
+  box-shadow: var(--shadow);
+}
+
+/* As wide as in the open sidebar, so that it is uncovered and not squeezed while that moves. */
+.scout-rail-chats {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+  width: calc(15.5rem - 1px);
+  min-height: 0;
+}
+
+.scout-rail-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0 0.25rem 0.5rem;
+}
+
+.scout-rail-head > button {
+  margin-inline-start: auto;
+}
+
+.scout-rail[data-closed="true"] .scout-rail-head {
+  padding-inline: 0.25rem;
+}
+
+.scout-nav {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.scout-nav > .icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+}
+
+/* In the middle, without a jump on the way there. */
+.scout-rail[data-closed="true"] .scout-nav {
+  padding-inline-start: 0.59375rem;
+}
+
+/* Only that there is something: the number has no room beside the icon. */
+.scout-rail[data-closed="true"] .scout-count {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  width: 0.5rem;
+  min-width: 0;
+  height: 0.5rem;
+  padding: 0;
+  overflow: hidden;
+  background: var(--amber);
+  color: transparent;
+}
+
+:is(.scout-nav, .scout-chat):hover {
+  background: var(--surface-alt);
+}
+
+:is(.scout-nav, .scout-chat).active {
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.scout-count {
+  min-width: 1.25rem;
+  margin-inline-start: auto;
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: var(--text-xs);
+  font-weight: 650;
+  text-align: center;
+}
+
+.scout-filter {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0.25rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  color: var(--muted);
+}
+
+.scout-filter:focus-within {
+  border-color: var(--accent);
+}
+
+.scout-filter .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.scout-filter input {
+  flex: 1;
+  min-width: 0;
+  height: 1.875rem;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.scout-repos {
+  flex: 1;
+  min-height: 0;
+  margin-inline: -0.5rem;
+  padding: 0 0.5rem 1rem;
+  overflow-y: auto;
+}
+
+.scout-repo {
+  margin-top: 0.75rem;
+}
+
+.scout-repo-head {
+  display: flex;
+  align-items: center;
+  padding-inline-start: 0.5rem;
+}
+
+.scout-repo-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scout-repo-head h2 span {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.scout-repo-btn {
+  display: grid;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.scout-repo-btn .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.scout-repo-btn:hover {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+/* Quiet until the repository is pointed at; a pin that is set stays in sight. */
+.scout-repo-head > .scout-repo-btn {
+  opacity: 0.55;
+}
+
+.scout-repo:is(:hover, :focus-within) .scout-repo-btn {
+  opacity: 1;
+}
+
+.scout-repo-btn[aria-pressed="true"] {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.scout-repo-btn[aria-pressed="true"] .icon {
+  fill: currentColor;
+}
+
+.scout-repo ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scout-chat {
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-height: 1.875rem;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+
+.scout-chat-dot {
+  flex: none;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+}
+
+.scout-chat-dot[data-state="active"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.scout-chat-dot[data-state="waiting"] {
+  border-color: var(--amber);
+  background: var(--amber);
+}
+
+/* As wide as the dot, so that titles stay in line. */
+.scout-chat-work {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 0.4375rem;
+}
+
+.scout-chat-number {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.scout-chat-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scout-tag {
+  flex: none;
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.scout-repo-empty {
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.scout-more {
+  padding: 0.25rem 0.5rem 0.25rem 1.375rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.scout-more:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.app-shell--scout
+  :is(
+    .scout-back,
+    .scout-nav,
+    .scout-chat,
+    .scout-repo-btn,
+    .scout-more,
+    .bench-panes button,
+    .code-tab button,
+    .code-tree-toggle,
+    .tree-row,
+    .code-status button,
+    .code-empty button,
+    .message-quote,
+    .context-place,
+    .bench-splitter
+  ):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Dashboard ------------------------------------------------------------------ */
+
+.scout-start {
+  container: start / inline-size;
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 0.75rem 1.5rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.start-bar {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.start-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2.75rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.start-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.start-field > .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+  color: var(--accent);
+}
+
+.start-field label {
+  flex: none;
+  font-weight: 650;
+}
+
+.start-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.start-field input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.start-list {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  right: 0;
+  left: 0;
+  z-index: 30;
+  max-height: 60vh;
+  margin: 0;
+  padding: 0.375rem;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  list-style: none;
+}
+
+.start-list [role="option"] {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.4375rem 0.625rem;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.start-list [aria-selected="true"] {
+  background: var(--accent-bg);
+}
+
+.start-kind {
+  flex: none;
+  width: 2.25rem;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.start-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-hint {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.start-none {
+  padding: 0.5rem 0.625rem;
+  color: var(--muted);
+}
+
+.start-note {
+  margin: 0.5rem 0 0;
+  padding-inline: 0.875rem;
+}
+
+.start-refused {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  color: var(--amber);
+}
+
+.start-refused p {
+  margin: 0;
+}
+
+.scout-model {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  height: 2.75rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* It is at the right edge, so its lists open to the left. */
+.scout-model .model-picker-popover {
+  right: 0;
+  left: auto;
+}
+
+/* Beside the open sidebar of a small window. The group is still named for a screen reader. */
+@container start (max-width: 46rem) {
+  .scout-model > span {
+    display: none;
+  }
+
+  /* The title has a line of its own, and the repository the next. */
+  .start-list [data-kind="pick"] {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  [data-kind="pick"] > .start-label {
+    flex-basis: calc(100% - 3rem);
+  }
+
+  [data-kind="pick"] > .start-hint {
+    margin-inline-start: 3rem;
+    font-size: var(--text-xs);
+  }
+}
+
+.scout-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(17rem, 1fr);
+  align-items: start;
+  max-width: 100rem;
+}
+
+.scout-column {
+  container: column / inline-size;
+  min-width: 0;
+  padding: 1.25rem 1.5rem 3rem;
+}
+
+.scout-column + .scout-column {
+  min-height: calc(100dvh - 4.25rem);
+  border-left: 1px solid var(--line);
+}
+
+.scout-column-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.scout-column-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.scout-column-head a {
+  font-size: var(--text-sm);
+}
+
+.scout-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.scout-column .pick-list {
+  gap: 1.25rem;
+}
+
+/* The name of a group only labels its rows. */
+.scout-column .feed-section-title,
+.scout-column .feed-section-count,
+.reply-group h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.scout-column .pick-task-kind {
+  margin-bottom: 1rem;
+}
+
+.scout-column .feed-section {
+  gap: 0.375rem;
+}
+
+.scout-column .item-row-head {
+  padding-block: 0.625rem;
+}
+
+.scout-column .item-row-toggle {
+  font-size: var(--text-read);
+  font-weight: 600;
+}
+
+.scout-column .item-row-toggle .icon {
+  top: 0.875rem;
+}
+
+.scout-column .item-row > .pick-flag {
+  margin: -0.375rem 0 0;
+  padding: 0 1rem 0.625rem 2.5rem;
+}
+
+/* The button goes under the words instead of squeezing them. */
+@container column (max-width: 24rem) {
+  .scout-column .item-row-head {
+    flex-wrap: wrap;
+  }
+
+  .scout-column .item-row-main {
+    flex-basis: 100%;
+  }
+}
+
+.reply-group {
+  margin-bottom: 1.25rem;
+}
+
+.reply-group h3 span {
+  font-weight: 400;
+}
+
+.reply-group ul {
+  margin: 0.375rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reply-row {
+  position: relative;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+}
+
+.reply-row + .reply-row {
+  border-top: 0;
+}
+
+.reply-row:first-child {
+  border-radius: var(--radius-s) var(--radius-s) 0 0;
+}
+
+.reply-row:last-child {
+  border-radius: 0 0 var(--radius-s) var(--radius-s);
+}
+
+.reply-row:only-child {
+  border-radius: var(--radius-s);
+}
+
+.reply-row[data-turn="you"] {
+  border-left-color: var(--amber);
+}
+
+.reply-row[data-turn="checks"] {
+  border-left-color: var(--red);
+}
+
+.reply-row:hover {
+  background: var(--surface-alt);
+}
+
+.reply-row h4 {
+  margin: 0;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.reply-row h4 a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+/* All of the row leads to the chat; the link to the details lies above. */
+.reply-row h4 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.reply-row h4 a:focus-visible {
+  outline: none;
+}
+
+.reply-row h4 a:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.reply-reason {
+  margin: 0.1875rem 0 0;
+  font-size: var(--text-sm);
+}
+
+.reply-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+  margin: 0.1875rem 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.reply-meta a {
+  position: relative;
+}
+
+/* Workbench ------------------------------------------------------------------ */
+
+.chat-pane {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A narrow chat: the model has a line of its own instead of a name cut short. */
+@container chat (max-width: 27rem) {
+  .chat-composer .model-picker {
+    order: -1;
+    flex: 1 0 100%;
+  }
+
+  .chat-composer-bar {
+    flex-wrap: wrap;
+  }
+}
+
+.chat-pane[hidden] {
+  display: none;
+}
+
+.app-shell--scout .chat-pane {
+  container: chat / inline-size;
+}
+
+.app-shell--scout .chat-header {
+  min-height: var(--bar);
+  padding-block: 0.25rem;
+}
+
+.app-shell--scout .chat-header h1 {
+  font-size: var(--text-read);
+}
+
+.app-shell--scout .chat-icon-btn {
+  width: 2.125rem;
+  height: 2.125rem;
+}
+
+.app-shell--scout .chat-header .chat-publish {
+  min-height: 1.875rem;
+}
+
+/* Not past the end of a low window. */
+.app-shell--scout .chat-menu-popover {
+  max-height: calc(100dvh - 6.5rem);
+  overflow-y: auto;
+}
+
+/* A long message leaves room for the conversation above it. */
+.app-shell--scout .chat-composer .chat-input {
+  max-height: min(10rem, 22vh);
+}
+
+.app-shell--scout .chat-log-inner {
+  gap: 0.875rem;
+  line-height: 1.55;
+}
+
+.bench-panes {
+  display: flex;
+  flex: none;
+  margin-inline: 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+}
+
+.bench-panes button {
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bench-panes button + button {
+  border-left: 1px solid var(--line-strong);
+}
+
+.bench-panes button[aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--ink);
+}
+
+/* What the first of two panes has of the room. Not inherited, so that a splitter that moves
+   does not touch the style of all that is in the panes. */
+@property --share {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0.5;
+}
+
+.chat-body--bench {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* The share holds as long as both sides stay usable. In a window too small for that (large
+   text) the percentages divide it. */
+.chat-body--bench[data-split] {
+  grid-template-columns:
+    clamp(min(19rem, 44%), calc(var(--share) * 100%), calc(100% - min(var(--side), 55%)))
+    1px minmax(0, 1fr);
+}
+
+.chat-body--bench[data-split="code"] {
+  --side: 25rem;
+}
+
+.chat-body--bench[data-split="issue"] {
+  --side: 19rem;
+}
+
+.bench-side[data-split="share"] {
+  grid-template-rows:
+    clamp(min(11rem, 54%), calc(var(--share) * 100%), calc(100% - min(9rem, 44%)))
+    1px minmax(0, 1fr);
+}
+
+/* With nothing to read yet, the code has the room. */
+.bench-side[data-split="bare"] {
+  grid-template-rows: minmax(0, 1fr) 1px fit-content(45%);
+}
+
+.bench-splitter,
+.bench-line {
+  position: relative;
+  background: var(--line);
+}
+
+.bench-splitter {
+  z-index: 5;
+  touch-action: none;
+}
+
+/* Wider than it looks, so that it can be caught. */
+.bench-splitter::after {
+  content: "";
+  position: absolute;
+}
+
+.bench-splitter[aria-orientation="vertical"]::after {
+  inset: 0 -4px;
+  cursor: col-resize;
+}
+
+.bench-splitter[aria-orientation="horizontal"]::after {
+  inset: -4px 0;
+  cursor: row-resize;
+}
+
+.bench-splitter:is(:hover, :active, :focus-visible)::after {
+  background: var(--accent);
+  opacity: 0.4;
+}
+
+.bench-side {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.code-pane,
+.context-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.code-tabs {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: 2.125rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  scrollbar-width: none;
+}
+
+.code-tree-toggle {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  width: 2.25rem;
+  place-items: center;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.code-tree-toggle[aria-expanded="true"] {
+  color: var(--accent);
+}
+
+.code-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-right: 1px solid var(--line);
+}
+
+.code-tab button {
+  height: 100%;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.code-tab button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0 0.75rem;
+}
+
+.code-tab-name {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.code-tab button + button {
+  display: grid;
+  width: 1.375rem;
+  height: 1.375rem;
+  margin-inline: -0.5rem 0.375rem;
+  padding: 0;
+  place-items: center;
+  border-radius: var(--radius-s);
+}
+
+.code-tab button + button:hover {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.code-tab button + button .icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+/* Not saved yet: a dot stands in the place of the cross until it is pointed at. */
+.code-tab[data-dirty="true"]:not(:hover, :focus-within) button + button {
+  background: radial-gradient(circle, var(--amber) 0.1875rem, transparent 0.21875rem);
+  color: transparent;
+}
+
+.code-tab[data-active="true"] {
+  background: var(--surface);
+  box-shadow: inset 0 2px var(--accent);
+}
+
+.code-tab[data-active="true"] button:first-child {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.code-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.file-tree {
+  display: flex;
+  flex: 0 0 clamp(9.5rem, 26%, 15rem);
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.file-tree > input {
+  flex: none;
+  width: 100%;
+  height: 2rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  outline-offset: -2px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+
+.file-tree-rows {
+  flex: 1;
+  min-height: 0;
+  padding: 0.25rem 0;
+  overflow: auto;
+}
+
+.file-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  min-height: 1.5rem;
+  padding-block: 0.0625rem;
+  padding-inline-end: 0.5rem;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-row:hover {
+  background: var(--surface-alt);
+}
+
+.tree-row[aria-current="true"] {
+  background: var(--accent-bg);
+}
+
+.tree-row > .icon {
+  width: 0.75rem;
+  color: var(--muted);
+}
+
+.tree-row[aria-expanded="true"] > .icon {
+  transform: rotate(90deg);
+}
+
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-folder {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+}
+
+.tree-row[data-mark="in"] .tree-name::after {
+  content: "";
+  display: inline-block;
+  width: 0.3125rem;
+  height: 0.3125rem;
+  margin-inline-start: 0.375rem;
+  border-radius: 999px;
+  background: var(--amber);
+  vertical-align: middle;
+}
+
+.tree-row:is([data-mark="M"], [data-mark="R"]) {
+  color: var(--amber);
+}
+
+.tree-row[data-mark="A"] {
+  color: var(--green);
+}
+
+.tree-mark {
+  flex: none;
+  font-weight: 650;
+}
+
+.code-open {
+  container: code / inline-size;
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.code-open > .changes-panel {
+  border: 0;
+}
+
+.code-open .changes-header {
+  display: none;
+}
+
+/* A narrow review: one line of controls, which scrolls, and one number for each line, so that
+   the code has the room. */
+@container code (max-width: 26rem) {
+  .code-open .changes-toolbar {
+    position: relative;
+    flex: none;
+    flex-wrap: nowrap;
+    padding-block: 0.375rem;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .code-open .changes-toolbar > *,
+  .code-open .changes-steps {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+
+  .code-open .changes-file-actions {
+    flex-wrap: wrap;
+    gap: 0.375rem;
+  }
+
+  .code-open .changes-file-actions :is(button, label) {
+    flex: none;
+    padding-inline: 0.375rem;
+    font-size: var(--text-xs);
+  }
+
+  .code-open .changes-line {
+    grid-template-columns: 2.75em 1.25em minmax(0, 1fr);
+  }
+
+  .code-open .changes-line[data-kind="remove"] > .changes-number:nth-child(2),
+  .code-open .changes-line:not([data-kind="remove"]) > .changes-number:first-child {
+    display: none;
+  }
+}
+
+.code-editor {
+  flex: 1;
+  min-height: 0;
+  font-variant-ligatures: none;
+}
+
+/* The cursor shows where one types. */
+.app-shell--scout .code-editor .cm-content:focus-visible {
+  outline: none;
+}
+
+.code-editor .cm-foldGutter {
+  opacity: 0.6;
+}
+
+.cm-agent-line {
+  animation: agent-line 2.6s ease-out;
+}
+
+@keyframes agent-line {
+  from,
+  40% {
+    background-color: var(--accent-bg);
+  }
+}
+
+.code-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 1.75rem;
+  padding: 0 0.75rem;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.code-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.code-status button,
+.message-quote {
+  padding: 0.125rem 0.25rem;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:is(.code-status button, .message-quote):hover {
+  text-decoration: underline;
+}
+
+/* Why it was not saved can take more than a line. */
+.code-status:has([data-state="failed"]) {
+  flex-wrap: wrap;
+  padding-block: 0.25rem;
+  white-space: normal;
+}
+
+.code-saved:is([data-state="failed"], [data-state="conflict"]) {
+  color: var(--red);
+}
+
+.code-conflict {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--amber-bg);
+}
+
+.code-conflict p {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+
+.bench-note {
+  margin: 0;
+  padding: 0.75rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.code-empty {
+  padding: 1.5rem;
+  color: var(--muted);
+}
+
+.code-empty p {
+  max-width: 26rem;
+  margin: 0;
+}
+
+.code-empty h3 {
+  margin: 1.25rem 0 0.25rem;
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.code-empty ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-empty button {
+  padding: 0.1875rem 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.context-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0.875rem 1rem 1.5rem;
+  overflow-y: auto;
+}
+
+.context-body > * {
+  max-width: 46rem;
+}
+
+.context-body .work-briefing {
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: none;
+}
+
+.context-body .work-briefing-head h2 {
+  display: none;
+}
+
+.context-body .work-briefing-body {
+  display: block;
+  max-height: none;
+  overflow: visible;
+}
+
+.context-issue h3 {
+  margin: 0;
+  font-size: var(--text-read);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.context-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.625rem;
+  margin: 0.375rem 0 0.75rem;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.context-state {
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  background: var(--green-bg);
+  color: var(--green);
+  font-weight: 600;
+}
+
+.context-state[data-state="closed"] {
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.context-label {
+  padding: 0 0.4375rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+}
+
+.context-issue .pull-message {
+  padding: 0.625rem 0.75rem;
+}
+
+.context-issue .pull-message-body {
+  font-size: var(--text-base);
+}
+
+.context-issue > div + div {
+  margin-top: 0.5rem;
+}
+
+.context-place {
+  display: block;
+  margin: 0.75rem 0 0.25rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.context-choose label {
+  display: block;
+  margin-bottom: 0.375rem;
+  font-weight: 600;
+}
+
+.context-choose > div {
+  display: flex;
+  gap: 0.5rem;
+  max-width: 28rem;
+}
+
+.context-choose input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Only what the owner opens or closes moves, and the sidebar that makes way by itself. The
+   window and the splitters are followed at once. */
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell--scout:has(.scout-rail[data-settled="true"]) {
+    transition: grid-template-columns 160ms ease-out;
+  }
+
+  .scout-rail[data-floats="true"] {
+    transition: width 160ms ease-out;
+  }
+
+  .scout-rail-chats {
+    transition: visibility 160ms;
+  }
+
+  .app-shell--scout :is(.chat-pane, .code-pane, .context-pane, .file-tree) {
+    transition: opacity 160ms ease-out;
+  }
+
+  @starting-style {
+    .app-shell--scout :is(.chat-pane, .code-pane, .context-pane, .file-tree) {
+      opacity: 0;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-agent-line {
+    animation: none;
+    background-color: var(--accent-bg);
+  }
+}

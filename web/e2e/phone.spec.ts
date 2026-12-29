@@ -156,7 +156,7 @@ for (const width of [390, 360]) {
     expect(title!.width).toBeGreaterThan(width * 0.4);
 
     // With the keyboard open the bar gives its room to the conversation.
-    const bar = page.getByRole("navigation", { name: "Primary" });
+    const bar = page.getByRole("group", { name: "View" });
     await expect(bar).toBeVisible();
     await page.setViewportSize({ width, height: KEYBOARD.height });
     await expect(bar).toBeHidden();
@@ -172,13 +172,10 @@ for (const width of [390, 360]) {
 test("the back gesture closes the sheets of a chat and leaves the chat open", async ({ page }) => {
   await mockChat(page);
   await page.goto("/picks");
-  await page.getByRole("button", { name: /^Chats/ }).tap();
-  await page
-    .getByRole("group", { name: "Chats" })
-    .getByRole("list")
-    .getByRole("link")
-    .first()
-    .tap();
+  await page.getByRole("link", { name: /^Chats/ }).tap();
+  await expect(page.getByRole("heading", { level: 1, name: "Chats" })).toBeVisible();
+  await expectFits(page);
+  await page.getByRole("main").getByRole("listitem").getByRole("link").first().tap();
   await expect(page.getByRole("button", { name: "Approve once" })).toBeVisible();
 
   const open: [string | RegExp, () => Promise<void>, ReturnType<Page["locator"]>][] = [
@@ -193,14 +190,9 @@ test("the back gesture closes the sheets of a chat and leaves the chat open", as
       page.getByRole("menu"),
     ],
     [
-      "chats",
-      () => page.getByRole("button", { name: /^Chats/ }).tap(),
-      page.getByRole("group", { name: "Chats" }),
-    ],
-    [
-      "more",
-      () => page.getByRole("button", { name: "More" }).tap(),
-      page.getByRole("group", { name: "More pages" }),
+      "issue",
+      () => page.getByRole("button", { name: /^Issue/ }).tap(),
+      page.getByRole("region", { name: "Issue" }),
     ],
   ];
   for (const [name, tap, sheet] of open) {
@@ -208,8 +200,25 @@ test("the back gesture closes the sheets of a chat and leaves the chat open", as
     await expect(sheet, String(name)).toBeVisible();
     await expectFits(page);
     await goBack(page);
-    await expect(sheet, String(name)).toHaveCount(0);
+    await expect(sheet, String(name)).toBeHidden();
     await expect(page).toHaveURL(new RegExp(`/work/${ID}/chat$`));
+  }
+});
+
+test("the back gesture closes the sheets of the bar", async ({ page }) => {
+  await mockChat(page);
+  await page.goto("/new");
+  for (const [button, sheet] of [
+    [/^Chats/, "Chats"],
+    ["More", "More pages"],
+  ] as const) {
+    await page.getByRole("button", { name: button }).tap();
+    const group = page.getByRole("group", { name: sheet });
+    await expect(group).toBeVisible();
+    await expectFits(page);
+    await goBack(page);
+    await expect(group).toHaveCount(0);
+    await expect(page).toHaveURL(/\/new$/);
   }
 });
 
@@ -218,7 +227,7 @@ test("filtering chats keeps the field still and the result above the keyboard", 
 }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await mockChat(page);
-  await page.goto("/picks");
+  await page.goto("/new");
   await page.getByRole("button", { name: /^Chats/ }).tap();
   const field = page.getByRole("searchbox", { name: "Search chats" });
   await field.tap();
@@ -371,8 +380,9 @@ test("changes are read and stepped through at 360px, and back leads to the chat 
   );
   await page.goto("/picks");
   await page.goto(`/work/${ID}/chat`);
-  await page.getByRole("link", { name: "Changes", exact: true }).tap();
-  await expect(page.locator(".changes-summary")).toContainText("2 files");
+  await page.getByRole("button", { name: "Code 2 changed files" }).tap();
+  await page.getByRole("button", { name: "Changes (2)" }).tap();
+  await expect(page.getByLabel("Compare changes")).toBeVisible();
   await expect(page.getByText("after").first()).toBeVisible();
   await expectFits(page);
   const numbers = page.locator(".changes-code").first().locator(".changes-number");
@@ -385,7 +395,7 @@ test("changes are read and stepped through at 360px, and back leads to the chat 
   await page.getByRole("button", { name: "Expand all" }).tap();
   await expect(page.locator(".changes-code")).toHaveCount(2);
 
-  await page.getByRole("link", { name: "Back to chat" }).tap();
+  await page.getByRole("button", { name: /^Chat/ }).tap();
   await expect(page.getByRole("button", { name: "Approve once" })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/picks$/);
@@ -522,4 +532,83 @@ test("device setup commands wrap at 320px and keep the dry run separate", async 
       items.every((item) => item.scrollWidth <= item.clientWidth),
     ),
   ).toBe(true);
+});
+
+for (const width of [390, 360]) {
+  test(`Scout's pages and the code of a chat fit ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 740 });
+    await mockPicks(page);
+    await page.goto("/picks");
+    // Work can start from the list, and the field finds what to start with.
+    await expect(page.getByRole("button", { name: "Work on it with me" }).first()).toBeVisible();
+    const field = page.getByRole("combobox", { name: "New chat" });
+    await field.tap();
+    await page.setViewportSize({ width, height: KEYBOARD.height });
+    await expect(page.getByRole("navigation", { name: "OSS Scout" })).toBeHidden();
+    await field.fill("pick 12");
+    await expect(page.getByRole("option")).toHaveCount(1);
+    await expect(page.getByRole("option")).toBeInViewport({ ratio: 1 });
+    await expectFits(page);
+
+    await page.setViewportSize({ width, height: 740 });
+    for (const path of ["/picks/replies", "/picks/chats", "/picks/new"]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expectFits(page);
+    }
+
+    await mockChat(page);
+    const text = `const long = "${"x".repeat(300)}";\n`.repeat(60);
+    await page.route(`**/api/sessions/${ID}/files`, (route) =>
+      route.fulfill({
+        json: { state: "ok", paths: ["README.md", "src/a.ts", "src/deep/er/b.ts"], cut: false },
+      }),
+    );
+    await page.route(`**/api/sessions/${ID}/file?*`, (route) =>
+      route.fulfill({ json: { state: "ok", version: "a".repeat(64), text, read_only: null } }),
+    );
+    await page.goto(`/work/${ID}/chat`);
+    await page.getByRole("button", { name: /^Code/ }).tap();
+    await page.getByRole("button", { name: "README.md" }).tap();
+    await expect(page.locator(".cm-line").first()).toBeVisible();
+    await expectFits(page);
+
+    // While one types, the code has all the room and the state of the file stays in sight.
+    await page.locator(".cm-content").tap();
+    await page.setViewportSize({ width, height: KEYBOARD.height });
+    await expect(page.getByRole("group", { name: "View" })).toBeHidden();
+    await expect(page.getByText("Saved", { exact: true })).toBeInViewport({ ratio: 1 });
+    expect((await page.locator(".code-editor").boundingBox())!.height).toBeGreaterThan(220);
+  });
+}
+
+test("a window that becomes narrow and wide again keeps the draft and the open editor", async ({
+  browser,
+}) => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  await mockChat(page);
+  await page.route(`**/api/sessions/${ID}/files`, (route) =>
+    route.fulfill({ json: { state: "ok", paths: ["README.md"], cut: false } }),
+  );
+  await page.route(`**/api/sessions/${ID}/file?*`, (route) =>
+    route.fulfill({
+      json: { state: "ok", version: "a".repeat(64), text: "one\ntwo\n", read_only: null },
+    }),
+  );
+  await page.goto(`/work/${ID}/chat`);
+  await page.getByRole("button", { name: "README.md" }).click();
+  const editor = page.locator(".cm-editor");
+  await expect(editor).toBeVisible();
+  await editor.evaluate((element) => element.setAttribute("data-first", "true"));
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("A draft");
+  for (const width of [899, 600, 390, 899, 900, 1200]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(message).toHaveValue("A draft");
+    await expect(page.locator(".cm-editor[data-first]")).toHaveCount(1);
+    await expect(page.locator(".scout-bar")).toHaveCount(width < 900 ? 1 : 0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await expect(editor).toBeVisible();
+  await page.close();
 });

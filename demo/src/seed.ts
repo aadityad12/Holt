@@ -124,6 +124,13 @@ const pick = z.looseObject({
   availability: z
     .strictObject({ state: z.enum(["free", "maybe", "taken"]), reason: z.string() })
     .optional(),
+  issue: z
+    .strictObject({
+      title: z.string(),
+      labels: z.array(z.string()).default([]),
+      message: z.array(z.strictObject({ by: z.string(), at: when, body: z.string() })).min(1),
+    })
+    .optional(),
   files: z
     .strictObject({
       pr: z.record(z.string(), z.unknown()).optional(),
@@ -131,6 +138,11 @@ const pick = z.looseObject({
       post: z.string().optional(),
     })
     .optional(),
+});
+
+/** Files of a clone that nobody changed, for the editor to show. */
+const filesFile = z.strictObject({
+  file: z.array(z.strictObject({ repo: z.string(), path: z.string(), text: z.string() })),
 });
 
 const picksFile = z.strictObject({
@@ -292,6 +304,8 @@ const pullsFile = z.strictObject({
       committed: when,
       /** Left out while it is open. */
       merged: when.optional(),
+      /** The title of the chat it was worked on in. */
+      chat: z.string().optional(),
       failing: z.array(z.string()).default([]),
       message: z
         .array(
@@ -341,6 +355,7 @@ export interface Seed {
   scout: { config: z.infer<typeof holtFile>["scout"] };
   providers: Record<string, Record<string, unknown>>;
   projects: z.infer<typeof projectsFile>["project"];
+  files: z.infer<typeof filesFile>["file"];
   chats: SeedChat[];
   replies: SeedReply[];
   picks: SeedPicks;
@@ -383,6 +398,7 @@ export function loadSeed(dir: string = SEED_DIR): Seed {
     scout: { config: holt.scout },
     providers: holt.providers,
     projects: read(dir, "projects.toml", projectsFile).project,
+    files: read(dir, "files.toml", filesFile).file,
     chats: chats.chat,
     replies: chats.reply,
     picks: read(dir, "picks.toml", picksFile),

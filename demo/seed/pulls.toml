@@ -5,6 +5,7 @@
 key = "lumenfield/tilecraft#401"
 title = "Serve tiles with a strong ETag"
 branch = "fix/strong-etag"
+chat = "Serve tiles with a strong ETag"
 committed = "1d 3h"
 
 [[pull.message]]
@@ -100,6 +101,7 @@ patch = """
 [[pull]]
 key = "saltmarsh-dev/ferry#131"
 title = "Stop the retry loop on a closed socket"
+chat = "Retry 503s with backoff"
 branch = "fix/closed-socket"
 committed = "9h"
 failing = ["test (windows)"]

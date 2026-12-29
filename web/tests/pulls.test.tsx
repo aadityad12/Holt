@@ -3,7 +3,7 @@
 import type { PullDetailResponse, PullDto, PullMessage } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../src/App.js";
+import { App, type AppProps } from "../src/App.js";
 import { stubPhone } from "./fixtures/phone.js";
 
 vi.mock("../src/components/ChatView.js", () => ({
@@ -157,8 +157,15 @@ function serve(over: Partial<Server> = {}): Server {
 }
 
 const never = () => new Promise<never>(() => undefined);
-const open = (path: string) =>
-  render(<App initialEntries={[path]} loadStatus={never} loadScout={never} loadSessions={never} />);
+const open = (path: string, loadSessions: AppProps["loadSessions"] = never) =>
+  render(
+    <App
+      initialEntries={[path]}
+      loadStatus={never}
+      loadScout={never}
+      loadSessions={loadSessions}
+    />,
+  );
 const page = async () => {
   const view = open("/picks/pull/octo/widgets/12");
   await screen.findByRole("heading", { level: 1 });
@@ -192,7 +199,7 @@ describe("Sent and Merged", () => {
       "The maintainer's turn",
     ]);
     expect(screen.queryByText("Gear 4")).toBeNull();
-    expect(screen.getByRole("link", { name: "Sent 1 for you" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open 1 for you" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Fix the widget" }).getAttribute("href")).toBe(
       "/picks/pull/octo/widgets/12",
     );
@@ -504,8 +511,10 @@ describe("a chat begun for a pull request", () => {
         ? Promise.resolve(answer(200, { session, owner_shell_enabled: false }))
         : base(url, init),
     );
-    open(`/work/${CHAT}/chat`);
+    open(`/work/${CHAT}/chat`, async () => ({ sessions: [], providers: [], max_sessions: 2 }));
     await screen.findByRole("link", { name: "widgets" });
+    // Not one of Scout's listed chats: it has Holt's own page.
+    await screen.findByRole("navigation", { name: "Primary" });
   };
 
   it("leads back to it, and can publish while it is open", async () => {

@@ -138,5 +138,6 @@ describe("Vite build output (CSP and PWA assets)", () => {
       expect(isLoadedOnDemand(name), name).toBe(false);
     }
     expect(isLoadedOnDemand("/assets/index-123.js")).toBe(false);
+    expect(isLoadedOnDemand("/assets/editor-123.js")).toBe(true);
   });
 });

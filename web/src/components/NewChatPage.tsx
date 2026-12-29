@@ -29,6 +29,7 @@ import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft, type NewChatDraft } from "../new-chat-draft.js";
 import { useMediaQuery } from "../use-media-query.js";
 import { useProjects } from "../use-projects.js";
+import { keepIssue } from "../scout/layout.js";
 import { LoadError } from "./LoadError.js";
 
 const LAST_PROJECT = "holt-last-project";
@@ -69,6 +70,7 @@ export function NewChatPage({
   onPreference,
   onStarted,
   onUnauthorized,
+  repoOnly = false,
   children,
 }: {
   catalog: ChatModelsResponse | null;
@@ -77,6 +79,8 @@ export function NewChatPage({
   onPreference: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
+  /** In Scout, where every chat works in a repository. */
+  repoOnly?: boolean;
   /** Shown below the message. */
   children?: ReactNode;
 }) {
@@ -86,7 +90,10 @@ export function NewChatPage({
     inboxItemId?: unknown;
     pull?: unknown;
     newProject?: unknown;
+    issue?: unknown;
   } | null;
+  /** What the chat is about, shown beside it. */
+  const [issue] = useState(() => (typeof navState?.issue === "string" ? navState.issue : null));
   /** The pull request the chat is for, with what was written on it as a file. */
   const [pull] = useState(() => pullOfState(navState?.pull));
   const inboxItemId = useRef<string | undefined>(
@@ -122,16 +129,22 @@ export function NewChatPage({
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const {
-    projects,
+    projects: allProjects,
     failed: projectsFailed,
     put,
     retry: retryProjects,
   } = useProjects(onUnauthorized);
+  const projects =
+    repoOnly && allProjects !== null
+      ? allProjects.filter(({ repo }) => repo !== null)
+      : allProjects;
   const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
   // Asked for by the link that led here.
   const [openAdding] = useState(() => navState?.newProject === true);
   const [adding, setAdding] = useState(openAdding);
   const project = projects?.find(({ id }) => id === projectId);
+  /** What a chat may do depends on its repository, which is still to be chosen. */
+  const unchosen = repoOnly && project === undefined;
   // The owner's choice holds for the project it was made in, and is not kept anywhere.
   const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
   // The owner's own pull request is like a pick: they chose to work on it, whoever's project it is.
@@ -230,10 +243,12 @@ export function NewChatPage({
   const fullShown =
     choice != null &&
     !adding &&
+    !unchosen &&
     permission === "full" &&
     fullProblem === undefined &&
     (projects !== null || projectsFailed);
   const offerFirstTask =
+    !repoOnly &&
     projects?.length === 0 &&
     !projectsFailed &&
     !sessions.some(({ kind }) => kind === "chat") &&
@@ -258,6 +273,7 @@ export function NewChatPage({
     // Not before it is known whether the project last used is still there.
     (projects !== null || projectsFailed) &&
     !adding &&
+    !unchosen &&
     !attachments.hasFailed &&
     (message.trim() !== "" || attachments.items.length > 0);
 
@@ -323,6 +339,7 @@ export function NewChatPage({
                   { onUnauthorized },
                 ).catch(() => undefined);
               }
+              if (issue !== null) keepIssue(session.id, issue);
               if (pull !== null) {
                 await postPull(
                   "/chats",
@@ -360,6 +377,7 @@ export function NewChatPage({
           sessions={sessions}
           disabled={busy}
           adding={adding}
+          repoOnly={repoOnly}
           onAdding={setAdding}
           onChoose={(id) => {
             setProjectId(id);
@@ -395,7 +413,11 @@ export function NewChatPage({
             id="new-chat-message"
             ref={input}
             className="chat-input"
-            placeholder="Ask a question or describe some work"
+            placeholder={
+              repoOnly
+                ? "Ask about the code, or say what to work on"
+                : "Ask a question or describe some work"
+            }
             rows={draft.readOnly ? 5 : 3}
             aria-describedby={touch ? undefined : "new-chat-keys"}
             value={message}
@@ -425,7 +447,7 @@ export function NewChatPage({
                 }}
               />
             )}
-            {projects === null && !projectsFailed ? null : (
+            {(projects === null && !projectsFailed) || unchosen ? null : (
               <PermissionPicker
                 level={permission}
                 mode={mode ?? "draft"}
@@ -521,7 +543,11 @@ export function NewChatPage({
           <LoadError message={modelsError} onRetry={retryModels} />
         ) : projectsFailed ? (
           <LoadError
-            message="Unable to load your projects. This chat will start without one."
+            message={
+              repoOnly
+                ? "Unable to load your projects."
+                : "Unable to load your projects. This chat will start without one."
+            }
             onRetry={retryProjects}
           />
         ) : null}

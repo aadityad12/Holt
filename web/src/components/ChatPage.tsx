@@ -4,12 +4,14 @@
  * the header; the rest that acts on the session (stop, drop, clean up) and its usage
  * are in one menu. On a phone the header keeps its room for the title: Publish and the
  * briefing are in the menu too, which opens at the bottom, in reach of a thumb.
+ * In Scout on a wide screen (`workspace`), the code and the issue are beside the conversation.
  */
 import {
   isActiveSessionStatus,
   SESSION_TITLE_LIMIT,
   type ChatModelsResponse,
   type ChatModelState,
+  type InboxItem,
   type PullDto,
   type SessionDto,
   type UsageSessionResponse,
@@ -31,9 +33,13 @@ import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
 import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
+import { BenchBar } from "../scout/BenchBar.js";
+import { parseLayout, togglePane, useKept, type Pane } from "../scout/layout.js";
+import { CHATS_PATH } from "../scout/ScoutBar.js";
+import { shareStyle, Splitter } from "../scout/Splitter.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
-import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
+import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, RailIcon } from "./icons.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
 import { OPENED, useBackCloses, usePhone } from "../phone.js";
@@ -47,7 +53,16 @@ const OwnerShellTab = lazy(() =>
   import("./OwnerShellTab.js").then((module) => ({ default: module.OwnerShellTab })),
 );
 
+const Bench = lazy(() => import("../scout/Bench.js"));
+
 const SESSION_POLL_MS = 5000;
+/** While the agent works, so that what it changed shows before it is done. */
+const CHANGES_POLL_MS = 8000;
+const PANES: readonly { id: Pane; label: string }[] = [
+  { id: "chat", label: "Chat" },
+  { id: "code", label: "Code" },
+  { id: "issue", label: "Issue" },
+];
 /** From this width the briefing has room beside the conversation, and starts open. */
 const BRIEFING_BESIDE = "(min-width: 1100px)";
 
@@ -61,6 +76,13 @@ export interface ChatPageProps {
   ownerShellEnabled?: boolean | undefined;
   /** The pull request the chat was begun for. */
   pull?: PullDto | undefined;
+  /** Shows the code and the issue beside the conversation. `waiting`: only keeps their place,
+   * until it is known whether the chat is one of Scout's. */
+  workspace?: boolean | "waiting";
+  /** Shows one of the three at a time, chosen from a bar at the bottom. */
+  compact?: boolean;
+  /** The pull request to show there: the one above, or the one its pick led to. */
+  relatedPull?: PullDto | undefined;
 }
 
 function messageOf(error: unknown, fallback: string): string {
@@ -179,15 +201,20 @@ export function ChatPage({
   onPullsChanged,
   ownerShellEnabled: ownerShellProp,
   pull,
+  workspace: workspaceProp = false,
+  compact = false,
+  relatedPull,
 }: ChatPageProps) {
   const navigate = useNavigate();
-  const { hash } = useLocation();
+  const { hash, state: navState } = useLocation();
+  const workspace = workspaceProp !== false;
   const [session, setSession] = useState<SessionDto | null>(null);
   const [taskKinds, setTaskKinds] = useState<readonly string[]>([]);
   const [ownerShellFromSession, setOwnerShellFromSession] = useState<boolean | undefined>(
     undefined,
   );
   const [pickTitle, setPickTitle] = useState<string | null>(null);
+  const [item, setItem] = useState<InboxItem | null>(null);
   const [usage, setUsage] = useState<UsageSessionResponse | null>(null);
   const [catalog, setCatalog] = useState<ChatModelsResponse | null>(initialCatalog);
   const [liveState, setLiveState] = useState<ChatLiveState>({
@@ -196,12 +223,48 @@ export function ChatPage({
   });
   const hasClone = session?.repo != null || session?.project?.repo != null;
   const changes = useChanges(sessionId, hasClone, session?.status, onUnauthorized, {
-    deferUntilOpen: true,
+    deferUntilOpen: workspaceProp !== true,
   });
+  // Before the session is known too, so that the conversation does not jump.
+  const bench = workspace && (session === null || hasClone);
+  const [layout, setLayout] = useKept("holt:scout:bench", parseLayout);
+  const [askedFor] = useState(() =>
+    (navState as { context?: unknown } | null)?.context === "pull" ? ("pull" as const) : null,
+  );
+  /** What a narrow screen shows. */
+  const [pane, setPane] = useState<Pane>(() => (askedFor === null ? "chat" : "issue"));
+  const narrow = bench && compact;
+  // The code is only loaded once it is asked for.
+  const [benchMounted, setBenchMounted] = useState(false);
+  useEffect(() => {
+    // Also when a wide window that showed it becomes narrow.
+    if (pane !== "chat" || (bench && !compact)) setBenchMounted(true);
+  }, [pane, bench, compact]);
   const [changesMounted, setChangesMounted] = useState(changes.open);
   useEffect(() => {
     if (changes.open) setChangesMounted(true);
   }, [changes.open]);
+  // A link to the reply or to the changes shows them, also where their pane was hidden.
+  useEffect(() => {
+    if (!workspace) return;
+    if (compact) {
+      if (changes.open) setPane("code");
+      return;
+    }
+    const code = layout.panes.code || changes.open;
+    const issue = layout.panes.issue || askedFor !== null;
+    if (code !== layout.panes.code || issue !== layout.panes.issue) {
+      setLayout({ ...layout, panes: { ...layout.panes, code, issue } });
+    }
+    // Not when the owner hides one of them later.
+  }, [workspace, changes.open, askedFor]);
+  const working = liveState.agent === "working";
+  const reloadChanges = useRef(changes.reload);
+  reloadChanges.current = changes.reload;
+  useEffect(() => {
+    if (!workspace || !working) return undefined;
+    return startVisibilityInterval(() => reloadChanges.current(), CHANGES_POLL_MS);
+  }, [workspace, working]);
   const [quotedDraft, setQuotedDraft] = useState<{ id: number; text: string } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(
@@ -282,7 +345,9 @@ export function ChatPage({
     const controller = new AbortController();
     void fetchScoutItem(slug, { signal: controller.signal }).then(
       (body) => {
-        if (!controller.signal.aborted) setPickTitle(itemHeadline(body.item));
+        if (controller.signal.aborted) return;
+        setPickTitle(itemHeadline(body.item));
+        setItem(body.item);
       },
       () => undefined,
     );
@@ -336,7 +401,8 @@ export function ChatPage({
   useEscape(briefingOpen && !menuOpen && sheet === null, () => {
     if (!window.matchMedia?.(BRIEFING_BESIDE).matches) setBriefingOpen(false);
   });
-  useBackCloses(briefingOpen && !changes.open, () => setBriefingOpen(false));
+  useBackCloses(narrow && pane !== "chat" && !menuOpen && sheet === null, () => setPane("chat"));
+  useBackCloses(briefingOpen && !changes.open && !bench, () => setBriefingOpen(false));
 
   /** Runs one button's request; a failure is shown where `show` says. */
   const run = <T,>(
@@ -423,12 +489,32 @@ export function ChatPage({
           providers: catalog.providers,
         };
 
+  const quote = (snippet: string) => {
+    setQuotedDraft((prev) => ({ id: (prev?.id ?? 0) + 1, text: snippet }));
+    if (phone && changes.open && !bench) navigate(changes.to);
+    if (narrow) setPane("chat");
+    else if (bench && !layout.panes.chat) {
+      setLayout({ ...layout, panes: { ...layout.panes, chat: true } });
+    }
+  };
+  const beside = narrow
+    ? benchMounted || pane !== "chat"
+    : bench && (layout.panes.code || layout.panes.issue);
+  const chatShown = narrow ? pane === "chat" : !bench || layout.panes.chat;
+  const replied = (relatedPull ?? pull)?.state === "open" && (relatedPull ?? pull)?.turn === "you";
+
   const page = (
     <div className="chat-page">
       <header className="chat-header">
-        <Link to="/work" className="chat-icon-btn" aria-label="Back to work">
-          <BackIcon />
-        </Link>
+        {workspace && !compact ? null : (
+          <Link
+            to={workspace ? "/picks" : "/work"}
+            className="chat-icon-btn"
+            aria-label={workspace ? "Back to picks" : "Back to work"}
+          >
+            <BackIcon />
+          </Link>
+        )}
         <div className="chat-header-title">
           <h1 title={title}>{title}</h1>
           <p className="chat-header-sub">
@@ -451,7 +537,8 @@ export function ChatPage({
                 <span>{session.project.name}</span>
               </Link>
             )}
-            {pull === undefined ? null : (
+            {/* On a narrow screen it is one of the views. */}
+            {pull === undefined || narrow ? null : (
               <Link to={pullPath(pull)} className="chat-key">
                 <span>Pull request #{pull.number}</span>
               </Link>
@@ -479,7 +566,26 @@ export function ChatPage({
             )}
           </p>
         </div>
-        {itemKey === null || phone ? null : (
+        {narrow ? (
+          <Link to={CHATS_PATH} className="chat-icon-btn" aria-label="Other chats">
+            <RailIcon />
+          </Link>
+        ) : null}
+        {bench && !narrow ? (
+          <div className="bench-panes" role="group" aria-label="Shown panes">
+            {PANES.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={layout.panes[id]}
+                onClick={() => setLayout({ ...layout, panes: togglePane(layout.panes, id) })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {itemKey === null || phone || bench ? null : (
           <button
             type="button"
             className="chat-icon-btn"
@@ -498,7 +604,7 @@ export function ChatPage({
             <BriefingIcon />
           </button>
         )}
-        {hasClone ? (
+        {hasClone && !bench ? (
           <Link
             className="changes-toggle"
             to={changes.to}
@@ -551,7 +657,7 @@ export function ChatPage({
                     Publish…
                   </button>
                 ) : null}
-                {phone && itemKey !== null ? (
+                {phone && itemKey !== null && !bench ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -568,7 +674,7 @@ export function ChatPage({
                   <Link
                     role="menuitem"
                     className="chat-menu-item"
-                    to={`/new?project=${session.project.id}`}
+                    to={`${bench ? "/picks/new" : "/new"}?project=${session.project.id}`}
                   >
                     New chat in this project
                   </Link>
@@ -818,35 +924,70 @@ export function ChatPage({
         </div>
       )}
 
-      <div className="chat-body">
+      <div
+        className={beside ? "chat-body chat-body--bench" : "chat-body"}
+        data-split={
+          beside && chatShown && !narrow ? (layout.panes.code ? "code" : "issue") : undefined
+        }
+        style={beside && chatShown && !narrow ? shareStyle(layout.chatShare) : undefined}
+      >
         {/* Attaching is what starts a session that waits to be opened. */}
-        <ChatView
-          sessionId={sessionId}
-          initialModelState={initialModelState}
-          session={session}
-          insertDraft={quotedDraft}
-          onWorkStopped={(next) => {
-            setSession(next);
-            void onSessionsChanged?.();
-          }}
-          notice={
-            session === null || session.mode === "draft"
-              ? undefined
-              : "You write every post and the PR text."
-          }
-          onContinued={() => {
-            load();
-            void onSessionsChanged?.();
-          }}
-          onStatus={load}
-          onLiveState={setLiveState}
-          onTurnFinished={() => {
-            changes.reload();
-            load();
-          }}
-          onUnauthorized={onUnauthorized}
-        />
-        {session !== null && session.slug !== null && briefingOpen && !changes.open ? (
+        <div className="chat-pane" hidden={!chatShown}>
+          <ChatView
+            sessionId={sessionId}
+            initialModelState={initialModelState}
+            session={session}
+            insertDraft={quotedDraft}
+            onWorkStopped={(next) => {
+              setSession(next);
+              void onSessionsChanged?.();
+            }}
+            notice={
+              session === null || session.mode === "draft"
+                ? undefined
+                : "You write every post and the PR text."
+            }
+            onContinued={() => {
+              load();
+              void onSessionsChanged?.();
+            }}
+            onStatus={load}
+            onLiveState={setLiveState}
+            onTurnFinished={() => {
+              changes.reload();
+              load();
+            }}
+            onUnauthorized={onUnauthorized}
+          />
+        </div>
+        {beside && chatShown && !narrow ? (
+          <Splitter
+            label="Width of the chat"
+            across
+            share={layout.chatShare}
+            onShare={(chatShare) => setLayout({ ...layout, chatShare })}
+          />
+        ) : null}
+        {!beside ? null : session === null || workspaceProp === "waiting" ? (
+          <div className="bench-side" />
+        ) : (
+          <Suspense fallback={<div className="bench-side" />}>
+            <Bench
+              session={session}
+              item={item}
+              pull={relatedPull ?? pull}
+              first={askedFor}
+              changes={changes}
+              working={working}
+              layout={layout}
+              {...(narrow ? { view: pane, onView: setPane } : {})}
+              onLayout={setLayout}
+              onQuote={quote}
+              onUnauthorized={onUnauthorized}
+            />
+          </Suspense>
+        )}
+        {session !== null && session.slug !== null && briefingOpen && !changes.open && !bench ? (
           <>
             <div
               className="chat-briefing-backdrop"
@@ -865,6 +1006,18 @@ export function ChatPage({
           </>
         ) : null}
       </div>
+
+      {workspace && compact ? (
+        <BenchBar
+          view={pane}
+          // Before it is known whose chat it is, the bar only keeps its place.
+          empty={workspaceProp === "waiting"}
+          changed={changes.files?.length ?? 0}
+          asks={kind === "warn" && liveState.agent === "waiting"}
+          replied={replied}
+          onView={setPane}
+        />
+      ) : null}
 
       {canPublish && session !== null && sheet === "publish" ? (
         <Modal title="Publish" size="publish" onClose={() => setSheet(null)}>
@@ -1011,18 +1164,15 @@ export function ChatPage({
     </div>
   );
   return (
-    <div className={changes.open ? "changes-layout changes-open" : "changes-layout"}>
+    <div className={changes.open && !bench ? "changes-layout changes-open" : "changes-layout"}>
       {page}
-      {changesMounted ? (
+      {changesMounted && !bench ? (
         <div hidden={!changes.open} style={changes.open ? { display: "contents" } : undefined}>
           <ChangesPanel
             id={sessionId}
             changes={changes}
             visible={changes.open}
-            onQuote={(snippet) => {
-              setQuotedDraft((prev) => ({ id: (prev?.id ?? 0) + 1, text: snippet }));
-              if (phone && changes.open) navigate(changes.to);
-            }}
+            onQuote={quote}
             onUnauthorized={onUnauthorized}
           />
         </div>

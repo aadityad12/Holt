@@ -7,6 +7,7 @@
 import {
   pullKeyOfLink,
   pullKeyParts,
+  type IssueResponse,
   type PullDetailResponse,
   type PullDto,
   type PullsResponse,
@@ -57,6 +58,10 @@ export interface PushTarget {
 }
 
 export type PullRefusal = { ok: false; status: 404 | 409 | 422 | 429 | 502; error: string };
+/** How old an issue may be that is shown again. */
+const ISSUE_MAX_AGE_MS = 60_000;
+const MAX_ISSUES = 30;
+
 export type PullOutcome = { ok: true; pull: PullDto } | PullRefusal;
 
 /** What the scout data has of pull requests. */
@@ -85,6 +90,7 @@ const same = (a: string | null | undefined, b: string): boolean =>
 export class PullFollower {
   private readonly readings = new Map<string, PullReading>();
   private readonly problems = new Map<string, string>();
+  private readonly issues = new Map<string, IssueResponse>();
   /** The code of the pull request that was opened last: it can be large. */
   private code: { key: string; version: string; files: PullFiles } | undefined;
   /** Serialized priority queue: interactive requests jump ahead of background refreshes. */
@@ -233,6 +239,40 @@ export class PullFollower {
           ? null
           : chatStartOf(row.key, number, reading, this.options.modes(repo), this.isOwn(repo)),
     };
+  }
+
+  /** An issue's text for the owner to read beside the work. Throws a `GithubProblem`. */
+  async issue(key: string): Promise<IssueResponse> {
+    const slot = key.toLowerCase();
+    const kept = this.issues.get(slot);
+    if (kept !== undefined && this.now() - Date.parse(kept.read_at) < ISSUE_MAX_AGE_MS) return kept;
+    if (this.options.reader.issue === undefined) {
+      throw new GithubProblem("failed", "Issues cannot be read here.");
+    }
+    if (this.now() < this.pausedUntil) {
+      if (kept !== undefined) return kept;
+      throw new GithubProblem(
+        "limited",
+        "GitHub asked Holt to wait before it asks again.",
+        this.pausedUntil,
+      );
+    }
+    try {
+      const read = await this.options.reader.issue(key);
+      this.issues.delete(slot);
+      this.issues.set(slot, read);
+      const oldest = this.issues.keys().next();
+      if (this.issues.size > MAX_ISSUES && oldest.done !== true) this.issues.delete(oldest.value);
+      return read;
+    } catch (error) {
+      if (error instanceof GithubProblem && error.until !== null) {
+        this.pausedUntil = Math.max(this.pausedUntil, error.until);
+      }
+      if (kept !== undefined && error instanceof GithubProblem && error.kind !== "missing") {
+        return kept;
+      }
+      throw error;
+    }
   }
 
   /** Follows the pull request behind a link, which has to be the owner's own. */

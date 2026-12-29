@@ -5,6 +5,7 @@
  */
 import {
   followPullRequestSchema,
+  issueResponseSchema,
   pullChatRequestSchema,
   pullDetailResponseSchema,
   pullKeyParts,
@@ -17,6 +18,7 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../../auth/rules.js";
 import { isAgentSocketRequest } from "../../sessions/channel.js";
+import { GithubProblem } from "./reader.js";
 import type { PullContext, PullFollower, PullOutcome } from "./service.js";
 
 export interface PullsApiDependencies {
@@ -64,6 +66,23 @@ export function registerPullsApi(api: FastifyInstance, deps: PullsApiDependencie
       return found === undefined
         ? reply.code(404).send({ error: "Holt does not follow this pull request." })
         : pullDetailResponseSchema.parse(found);
+    },
+  );
+
+  api.get<{ Params: { owner: string; repo: string; number: string } }>(
+    "/scout/issues/:owner/:repo/:number",
+    read,
+    async (request, reply) => {
+      const { owner, repo, number } = request.params;
+      const key = `${owner}/${repo}#${number}`;
+      if (pullKeyParts(key) === undefined) return reply.code(400).send({ error: "bad request" });
+      try {
+        return issueResponseSchema.parse(await pulls.issue(key));
+      } catch (error) {
+        if (!(error instanceof GithubProblem)) throw error;
+        const status = { missing: 404, moved: 404, limited: 429, failed: 502 }[error.kind];
+        return reply.code(status).send({ error: error.message });
+      }
     },
   );
 
