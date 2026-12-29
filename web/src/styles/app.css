@@ -2150,51 +2150,6 @@ button.page-tab {
   gap: 1.5rem;
 }
 
-/* Wide screens: the list on the left, the pick that is read on the right, and the model for new
-   chats across from the title. */
-@media (min-width: 1100px) {
-  .picks-page:has(.pick-columns) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 1.5rem;
-  }
-
-  .picks-page:has(.pick-columns) > .page-tabs,
-  .picks-page:has(.pick-columns) > .feed-notice,
-  .picks-page > .pick-list:has(.pick-columns) > * {
-    grid-column: 1 / -1;
-  }
-
-  .picks-page > .pick-list:has(.pick-columns) {
-    display: contents;
-  }
-
-  .picks-page > .pick-list:has(.pick-columns) > .picks-model-bar {
-    grid-area: 1 / 2;
-    align-self: start;
-    border-color: transparent;
-    background: none;
-  }
-
-  /* It is at the right edge, so its lists open to the left. */
-  .picks-page > .pick-list:has(.pick-columns) > .picks-model-bar .model-picker-popover {
-    right: 0;
-    left: auto;
-  }
-
-  .picks-page > .pick-list:has(.pick-columns) > .card,
-  .picks-page > .pick-list:has(.pick-columns) > .feed-notice {
-    margin-bottom: 1rem;
-  }
-}
-
-.pick-columns {
-  display: grid;
-  grid-template-columns: minmax(19rem, 2fr) minmax(0, 4fr);
-  gap: 1.5rem;
-  align-items: start;
-}
-
 .pick-column {
   display: flex;
   flex-direction: column;
@@ -2241,32 +2196,6 @@ button.page-tab {
 
 .pick-item[data-selected="true"] {
   background: var(--accent-bg);
-}
-
-.pick-keys {
-  margin: 0;
-  padding: 0 0.875rem;
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-
-.pick-keys kbd {
-  padding: 0 0.25rem;
-  border: 1px solid var(--line);
-  border-radius: 0.25rem;
-  font: inherit;
-}
-
-/* Beside the pane: a bar marks the pick that is read, and a rule parts the groups. */
-@media (min-width: 1100px) {
-  .pick-column .row-list > .pick-item[data-selected="true"] {
-    box-shadow: inset 0.1875rem 0 0 var(--accent);
-  }
-
-  .pick-column .feed-section + .feed-section {
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--line);
-  }
 }
 
 .pick-item .feed-card-title {
@@ -2449,10 +2378,6 @@ button.page-tab {
   .pick-task-kind select {
     min-height: 2.75rem;
     font-size: 1rem;
-  }
-
-  .pick-columns {
-    display: block;
   }
 
   .picks-page:has(.pick-pane:not([hidden]))

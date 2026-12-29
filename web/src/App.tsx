@@ -6,6 +6,7 @@ import {
   type ChatModelChoice,
   type ChatModelsResponse,
   type HistoryEntryDto,
+  type ProjectDto,
   type PendingResponse,
   type RunAgainResponse,
   type RunsResponse,
@@ -41,6 +42,7 @@ import {
   fetchChatModels,
   fetchHistory,
   fetchPending,
+  fetchProjects,
   fetchRuns,
   fetchScout,
   fetchSessions,
@@ -81,7 +83,12 @@ import { refusedAvailability, useAvailability } from "./use-availability.js";
 import { useProjects } from "./use-projects.js";
 import { NeedsYou, PullLists } from "./pulls/PullLists.js";
 import { pullOfChat, usePulls, type PullsState } from "./pulls/use-pulls.js";
+import { useKept } from "./scout/layout.js";
+import { isScoutChat, pullsOfSession } from "./scout/repos.js";
+import { ScoutHome } from "./scout/ScoutHome.js";
+import { ScoutRail, ScoutTop } from "./scout/ScoutRail.js";
 import { useTheme, type ThemePreference } from "./theme.js";
+import { useMediaQuery } from "./use-media-query.js";
 import { startVisibilityInterval } from "./use-visibility-poll.js";
 
 const ApplierPage = lazy(() =>
@@ -155,7 +162,12 @@ function formatUptime(seconds: number): string {
 }
 
 const DASHBOARD_PATH = "/dashboard";
-const CHAT_PATH = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/;
+const CHAT_PATH = /^\/work\/(holt-[0-9a-f]{8})\/chat\/?$/;
+const SCOUT_NEW_CHAT = "/picks/new";
+/** From this width Scout has a sidebar, a dashboard and a workbench of its own. */
+const SCOUT_WIDE = "(min-width: 900px)";
+/** From this width there is room for the chats beside a conversation and the code. */
+const RAIL_BESIDE = "(min-width: 1200px)";
 const ACTIVE_POLL_INTERVAL_MS = 15_000;
 const IDLE_POLL_INTERVAL_MS = 60_000;
 const RAIL_ENDED_CHATS = 12;
@@ -497,25 +509,39 @@ function DashboardPage({
   );
 }
 
-/** Scout's four steps: found, worked on, sent, merged. */
-function PicksPage({ pulls, children }: { pulls: PullsState; children: ReactNode }) {
+/** Scout's four steps: found, worked on, sent, merged. On a wide screen the first two are on its
+ * dashboard (`pullsOnly`). */
+function PicksPage({
+  pulls,
+  pullsOnly = false,
+  children,
+}: {
+  pulls: PullsState;
+  pullsOnly?: boolean;
+  children: ReactNode;
+}) {
   const mine = pulls.failed
     ? 0
     : (pulls.data?.pulls.filter(({ turn }) => turn === "you").length ?? 0);
   return (
     <section className="picks-page" aria-labelledby="picks-heading">
       <h1 id="picks-heading" className="page-title">
-        Picks
+        {pullsOnly ? "Pull requests" : "Picks"}
       </h1>
-      <nav className="page-tabs" aria-label="Picks">
-        <NavLink to={STAGE_PATHS.find} end className="page-tab">
-          Find
-        </NavLink>
-        <NavLink to={STAGE_PATHS.work} className="page-tab">
-          Work
-        </NavLink>
+      <nav className="page-tabs" aria-label={pullsOnly ? "Pull requests" : "Picks"}>
+        {pullsOnly ? null : (
+          <>
+            <NavLink to={STAGE_PATHS.find} end className="page-tab">
+              Find
+            </NavLink>
+            <NavLink to={STAGE_PATHS.work} className="page-tab">
+              Work
+            </NavLink>
+          </>
+        )}
         <NavLink to="/picks/sent" className="page-tab">
-          Sent {mine === 0 ? null : <span className="tab-count">{mine} for you</span>}
+          {pullsOnly ? "Open" : "Sent"}{" "}
+          {mine === 0 ? null : <span className="tab-count">{mine} for you</span>}
         </NavLink>
         <NavLink to="/picks/merged" className="page-tab">
           Merged
@@ -616,6 +642,7 @@ function WorkPage({
   picks = true,
   chat = false,
   pulls = null,
+  workspace = false,
 }: {
   sessions: SessionsResponse | null;
   sessionsError: boolean;
@@ -628,10 +655,15 @@ function WorkPage({
   /** `/work/:id/chat`: renders the full-height chat page. */
   chat?: boolean;
   pulls?: PullsState["data"];
+  /** In Scout on a wide screen: the code and the issue are beside the chat. */
+  workspace?: boolean | "waiting";
 }) {
   const { id } = useParams<{ id?: string }>();
   const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
   if (chat && sessionId !== undefined) {
+    const session = sessions?.sessions.find((known) => known.id === sessionId);
+    const related =
+      workspace && session !== undefined ? pullsOfSession(session, pulls?.pulls ?? []) : [];
     return (
       <ChatPage
         key={sessionId}
@@ -639,6 +671,8 @@ function WorkPage({
         onUnauthorized={handleUnauthorized}
         ownerShellEnabled={ownerShellEnabled}
         pull={pullOfChat(pulls, sessionId)}
+        workspace={workspace}
+        relatedPull={related.find(({ state }) => state === "open") ?? related[0]}
         onDrop={(key) => postAction({ key, action: "unpair" })}
         {...(onSessionsChanged === undefined ? {} : { onSessionsChanged })}
         {...(onPullsChanged === undefined ? {} : { onPullsChanged })}
@@ -825,6 +859,7 @@ function AppShell({
   const [sessions, setSessions] = useState<SessionsResponse | null>(null);
   const [sessionsError, setSessionsError] = useState(false);
   const [chatModels, setChatModels] = useState<ChatModelsResponse | null>(null);
+  const [projects, setProjects] = useState<readonly ProjectDto[]>([]);
   const [inboxCount, setInboxCount] = useState<number | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   // Terminal for this shell: a sibling request that settles later must not bring it back.
@@ -833,7 +868,8 @@ function AppShell({
   // Aborted on unmount and on a 401; every request's signal follows it.
   const lifetimeRef = useRef(new AbortController());
   const scoutLoadedRef = useRef(false);
-  const isChatRoute = CHAT_PATH.test(pathname);
+  const chatId = CHAT_PATH.exec(pathname)?.[1];
+  const isChatRoute = chatId !== undefined;
   /** The two lists of picks, and all that is shown under Picks. */
   const onPicks = pathname === STAGE_PATHS.find || pathname === STAGE_PATHS.work;
   const underPicks = pathname === "/picks" || pathname.startsWith("/picks/");
@@ -863,6 +899,12 @@ function AppShell({
     setSyncState("error");
   }, []);
 
+  const wide = useMediaQuery(SCOUT_WIDE);
+  const roomy = useMediaQuery(RAIL_BESIDE);
+  /** What the owner chose; null leaves it to the width. */
+  const [railChoice, setRailChoice] = useKept("holt:scout:rail", (found) =>
+    typeof found === "boolean" ? found : null,
+  );
   const pulls = usePulls(
     !unauthorized && (pathname === "/" || pathname === "/new" || underPicks || isChatRoute),
     handleUnauthorized,
@@ -1061,6 +1103,22 @@ function AppShell({
     requestController,
   ]);
 
+  // Scout's repositories, read again with each page: one may have been added on it.
+  useEffect(() => {
+    if (!wide || (!underPicks && !isChatRoute) || unauthorizedRef.current) return undefined;
+    const controller = requestController();
+    void fetchProjects({ signal: controller.signal }).then(
+      (found) => {
+        if (!controller.signal.aborted) setProjects(found);
+      },
+      // Without them the sidebar still has every chat.
+      (error: unknown) => {
+        if (!controller.signal.aborted && error instanceof UnauthorizedError) handleUnauthorized();
+      },
+    );
+    return () => controller.abort();
+  }, [handleUnauthorized, isChatRoute, pathname, requestController, underPicks, wide]);
+
   const nightlyActive = hasActiveNightlyRun(runs);
   const pendingActive = hasActivePendingActions(pending);
   const activeSessionCount = useMemo(
@@ -1195,6 +1253,17 @@ function AppShell({
     return null;
   }
 
+  const chatSession = sessions?.sessions.find(({ id }) => id === chatId);
+  // Until the chats are known, one is taken for Scout's, whose sidebar is empty until then.
+  const inScout =
+    wide &&
+    (underPicks ||
+      (isChatRoute &&
+        (sessions === null
+          ? !sessionsError
+          : chatSession !== undefined && isScoutChat(chatSession))));
+  const railClosed = railChoice ?? (isChatRoute && !roomy);
+
   const themeSwitch = (
     <div className="theme-switch" role="group" aria-label="Theme">
       {THEME_OPTIONS.map((option) => (
@@ -1210,8 +1279,10 @@ function AppShell({
       ))}
     </div>
   );
-  const newChat = (
+  const newChat = (scoutOnly: boolean) => (
     <NewChatPage
+      key={scoutOnly ? "scout" : "holt"}
+      repoOnly={scoutOnly}
       catalog={chatModels}
       onCatalogRefresh={setChatModels}
       sessions={sessions?.sessions ?? []}
@@ -1222,31 +1293,48 @@ function AppShell({
       }}
       onUnauthorized={handleUnauthorized}
     >
-      <NeedsYou pulls={pulls} />
+      {scoutOnly ? null : <NeedsYou pulls={pulls} />}
     </NewChatPage>
   );
-  const pickList = (stage: PickStage) => (
-    <PicksPage pulls={pulls}>
-      <PicksRoute
-        // A list of its own for each: nothing carries over.
-        key={stage}
-        stage={stage}
-        scout={scout}
-        scoutError={scoutError}
-        pending={pending}
-        sessions={sessions}
-        sessionsError={sessionsError}
-        chatModels={chatModels}
-        onChangeChatPreference={handleChangeChatPreference}
-        onRefreshScout={refreshScoutForPicks}
-        onRefreshPending={refreshPendingForPicks}
-        onRefreshSessions={refreshSessionsForPicks}
-        onUnauthorized={handleUnauthorized}
-      />
-    </PicksPage>
+  const picksOf = (stage: PickStage) => (
+    <PicksRoute
+      // A list of its own for each: nothing carries over.
+      key={stage}
+      stage={stage}
+      scout={scout}
+      scoutError={scoutError}
+      pending={pending}
+      sessions={sessions}
+      sessionsError={sessionsError}
+      chatModels={chatModels}
+      onChangeChatPreference={handleChangeChatPreference}
+      onRefreshScout={refreshScoutForPicks}
+      onRefreshPending={refreshPendingForPicks}
+      onRefreshSessions={refreshSessionsForPicks}
+      onUnauthorized={handleUnauthorized}
+    />
   );
+  const pickList = (stage: Exclude<PickStage, "all">) =>
+    !inScout ? (
+      <PicksPage pulls={pulls}>{picksOf(stage)}</PicksPage>
+    ) : stage === "work" ? (
+      <Navigate replace to={`${STAGE_PATHS.find}${hash}`} />
+    ) : (
+      <ScoutHome
+        scout={scout}
+        sessions={sessions}
+        projects={projects}
+        models={chatModels}
+        pulls={pulls}
+        onModel={handleChangeChatPreference}
+        onStarted={refreshSessionsForPicks}
+        onUnauthorized={handleUnauthorized}
+      >
+        {picksOf("all")}
+      </ScoutHome>
+    );
   const pullLists = (view: "sent" | "merged") => (
-    <PicksPage pulls={pulls}>
+    <PicksPage pulls={pulls} pullsOnly={inScout}>
       <PullLists view={view} pulls={pulls} scout={scout} onUnauthorized={handleUnauthorized} />
     </PicksPage>
   );
@@ -1254,22 +1342,31 @@ function AppShell({
   const picks = scout?.not_connected === undefined || scout.not_connected.had_data;
 
   return (
-    <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
+    <div
+      className={`app-shell${isChatRoute ? " app-shell--chat" : ""}${inScout ? " app-shell--scout" : ""}`}
+      data-rail={inScout ? (railClosed ? "closed" : "open") : undefined}
+    >
       {banner}
       <header className="topbar">
-        <Link to="/" className="topbar-brand" aria-label="Holt">
-          <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
-            <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
-            <path
-              fill="currentColor"
-              transform="translate(136 0) skewX(-8)"
-              d={currentLogo.lettering}
-            />
-          </svg>
-        </Link>
-        <div className="topbar-controls">
-          <SyncBadge syncState={syncState} />
-        </div>
+        {inScout ? (
+          <ScoutTop closed={railClosed} />
+        ) : (
+          <Link to="/" className="topbar-brand" aria-label="Holt">
+            <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
+              <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
+              <path
+                fill="currentColor"
+                transform="translate(136 0) skewX(-8)"
+                d={currentLogo.lettering}
+              />
+            </svg>
+          </Link>
+        )}
+        {inScout && (syncState === "synced" || railClosed) ? null : (
+          <div className="topbar-controls">
+            <SyncBadge syncState={syncState} />
+          </div>
+        )}
       </header>
 
       {updateAvailable ? (
@@ -1282,13 +1379,24 @@ function AppShell({
       ) : null}
 
       <div className="shell-body">
-        <PrimaryNav
-          apps={status?.apps ?? []}
-          sessions={navSessions}
-          inboxCount={inboxCount ?? status?.inbox_unhandled ?? 0}
-          picks={picks}
-          themeSwitch={themeSwitch}
-        />
+        {inScout ? (
+          <ScoutRail
+            sessions={sessions?.sessions ?? null}
+            projects={projects}
+            pulls={pulls.data}
+            titles={titles}
+            closed={railClosed}
+            onClosed={setRailChoice}
+          />
+        ) : (
+          <PrimaryNav
+            apps={status?.apps ?? []}
+            sessions={navSessions}
+            inboxCount={inboxCount ?? status?.inbox_unhandled ?? 0}
+            picks={picks}
+            themeSwitch={themeSwitch}
+          />
+        )}
 
         <main
           className={
@@ -1309,8 +1417,9 @@ function AppShell({
             }
           >
             <Routes>
-              <Route path="/" element={<HomeRoute hash={hash}>{newChat}</HomeRoute>} />
-              <Route path="/new" element={newChat} />
+              <Route path="/" element={<HomeRoute hash={hash}>{newChat(false)}</HomeRoute>} />
+              <Route path="/new" element={newChat(false)} />
+              <Route path={SCOUT_NEW_CHAT} element={newChat(true)} />
               <Route
                 path={DASHBOARD_PATH}
                 element={
@@ -1398,6 +1507,7 @@ function AppShell({
                     onPullsChanged={pulls.refresh}
                     pulls={pulls.data}
                     chat
+                    workspace={inScout && sessions === null ? "waiting" : inScout}
                   />
                 }
               />

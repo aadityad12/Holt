@@ -6,7 +6,7 @@
  * What GitHub answers was written by strangers. It leaves this file as plain values with a
  * bounded length: names are checked, addresses are built here, and text stays text.
  */
-import { pullKeyParts, type PullFile, type PullMessage } from "@holt/shared";
+import { pullKeyParts, type IssueResponse, type PullFile, type PullMessage } from "@holt/shared";
 import { z } from "zod";
 import { bearerAuthorization, type FetchLike, type Secret } from "../../credentials.js";
 
@@ -111,6 +111,16 @@ const file = z.object({
   patch: z.string().optional(),
 });
 
+const issue = z.object({
+  title: z.string(),
+  state: z.enum(["open", "closed"]),
+  user,
+  body: z.string().nullable(),
+  created_at: time,
+  labels: z.array(z.union([z.string(), z.object({ name: z.string().nullish() })])),
+});
+const MAX_LABELS = 20;
+
 const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
 
 type CheckRunItem = z.infer<typeof checkRuns>["check_runs"][number];
@@ -183,7 +193,8 @@ export interface PullReaderOptions {
   now?: () => number;
 }
 
-export type PullSource = Pick<PullReader, "read" | "files" | "forget" | "close">;
+export type PullSource = Pick<PullReader, "read" | "files" | "forget" | "close"> &
+  Partial<Pick<PullReader, "issue">>;
 
 const same = (a: string | null | undefined, b: string): boolean =>
   a != null && b !== "" && a.toLowerCase() === b.toLowerCase();
@@ -353,6 +364,57 @@ export class PullReader {
         };
       }),
     };
+  }
+
+  /** An issue and what was said about it. Of a very long talk, the beginning. Not kept here. */
+  async issue(key: string): Promise<IssueResponse> {
+    const { repo, number } = partsOf(key);
+    const path = `/repos/${repo}/issues/${number}`;
+    const url = `https://github.com/${repo}/issues/${number}`;
+    const readAt = new Date(this.now()).toISOString();
+    try {
+      const [{ value }, comments] = await Promise.all([
+        this.get(key, path, issue, false),
+        this.list(key, `${path}/comments`, z.array(comment), (all) => all, true),
+      ]);
+      const message = (id: string, entry: Parameters<PullReader["said"]>[0], link: string) => ({
+        ...this.said(entry, link),
+        id,
+        kind: "comment" as const,
+        verdict: null,
+        code: null,
+      });
+      return {
+        key: `${repo}#${number}`,
+        url,
+        title: value.title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 300),
+        state: value.state,
+        labels: value.labels
+          .map((label) => (typeof label === "string" ? label : (label.name ?? "")))
+          .filter((name) => name.trim() !== "")
+          .slice(0, MAX_LABELS)
+          .map(plain),
+        messages: [
+          { ...message("issue", value, url), at: utc(value.created_at) },
+          ...comments.items.map((entry) => ({
+            ...message(`comment-${entry.id}`, entry, `${url}#issuecomment-${entry.id}`),
+            at: utc(entry.created_at),
+          })),
+        ],
+        messages_cut: comments.cut,
+        read_at: readAt,
+      };
+    } catch (error) {
+      if (error instanceof GithubProblem && (error.kind === "missing" || error.kind === "moved")) {
+        throw new GithubProblem(
+          error.kind,
+          error.kind === "missing"
+            ? "GitHub shows no such issue. Holt can read public repositories only."
+            : "The repository has moved on GitHub.",
+        );
+      }
+      throw error;
+    }
   }
 
   private said(entry: { user: z.infer<typeof user>; body: string | null }, url: string) {

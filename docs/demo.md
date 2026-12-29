@@ -50,6 +50,7 @@ What would leave the computer or start a process is replaced, in
 | Applier and Inbox model runs      | Scripted answers from `demo/seed/documents.toml`, checked as real ones are  |
 | `sudo agentctl`, tmux, the clones | Answers from the seed; terminal sessions do not start                       |
 | Changes (`agentctl changes`)      | The diffs in `demo/seed/chats.toml`                                         |
+| The editor (`agentctl file-*`)    | The files in `demo/seed/files.toml`; edits are kept in memory only          |
 | Publish (`ownerctl publish`)      | The real screens, then "Demo: nothing was sent"                             |
 | GitHub, Scout sync, ntfy          | Refused; Scout's data is `demo/seed/picks.toml`                             |
 | The followed pull requests        | Answers from `demo/seed/pulls.toml`                                         |
@@ -82,6 +83,7 @@ Everything shown is in `demo/seed`, as TOML files to read and edit:
 | `holt.toml`      | The made-up owner, their Scout repositories and the providers    |
 | `projects.toml`  | Projects                                                         |
 | `chats.toml`     | Chats, what was said in them, their Changes, and visitor replies |
+| `files.toml`     | The files in a chat's editor                                     |
 | `picks.toml`     | Scout's dashboard: picks, briefings and pull requests            |
 | `pulls.toml`     | The followed pull requests, as GitHub would have them            |
 | `applier.toml`   | My profile and the roles in the tracker                          |

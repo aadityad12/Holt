@@ -9,6 +9,8 @@ import { DemoLabel, IS_DEMO } from "./components/DemoLabel.js";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/chat.css";
+// After those above, some of whose rules it changes.
+import "./scout/scout.css";
 import { registerServiceWorker } from "./sw-register.js";
 import { initTheme } from "./theme.js";
 

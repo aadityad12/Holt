@@ -214,11 +214,12 @@ for (const width of [1280, 390]) {
     const seen = await watch(page);
     await useFixture(page, "hostile");
     await page.setViewportSize({ width, height: 900 });
-    // Its session is running, so it is listed under Work.
+    // Its session is running: on a phone it is listed under Work, else with the others.
     await page.goto("/picks/work");
     // Every pick is read in turn, and stays in the page once it was.
-    await expect(page.locator(".pick-item-open").first()).toBeVisible();
-    for (const pick of await page.locator(".pick-item-open").all()) {
+    const picks = page.locator(width === 390 ? ".pick-item-open" : ".item-row-toggle");
+    await expect(picks.first()).toBeVisible();
+    for (const pick of await picks.all()) {
       await pick.click();
       if (width === 390) await page.getByRole("button", { name: "Picks", exact: true }).click();
     }

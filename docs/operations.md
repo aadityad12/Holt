@@ -1491,6 +1491,25 @@ files up to 256 KiB and patches up to 768 KiB, each with up to 12,000 lines.
 An upgrade adding or changing this command needs `deploy/provision.sh` to
 install the matching `agentctl` before restarting Holt.
 
+### Editing files beside a chat
+
+On a wide screen a repository chat shows the clone's files and an editor beside
+the conversation. `GET /api/sessions/:id/files` lists the files Git does not
+ignore, up to 20,000. `GET /api/sessions/:id/file` reads one text file of up to
+1 MiB and `PUT /api/sessions/:id/file` replaces it. All three require the owner
+session and run `agentctl file-list`, `file-read` and `file-write` as `agent`.
+They follow no symlink, reach nothing outside the clone or in `.git`, and create
+no new file.
+
+The editor saves shortly after you stop typing and reads the open file again
+while the agent works. A save names the version it started from. If the agent
+changed the file meanwhile, nothing is written: Holt merges the two when they
+touch different lines, and asks which to keep when they touch the same ones.
+
+An upgrade adding or changing these commands needs `deploy/provision.sh` to
+install the matching `agentctl` before restarting Holt. Until then the file list
+shows an error and the rest of the chat works.
+
 ### Clean up
 
 `POST /api/sessions/:id/cleanup` needs a signed-in browser, the same Origin

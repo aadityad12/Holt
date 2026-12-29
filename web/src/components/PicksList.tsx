@@ -7,16 +7,7 @@ import type {
   ScoutSummaryResponse,
   SessionsResponse,
 } from "@holt/shared";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -63,7 +54,6 @@ import {
 } from "../pick-helpers.js";
 import { OPENED, usePhone, useReturn } from "../phone.js";
 import { refusedAvailability } from "../use-availability.js";
-import { useMediaQuery } from "../use-media-query.js";
 import { BackIcon } from "./icons.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
@@ -75,10 +65,10 @@ import { isIdle } from "./session-status.js";
 import { needsOwner } from "./SessionRow.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
-/** Picks still to be decided on, or the ones that are being worked on. */
-export type PickStage = "find" | "work";
+/** Picks still to be decided on, the ones that are being worked on, or both in one list. */
+export type PickStage = "find" | "work" | "all";
 
-export const STAGE_PATHS: Readonly<Record<PickStage, string>> = {
+export const STAGE_PATHS: Readonly<Record<Exclude<PickStage, "all">, string>> = {
   find: "/picks",
   work: "/picks/work",
 };
@@ -153,35 +143,6 @@ function timeEstimate(item: InboxItem): string | undefined {
   );
 }
 
-/** From this width a pick is read beside the list; under it, in its own row, or on a phone on a
- * page of its own. */
-const PANE_BESIDE = "(min-width: 1100px)";
-
-/** Moves from the focused title to another pick, across groups, and selects it. */
-function onPickKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const titles = Array.from(
-    event.currentTarget
-      .closest(".pick-column")
-      ?.querySelectorAll<HTMLButtonElement>(".pick-item-open") ?? [],
-  );
-  const at = titles.indexOf(event.currentTarget);
-  const to = {
-    ArrowUp: Math.max(at - 1, 0),
-    ArrowDown: Math.min(at + 1, titles.length - 1),
-    Home: 0,
-    End: titles.length - 1,
-  }[event.key];
-  if (to === undefined) return;
-  // At either end too, so that the page does not scroll away from the list.
-  event.preventDefault();
-  const next = titles[to];
-  if (next === undefined || next === event.currentTarget) return;
-  next.focus({ preventScroll: true });
-  next.click();
-  next.closest(".pick-item")?.scrollIntoView?.({ block: "nearest" });
-}
-
 /** What names a pick in the list, and in the address when it is the one being read. */
 function pickId(item: InboxItem): string {
   return item.slug !== "" ? item.slug.toLowerCase() : canonicalItemKey(item.key);
@@ -219,6 +180,8 @@ function PickCard({
   onUnauthorized,
   onActionDone,
   beside,
+  targeted = false,
+  showState = false,
 }: {
   item: InboxItem;
   groupId: PickGroupId | "taken";
@@ -237,16 +200,20 @@ function PickCard({
   loadItem?: PicksListProps["loadItem"];
   onUnauthorized?: (() => void) | undefined;
   onActionDone: () => Promise<void>;
-  /** Set when picks are read apart from the list; `pane` is null until it is there. */
+  /** Set on a phone, where a pick is a page of its own; `pane` is null until it is there. */
   beside?:
     | {
         pane: HTMLElement | null;
         selected: boolean;
         onSelect: () => void;
-        /** Set on a phone, where the pane covers the list. */
-        onBack?: (() => void) | undefined;
+        /** The pane covers the list. */
+        onBack: () => void;
       }
     | undefined;
+  /** The address names it, so its row is open. */
+  targeted?: boolean;
+  /** Says in the row what the agent does. */
+  showState?: boolean;
 }) {
   const navigate = useNavigate();
   const taskKindId = useId();
@@ -264,12 +231,15 @@ function PickCard({
 
   const selected = beside?.selected === true;
   useEffect(() => {
+    if (targeted) setOpened(true);
+  }, [targeted]);
+  useEffect(() => {
     // The body stays once opened, as in a row: an unsent draft is not dropped.
     if (selected) setOpened(true);
   }, [selected]);
 
   // On a phone one of the list and the pane is hidden, so the focus goes to the one that is seen.
-  const covers = beside?.onBack !== undefined;
+  const covers = beside !== undefined;
   const backRef = useRef<HTMLButtonElement | null>(null);
   const openRef = useRef<HTMLButtonElement | null>(null);
   const wasReadRef = useRef(false);
@@ -889,20 +859,6 @@ function PickCard({
     </>
   );
 
-  if (beside === undefined) {
-    return (
-      <ItemRow
-        title={headline}
-        meta={metaLine}
-        notice={notice}
-        action={mainAction}
-        onOpen={() => setOpened(true)}
-      >
-        {body}
-      </ItemRow>
-    );
-  }
-
   // In the list, only what tells picks apart and what has changed; the pane says the rest.
   const flag: { kind: string; text: string } | undefined =
     pendingState?.kind === "failed"
@@ -918,6 +874,32 @@ function PickCard({
           : known !== undefined && (known.state === "taken" || known.state === "maybe")
             ? { kind: known.state === "taken" ? "error" : "warn", text: known.reason }
             : undefined;
+  const flagLine =
+    flag === undefined ? null : (
+      <p className="pick-flag" data-kind={flag.kind}>
+        {flag.text}
+      </p>
+    );
+  if (beside === undefined) {
+    return (
+      <ItemRow
+        title={headline}
+        meta={metaLine}
+        targeted={targeted}
+        notice={
+          <>
+            {showState && activeSession !== undefined ? flagLine : null}
+            {notice}
+          </>
+        }
+        action={mainAction}
+        onOpen={() => setOpened(true)}
+      >
+        {body}
+      </ItemRow>
+    );
+  }
+
   return (
     <article className="pick-item" data-selected={selected}>
       <h3 className="feed-card-title">
@@ -927,10 +909,6 @@ function PickCard({
           className="pick-item-open"
           aria-current={selected}
           onClick={beside.onSelect}
-          // On a phone the pane covers the list, so there is nothing to step through.
-          {...(beside.onBack === undefined
-            ? { onKeyDown: onPickKeyDown, "aria-keyshortcuts": "ArrowUp ArrowDown Home End" }
-            : {})}
         >
           {headline}
         </button>
@@ -944,11 +922,7 @@ function PickCard({
             </span>
           ))}
       </p>
-      {flag === undefined ? null : (
-        <p className="pick-flag" data-kind={flag.kind}>
-          {flag.text}
-        </p>
-      )}
+      {flagLine}
       {opened && beside.pane !== null
         ? createPortal(
             <section className="pick-detail" aria-labelledby={titleId} hidden={!selected}>
@@ -996,7 +970,6 @@ export function PicksList({
   const navigate = useNavigate();
   const { hash } = useLocation();
   const phone = usePhone();
-  const wide = useMediaQuery(PANE_BESIDE);
   const backToList = useReturn({ hash: "" });
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const hasData = scout.generated_at !== null;
@@ -1013,11 +986,13 @@ export function PicksList({
           items: group.items.filter((item) => inWork(group, item) === work),
         }))
         .filter((group) => group.items.length > 0);
-    return { find: only(false), work: only(true) };
+    return { find: only(false), work: only(true), all };
   }, [scout.inbox, known]);
   const { groups, taken } = useMemo(
     () =>
-      stage === "find" ? splitTaken(stages.find, availability) : { groups: stages.work, taken: [] },
+      stage === "work"
+        ? { groups: stages.work, taken: [] }
+        : splitTaken(stages[stage], availability),
     [stage, stages, availability],
   );
   const sections = [
@@ -1030,11 +1005,13 @@ export function PicksList({
   // On a phone it is a page of its own, and the back gesture leads to the list.
   const ids = sections.flatMap((section) => section.items.map(pickId));
   const named = (id: string): boolean => id !== "" && hash === `#${encodeURIComponent(id)}`;
-  const chosen = ids.find(named) ?? (phone ? undefined : ids[0]);
+  const chosen = ids.find(named);
   // A pick that moved on since its address was kept is found on the other list.
   const other = stage === "find" ? "work" : "find";
   const moved =
-    !ids.some(named) && stages[other].some(({ items }) => items.map(pickId).some(named));
+    stage !== "all" &&
+    !ids.some(named) &&
+    stages[other].some(({ items }) => items.map(pickId).some(named));
   useEffect(() => {
     if (pane !== null) pane.scrollTop = 0;
   }, [pane, chosen]);
@@ -1062,11 +1039,11 @@ export function PicksList({
   }
 
   if (sections.length === 0) {
-    let emptyTitle = stage === "find" ? "No picks right now" : "Nothing in the works";
+    let emptyTitle = stage === "work" ? "Nothing in the works" : "No picks right now";
     let emptyLead =
-      stage === "find"
-        ? "Issues that Scout finds for you show up here."
-        : "A pick moves here once you start to work on it.";
+      stage === "work"
+        ? "A pick moves here once you start to work on it."
+        : "Issues that Scout finds for you show up here.";
     if (!hasData) {
       if (scout.sync.last_error !== null) {
         emptyTitle = "Scout sync failed";
@@ -1120,17 +1097,16 @@ export function PicksList({
               {...(onSkip !== undefined ? { onSkip } : {})}
               {...(onStartWork !== undefined ? { onStartWork } : {})}
               onActionDone={afterAction}
+              targeted={stage === "all" && named(pickId(item))}
+              showState={stage === "all"}
               beside={
-                wide || phone
+                phone
                   ? {
                       pane,
                       selected: pickId(item) === chosen,
                       onSelect: () =>
-                        navigate(
-                          { hash: encodeURIComponent(pickId(item)) },
-                          phone ? { state: OPENED } : { replace: true },
-                        ),
-                      onBack: phone ? backToList : undefined,
+                        navigate({ hash: encodeURIComponent(pickId(item)) }, { state: OPENED }),
+                      onBack: backToList,
                     }
                   : undefined
               }
@@ -1148,7 +1124,8 @@ export function PicksList({
       ) : (
         <SyncNotice sync={scout.sync} hasData={hasData} />
       )}
-      {chatModels !== null &&
+      {stage !== "all" &&
+      chatModels !== null &&
       chatModels.providers.length > 0 &&
       defaultChatChoice !== null &&
       onChangeChatPreference !== undefined ? (
@@ -1162,16 +1139,9 @@ export function PicksList({
           />
         </div>
       ) : null}
-      {wide || phone ? (
-        <div className="pick-columns">
-          <div className="pick-column">
-            {wide && !phone && ids.length > 1 ? (
-              <p className="pick-keys">
-                <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd> move between picks
-              </p>
-            ) : null}
-            {list}
-          </div>
+      {phone ? (
+        <div>
+          <div className="pick-column">{list}</div>
           <div ref={setPane} className="pick-pane" hidden={chosen === undefined} />
         </div>
       ) : (
