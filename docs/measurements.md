@@ -80,6 +80,18 @@ Every row in the results table below should record:
 - **`holt_terminal_input_to_echo_seconds` during active streaming**: server-side `holt_terminal_input_to_echo_seconds` records the elapsed time from writing an input chunk to the PTY to the _next_ output chunk received from it, so when an agent is actively streaming output it measures input-to-next-output rather than strictly that keystroke's echo.
 - **Wrapped ring `nudge()` redraw bytes**: when reconnecting to a wrapped ring buffer, `SharedTerminal.join` triggers a `SIGWINCH` `nudge()` after queuing the replay frames, which can emit a few extra redraw bytes before the `ping`/`pong` fence completes.
 
+## Speech models
+
+`bench/` also compares speech models for dictation on recordings of 20 prompts (`bench/speech/prompts.json`, [how to run it](../bench/README.md)). The first results, on an Apple M3 laptop, processor only, with the built-in voice of macOS and 500 ms of quiet added to each clip:
+
+| Model (Q8)                    | Word errors | Coding terms missed | Time for 10 s of sound |
+| ----------------------------- | ----------: | ------------------: | ---------------------: |
+| Parakeet Unified English 0.6B |        0.9% |             2 of 26 |                  1.6 s |
+| Parakeet TDT 0.6B v2          |        0.9% |             2 of 26 |                  1.2 s |
+| Parakeet TDT-CTC 110M         |        1.7% |             5 of 26 |                  0.3 s |
+
+Holt uses Parakeet Unified English. No human voice and no mini PC has been measured yet; a synthetic voice is easier to understand than a person in a room.
+
 ## Results
 
 | Environment      | Benchmark   | Device                           | Network & Tailscale path | Date    | Holt / Node | Sample size                | p50 (ms) | p95 (ms) | p99 (ms) | min (ms) | max (ms) | Lost / Failures |

@@ -1,0 +1,102 @@
+[
+  {
+    "id": "01",
+    "text": "Read the failing test in the web folder and tell me why it fails before you change anything.",
+    "terms": []
+  },
+  {
+    "id": "02",
+    "text": "Open the TypeScript config and turn on strict mode, then fix the errors one file at a time.",
+    "terms": ["TypeScript"]
+  },
+  {
+    "id": "03",
+    "text": "Ask Claude Code to review the pull request, and ask Codex to check the tests.",
+    "terms": ["Claude Code", "Codex"]
+  },
+  {
+    "id": "04",
+    "text": "Why does the WebSocket close when my phone goes to sleep?",
+    "terms": ["WebSocket"]
+  },
+  {
+    "id": "05",
+    "text": "Add a SQLite migration for the new table and make sure an old backup still restores.",
+    "terms": ["SQLite"]
+  },
+  {
+    "id": "06",
+    "text": "Run pnpm install, then run the type check, and paste the full output here.",
+    "terms": ["pnpm"]
+  },
+  {
+    "id": "07",
+    "text": "The React component renders twice. Find out which use effect hook causes it.",
+    "terms": ["React", "useEffect"]
+  },
+  {
+    "id": "08",
+    "text": "Compare Opus and Sonnet on this task in Arena, and show me the cost of each run.",
+    "terms": ["Opus", "Sonnet", "Arena"]
+  },
+  {
+    "id": "09",
+    "text": "Is Tailscale running on the box? Check the service and read the last lines of the log.",
+    "terms": ["Tailscale"]
+  },
+  {
+    "id": "10",
+    "text": "Write a Vitest test that drops the network while a file is still uploading.",
+    "terms": ["Vitest"]
+  },
+  {
+    "id": "11",
+    "text": "Rename the function get user to load user everywhere, but leave the API route alone.",
+    "terms": ["getUser", "loadUser", "API"]
+  },
+  {
+    "id": "12",
+    "text": "Create a new Git branch, commit only the server changes, and do not push yet.",
+    "terms": ["Git"]
+  },
+  {
+    "id": "13",
+    "text": "The systemd unit fails after a restart. Look at the permissions on the data folder first.",
+    "terms": ["systemd"]
+  },
+  {
+    "id": "14",
+    "text": "Use Zod to validate the request body and return a clear error when a field is missing.",
+    "terms": ["Zod"]
+  },
+  {
+    "id": "15",
+    "text": "Ask Gemini to describe this repository in five short points for a new contributor.",
+    "terms": ["Gemini"]
+  },
+  {
+    "id": "16",
+    "text": "Move the JSON parsing out of the Fastify handler and put it in a small helper with its own tests.",
+    "terms": ["JSON", "Fastify"]
+  },
+  {
+    "id": "17",
+    "text": "On a phone the send button covers the text box. Fix the CSS without changing the desktop layout.",
+    "terms": ["CSS"]
+  },
+  {
+    "id": "18",
+    "text": "Check whether Playwright still passes in Safari, and take a screenshot if anything looks wrong.",
+    "terms": ["Playwright", "Safari"]
+  },
+  {
+    "id": "19",
+    "text": "I think the bug is in the queue, not in the socket. Prove me wrong with a small script that sends two messages at the same time and prints the order they arrive in.",
+    "terms": []
+  },
+  {
+    "id": "20",
+    "text": "Make a plan for the dictation feature in Holt. List the risks first, then the steps, and stop before you write any code so that I can read the plan and change it.",
+    "terms": ["Holt"]
+  }
+]

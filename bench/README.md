@@ -80,3 +80,29 @@ Runs offline benchmarks without a running server or cookie:
 pnpm --filter bench local
 pnpm --filter bench local -- --only sqlite
 ```
+
+### 5. Speech models (`speech`)
+
+Compares speech models for dictation ([#194](https://github.com/aadityad12/Holt/issues/194)) on recordings of the prompts in `speech/prompts.json`. It needs no Holt server and no cookie, and sends nothing anywhere.
+
+Record the prompts on a Mac with `ffmpeg` installed. Keep the recordings outside the repository: they are somebody's voice. Run it again to continue where you stopped.
+
+```bash
+cd bench
+npx tsx src/speech-record.ts --out ~/.holt-local/speech-recordings
+```
+
+Put the `.gguf` model files in one folder, copy the recordings to the machine you want to measure, and run:
+
+```bash
+npx tsx src/speech.ts --models ~/.holt-local/speech-models --recordings ~/.holt-local/speech-recordings
+```
+
+Options:
+
+- `--backend cpu|auto` (default `cpu`, as a mini PC has no fast GPU; `auto` uses one if it is there)
+- `--threads <n>` (default `0`, the library chooses)
+- `--silence <ms>` (default `500`): quiet added to the end of each clip. Without it, a model can leave out the last word.
+- `--show no` leaves out the sentences each model got wrong
+
+Capitals and punctuation do not count as errors, and neither does a term split into words ("type script"). Compare speeds only between runs on the same machine with nothing else running. The first load after a download reads the file from disk and is slower.
