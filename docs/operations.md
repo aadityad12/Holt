@@ -526,6 +526,13 @@ data, each one Publish opens, and any other one of yours that you add by its lin
 (exactly `https://github.com/<owner>/<repo>/pull/<number>`). "Stop following" takes
 one off the list until you add it again. At most 100 open ones are followed.
 
+In a chat, the issue and the pull request are shown much as on GitHub, with **Conversation**,
+**Checks** and **Files changed**:
+
+| Desktop                                                                            | Phone                                                                    |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| ![A pull request beside the chat and the code](screenshots/pull-request-light.png) | ![The same pull request on a phone](screenshots/pull-request-mobile.png) |
+
 Holt reads them with the `github-read` token, through GitHub's REST API. That token
 can already read any public repository, as every fine-grained token can, so it needs
 no new permission, and a pull request in a private repository cannot be followed.
