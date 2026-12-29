@@ -9,6 +9,7 @@ import type { FastifyInstance } from "fastify";
 import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
 import { SCOUT_NOT_CONNECTED_ERROR } from "../config.js";
+import type { FetchLike } from "../credentials.js";
 import { LIST_MAX_AGE_MS, type AvailabilityService } from "./availability.js";
 import { mergeScoutItem } from "./item-extras.js";
 import { registerPullsApi } from "./pulls/routes.js";
@@ -60,6 +61,7 @@ export interface ScoutServices {
   availability?: AvailabilityService;
   /** The pull requests that were sent. Absent without Scout. */
   pulls?: PullFollower;
+  imageFetch?: FetchLike;
   /** `submit_url` from the config. */
   submitUrl?: string;
   /** Contract and config for the Picks screen. */
@@ -165,7 +167,11 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
     },
   );
 
-  registerPullsApi(api, { pulls: deps.pulls, publicOrigin: deps.publicOrigin });
+  registerPullsApi(api, {
+    pulls: deps.pulls,
+    imageFetch: deps.imageFetch,
+    publicOrigin: deps.publicOrigin,
+  });
 
   // A plugin of its own: its JSON parser, which allows no body at all, is not
   // the one the other routes use. It inherits the sign-in hooks of `api`.

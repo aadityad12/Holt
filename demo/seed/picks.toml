@@ -259,10 +259,17 @@ code_locations = ["src/ics/write.ts:41", "test/ics/round-trip.test.ts:58"]
 
 [group.items.issue]
 title = "All-day events lose their date type when exported to ICS"
-labels = ["bug", "ics", "good first issue"]
+labels = [
+  { name = "bug", color = "d73a4a" },
+  { name = "ics", color = "c5def5" },
+  { name = "good first issue", color = "7057ff" },
+]
+assignees = ["robinvale-dev"]
 
 [[group.items.issue.message]]
 by = "marlo-finch"
+role = "first_timer"
+reactions = [{ kind = "+1", count = 5 }, { kind = "eyes", count = 1 }]
 at = "9d"
 body = """
 When I export a calendar with an all-day event, the event shows up from midnight to midnight UTC in other apps. For people west of Greenwich it lands on the day before.
@@ -288,11 +295,14 @@ RFC 5545 section 3.3.4 asks for `DTSTART;VALUE=DATE:20270114`.
 
 [[group.items.issue.message]]
 by = "tess-okafor"
+role = "member"
+reactions = [{ kind = "heart", count = 2 }]
 at = "8d"
 body = "Good catch, thank you. `writeEvent` never looks at `allDay`. `DTEND` needs the same change, and it is exclusive, so a one-day event ends on the 15th."
 
 [[group.items.issue.message]]
 by = "marlo-finch"
+role = "first_timer"
 at = "8d"
 body = "Happy for somebody else to take this one. I can test a build."
 
