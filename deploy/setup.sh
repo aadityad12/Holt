@@ -2,6 +2,7 @@
 # Run as the owner. Only the installer and account-specific commands need sudo.
 set -euo pipefail
 PROG=setup
+RELEASE_REPO=aadityad12/Holt
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 # shellcheck source=deploy/install-common.sh
@@ -71,7 +72,7 @@ preflight() {
 
 fetch_release() {
   local name=holt-$version-linux-x64 url checksum
-  url=https://github.com/aadityad12/Holt/releases/download/v$version/$name.tar.gz
+  url=https://github.com/$RELEASE_REPO/releases/download/v$version/$name.tar.gz
   work=$(mktemp -d)
   local opts=(-q -fsSL --proto '=https' --retry 2 --connect-timeout 15)
   checksum=$(curl "${opts[@]}" "$url.sha256") ||

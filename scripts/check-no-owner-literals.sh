@@ -16,6 +16,7 @@ generic='/home/agent\b|holt\.example\.ts\.net'
 # The addresses of the public projects Holt is built from. Whole lines, in
 # these files only.
 allowed='^deploy/provision\.sh:[0-9]+:OSS_SCOUT_REPO=aadityad12/oss-scout$'
+allowed+='|^deploy/setup\.sh:[0-9]+:RELEASE_REPO=aadityad12/Holt$'
 allowed+='|^deploy/systemd/[a-z@-]+\.(service|socket):[0-9]+:Documentation=https://github\.com/aadityad12/Holt$'
 
 cd "$root"
