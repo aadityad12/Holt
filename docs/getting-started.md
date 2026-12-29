@@ -1,6 +1,6 @@
 # Getting started
 
-To look around, [watch the tour](screenshots/tour.gif) or [try the demo](#1-try-the-demo). Neither requires a provider account.
+To look around, [try the interactive walkthrough](site/demo.html) or [watch the tour](screenshots/tour.gif). Neither requires a provider account.
 
 To run real tasks, [set up an Ubuntu host](#2-set-up-the-host), [send a read-only request](#3-run-a-first-read-only-task) and [pair your phone](#4-pick-it-up-on-another-device). The guided installer is experimental. It uses the [published Linux release](install.md).
 
@@ -15,7 +15,10 @@ To run real tasks, [set up an Ubuntu host](#2-set-up-the-host), [send a read-onl
 
 ## 1. Try the demo
 
-[Run the demo](../README.md#try-it-locally) on any computer you like. It uses
+For a quick look, open [the walkthrough](site/demo.html) in your browser from a
+checkout. Pick an issue, choose an agent to test the fix and review the patch.
+
+For the full app, [run the local demo](../README.md#try-it-locally). It uses
 sample data and scripted replies, so it needs no subscription and changes nothing
 on a real Holt. Open the sign-in link on the same computer and try any of these paths.
 

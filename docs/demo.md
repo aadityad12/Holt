@@ -1,8 +1,17 @@
 # The demo
 
-Holt with made-up data, on your own computer: for the README screenshots, the
-video, and anyone who wants to look before installing. It needs no provider
-login, no Tailscale and no `sudo`.
+## Interactive walkthrough
+
+Open [the walkthrough](site/demo.html) in a browser from a local checkout. Choose
+one of three sample issues, inspect the change, then choose which agent tests
+it. Open the test output, review both files and mark them reviewed. **Reset demo**
+starts over. This is a scripted example. It needs no server or sign-in and makes
+no API calls.
+
+## Local app
+
+Run the full interface with made-up data on your own computer. It needs no
+provider login, Tailscale or `sudo`.
 
 ## Run it
 

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Try Holt | Interactive demo</title>
+    <link rel="icon" href="../brand/holt-current-symbol.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="demo.css" />
+    <script defer src="demo.js"></script>
+  </head>
+  <body>
+    <header>
+      <a href="../index.html" aria-label="Holt home"
+        ><img width="104" height="36" src="../brand/holt-current.svg" alt="Holt"
+      /></a>
+      <button id="reset" type="button"><span aria-hidden="true">↺</span> Reset demo</button>
+    </header>
+    <main>
+      <div class="intro">
+        <h1>Try Holt <span>in your browser.</span></h1>
+        <p>Sample issues and scripted replies. Nothing is sent or saved.</p>
+      </div>
+      <div class="workspace">
+        <aside>
+          <strong>lumenfield / tilecraft</strong>
+          <ol aria-label="Demo progress">
+            <li aria-current="step">Picks</li>
+            <li>Chat</li>
+            <li>Review</li>
+          </ol>
+        </aside>
+        <noscript
+          >Enable JavaScript to try this demo, or
+          <a href="../index.html">return to Holt</a>.</noscript
+        >
+        <section id="picks">
+          <h2 tabindex="-1">Pick an issue</h2>
+          <p>Choose a task to start a chat with Claude Code.</p>
+          <div id="issues"></div>
+        </section>
+        <section id="chat" hidden>
+          <h2 tabindex="-1"></h2>
+          <div class="prompt">
+            <b>You</b>
+            <div id="request"></div>
+          </div>
+          <div class="reply">
+            <b>Claude Code</b>
+            <p id="analysis"></p>
+            <details>
+              <summary>Edited <code class="file"></code></summary>
+              <pre id="patch"></pre>
+            </details>
+          </div>
+          <div id="handoff">
+            <p>Who should test the fix? Your chat history stays with the task.</p>
+            <div class="actions">
+              <button class="primary">Switch to Codex</button><button>Switch to Gemini</button
+              ><button>Keep Claude Code</button>
+            </div>
+          </div>
+          <div id="tested" hidden>
+            <div class="prompt">
+              <b>You</b>
+              <div>Add a regression test and run it before and after the fix.</div>
+            </div>
+            <div class="reply">
+              <b id="agent" tabindex="-1"></b>
+              <p id="result"></p>
+              <details>
+                <summary>Test passed · Show output</summary>
+                <pre id="output"></pre>
+              </details>
+            </div>
+            <button class="primary" id="inspect">Review changes (2) →</button>
+          </div>
+        </section>
+        <section id="review" hidden>
+          <h2 tabindex="-1">Review changes</h2>
+          <p id="summary"></p>
+          <details open>
+            <summary><code class="file"></code> <span id="stats"></span></summary>
+            <pre id="source"></pre>
+          </details>
+          <details open>
+            <summary><code id="test-file"></code> <span id="test-stats"></span></summary>
+            <pre id="test"></pre>
+          </details>
+          <div class="actions">
+            <button class="primary" id="approve">Mark reviewed</button
+            ><button id="back">Back to chat</button>
+          </div>
+        </section>
+        <section id="done" hidden>
+          <h2 tabindex="-1">Review complete</h2>
+          <p id="recap"></p>
+          <p>That’s the end of the demo. No files changed and no pull request was opened.</p>
+          <div class="actions">
+            <button class="primary" id="again">Pick another issue</button
+            ><a class="local" href="../index.html#demo">Try it locally</a>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

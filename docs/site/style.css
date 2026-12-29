@@ -477,3 +477,15 @@ form button {
     grid-template-columns: 1fr;
   }
 }
+.local {
+  display: grid;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+@media (max-width: 480px) {
+  .local {
+    flex-basis: 100%;
+  }
+}
