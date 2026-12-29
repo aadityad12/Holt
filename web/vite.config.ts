@@ -39,7 +39,7 @@ export function isExcludedAssetPath(pathname: string): boolean {
  * demand when the user opens those routes, rather than blocking initial SW precache on every device.
  */
 const ON_DEMAND_CHUNK =
-  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|UsagePage|LimitsPage|UsageDevicesPage|EvaluationsPage|HistoryPage|InboxPage|PullPage|WorkView|OwnerShellTab|TerminalView|xterm|usage)[.-]/;
+  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|Changes|ChatPage|DashboardPage|DiffView|EvaluationsPage|HistoryPage|InboxPage|ItemRow|LimitsPage|OwnerShellTab|PicksList|ProjectPage|PublishSheet|PullLists|PullPage|SafeMarkdown|ScoutNotConnected|SyncNotice|TerminalView|UsageDevicesPage|UsagePage|WorkBriefing|WorkView|highlight\.worker|xterm|usage)[.-]/;
 
 export function isLoadedOnDemand(pathname: string): boolean {
   return ON_DEMAND_CHUNK.test(pathname);
@@ -121,8 +121,42 @@ function serviceWorkerManifestPlugin(): Plugin {
   };
 }
 
+function preloadPrimaryFontPlugin(): Plugin {
+  return {
+    name: "holt-preload-primary-font",
+    transformIndexHtml(html, ctx) {
+      const bundle = ctx.bundle;
+      if (bundle === undefined) {
+        return html;
+      }
+      const primaryFont = Object.keys(bundle).find((fileName) =>
+        /^assets\/atkinson-next-latin-(?!italic-|ext-)[^.]+\.woff2$/.test(fileName),
+      );
+      if (primaryFont === undefined) {
+        return html;
+      }
+      return {
+        html,
+        tags: [
+          {
+            tag: "link",
+            attrs: {
+              rel: "preload",
+              href: `/${primaryFont}`,
+              as: "font",
+              type: "font/woff2",
+              crossorigin: "",
+            },
+            injectTo: "head",
+          },
+        ],
+      };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), serviceWorkerManifestPlugin()],
+  plugins: [react(), preloadPrimaryFontPlugin(), serviceWorkerManifestPlugin()],
   resolve: {
     conditions: ["development"],
   },

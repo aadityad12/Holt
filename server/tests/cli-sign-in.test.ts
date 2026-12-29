@@ -294,8 +294,10 @@ describe("holt-admin sessions and revoke", () => {
   it("lists live sessions with id, device, created and last seen", async () => {
     const { root, env } = prepared();
     expect((await run(["sessions"], env)).stdout).toBe("no active sessions\n");
+    const phoneAt = Math.floor(Date.now() / 1000) * 1000 - 60_000;
+    const phoneIso = new Date(phoneAt).toISOString();
     withDb(root, (db) => {
-      insertSession(db, "phone", Date.parse("2026-11-29T08:00:00.000Z"));
+      insertSession(db, "phone", phoneAt);
       insertSession(db, "laptop \u001b[31mred", Date.now());
       insertSession(db, "old", Date.parse("2020-01-01T00:00:00.000Z"));
     });
@@ -305,7 +307,9 @@ describe("holt-admin sessions and revoke", () => {
     expect(lines[0]).toMatch(/^ID +DEVICE +SCOPE +CREATED +LAST SEEN$/);
     expect(lines).toHaveLength(3);
     expect(lines[1]).toMatch(
-      /^1 +phone +full +2026-11-29T08:00:00\.000Z +2026-11-29T08:00:00\.000Z$/,
+      new RegExp(
+        `^1 +phone +full +${phoneIso.replaceAll(".", "\\.")} +${phoneIso.replaceAll(".", "\\.")}$`,
+      ),
     );
     // A terminal escape in a label is printed harmless.
     expect(lines[2]).toContain("laptop �[31mred");

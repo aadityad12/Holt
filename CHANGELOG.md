@@ -1,5 +1,15 @@
 # Holt updates
 
+## 0.2.2 · 2026-12-29
+
+This release improves startup speed, initial bundle size, static asset serving, demo setup, and landing-page animation loading.
+
+- **Web loading & bundle splitting** — Extracted shared URL and keyboard helpers (`href.ts`, `send-key.ts`, `NeedsYou.tsx`, `DashboardPage.tsx`) so `SafeMarkdown`, `ChatPage`, `DashboardPage`, `PicksList`, `PullLists`, `ProjectPage`, and `WorkBriefing` stay out of the initial entry bundle (~42% smaller entry JS and Service Worker precache), and added `<link rel="preload">` for the primary Latin webfont.
+- **Web runtime** — Shared the loaded chat model catalog across `NewChatPage`, `App`, and `ChatPage` to avoid redundant `/api/chat/models` requests, and skipped redundant `:root` CSS variable writes on mobile `visualViewport` scroll frames.
+- **Server static startup** — Switched `createWebStaticHandler` to lazy, deduplicated async Brotli/Gzip compression cached on first request, cutting static preload time at server startup from ~563 ms to ~21 ms while keeping zero synchronous filesystem I/O on requests.
+- **Local demo setup** — Eliminated artificial 300 ms document delays during initial demo seeding, parallelized live chat settling, removed redundant database migration on startup, and batched usage/history inserts into SQLite transactions (~2–3× faster `pnpm demo` startup).
+- **Landing page & demo animation** — Added a lossless animated WebP demo tour (`docs/site/tour.webp`, ~31% smaller than GIF) with `<picture>` fallback and hover/focus prefetching on **Watch demo**, plus font/hero preloads and image fetch prioritization.
+
 ## 0.2.1 · 2026-12-28
 
 This release refines 0.2 with bug fixes, workflow improvements, and broad server, database, and UI performance optimizations across every app.
