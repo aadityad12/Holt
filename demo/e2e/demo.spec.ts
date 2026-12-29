@@ -148,11 +148,14 @@ test.describe("on a phone", () => {
 
   test("pull requests, a paused chat and its settings fit 360px", async ({ page }) => {
     await page.goto(demo.signInUrl);
-    const bar = page.getByRole("navigation", { name: "Primary" });
-    await expect(bar).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
 
-    await page.goto(`${demo.origin}/picks/work`);
+    await page.goto(`${demo.origin}/picks`);
     await expect(page.getByText("ICS export drops the time zone").first()).toBeVisible();
+    await expectFits(page);
+
+    await page.goto(`${demo.origin}/picks/replies`);
+    await expect(page.getByText("Serve tiles with a strong ETag").first()).toBeVisible();
     await expectFits(page);
 
     await page.goto(`${demo.origin}/picks/sent`);
@@ -176,8 +179,12 @@ test.describe("on a phone", () => {
     await expectFits(page);
 
     await page.goto(`${demo.origin}/picks`);
-    await bar.getByRole("button", { name: /^Chats/ }).tap();
-    await page.getByRole("link", { name: /Move the release script to Node.*paused/i }).tap();
+    await page.getByRole("link", { name: /^Chats/ }).tap();
+    await expect(page.getByRole("heading", { name: "Chats", exact: true })).toBeVisible();
+    await expectFits(page);
+    await page
+      .getByRole("link", { name: /Waiting for you: Move the release script to Node/ })
+      .tap();
     await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport({ ratio: 1 });
     await expectFits(page);
   });

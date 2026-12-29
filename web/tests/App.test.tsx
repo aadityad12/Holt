@@ -187,6 +187,8 @@ describe("App shell layout, routing, and styles", () => {
       dispatchEvent: () => false,
     }));
     try {
+      // Never answers, so that the page stays at loading.
+      vi.stubGlobal("fetch", () => new Promise(() => undefined));
       render(<App initialEntries={["/work/holt-0a1b2c3d"]} loadStatus={okStatus} />);
       expect(await screen.findByRole("heading", { name: "Session holt-0a1b2c3d" })).toBeTruthy();
       expect(screen.getByText("Loading the session…")).toBeTruthy();

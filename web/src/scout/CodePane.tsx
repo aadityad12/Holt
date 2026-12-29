@@ -12,6 +12,7 @@ import type { Place } from "./ContextPane.js";
 import type { FileBuffer } from "./file-buffer.js";
 import { FileTree } from "./FileTree.js";
 import { bufferOf, leaveFiles, openFilesOf } from "./open-files.js";
+import { TabStrip } from "./TabStrip.js";
 
 /** How often the open file is read again: often while the agent may write it. */
 const WORKING_MS = 1500;
@@ -53,7 +54,7 @@ function Tab({
   return (
     <div className="code-tab" data-active={active} data-dirty={buffer.dirty}>
       <button type="button" aria-pressed={active} title={path} onClick={onOpen}>
-        {name}
+        <span className="code-tab-name">{name}</span>
         {buffer.dirty ? <span className="visually-hidden"> (not saved yet)</span> : null}
       </button>
       <button type="button" aria-label={`Close ${name}`} onClick={onClose}>
@@ -188,7 +189,7 @@ export function CodePane({
   onUnauthorized: () => void;
 }) {
   const navigate = useNavigate();
-  const kept = useRef(new Map<string, KeptView>());
+  const { views } = openFilesOf(sessionId);
   const [list, setList] = useState<FileList | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -253,7 +254,7 @@ export function CodePane({
   const close = (path: string) => {
     const buffer = bufferOf(sessionId, path, onUnauthorized);
     void buffer.save();
-    kept.current.delete(path);
+    views.delete(path);
     setOpenFiles((current) => {
       const at = current.paths.indexOf(path);
       const left = current.paths.filter((other) => other !== path);
@@ -293,7 +294,7 @@ export function CodePane({
     );
   return (
     <section className="code-pane" aria-label="Code">
-      <div className="code-tabs">
+      <TabStrip active={shown ?? ""}>
         <button
           type="button"
           className="code-tree-toggle"
@@ -326,7 +327,7 @@ export function CodePane({
             onClose={() => close(path)}
           />
         ))}
-      </div>
+      </TabStrip>
       {compact && nothing && places !== null ? <div className="code-empty">{places}</div> : null}
       <div className="code-main">
         {!tree ? null : list === null ? (
@@ -367,7 +368,7 @@ export function CodePane({
               buffer={bufferOf(sessionId, shown, onUnauthorized)}
               working={working}
               visible={visible && !(compact && tree)}
-              kept={kept.current}
+              kept={views}
               goTo={goTo?.path === shown ? goTo : null}
               onQuote={onQuote}
             />

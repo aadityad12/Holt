@@ -215,7 +215,10 @@ export function StartBar({
       event.preventDefault();
       if (!shown) setOpen(true);
       else if (options.length > 0) {
-        setAt((chosen + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length);
+        const next =
+          (chosen + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
+        setAt(next);
+        document.getElementById(`${ids}-${next}`)?.scrollIntoView?.({ block: "nearest" });
       }
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -270,6 +273,7 @@ export function StartBar({
               key={option.id}
               id={`${ids}-${index}`}
               role="option"
+              data-kind={option.kind}
               aria-selected={index === chosen}
               // Before the field loses the focus, which closes the list.
               onMouseDown={(event) => event.preventDefault()}
