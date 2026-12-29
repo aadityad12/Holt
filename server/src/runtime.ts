@@ -72,6 +72,7 @@ import { DATA_REPO_DIR, hasScoutData, ScoutSync } from "./scout/sync.js";
 import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
 import { ChatAttachmentService } from "./chat/attachments.js";
 import { ChatModelRegistry } from "./chat/models.js";
+import { Helpers } from "./chat/helpers.js";
 import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
@@ -645,8 +646,9 @@ export async function startServer(
       audit,
       logger,
     });
-    const chat = new ChatService({
+    const chat: ChatService = new ChatService({
       db,
+      ...(config.sessions.helpers ? { helpers: () => helpers } : {}),
       launcher: chatLauncher,
       audit,
       approvals,
@@ -665,6 +667,18 @@ export async function startServer(
           sessions.detachViewer(id, viewer);
         },
       },
+      logger,
+    });
+    const helpers: Helpers = new Helpers({
+      db,
+      models: chatModels,
+      sessions: {
+        get: (id) => sessions.get(id),
+        addHelper: (parentId, request) => sessions.addHelper(parentId, request),
+        runHelper: (id) => sessions.runHelper(id),
+        stop: (id, context, reason) => sessions.stop(id, context, reason),
+      },
+      chat,
       logger,
     });
     const chatWork = new ChatWork({

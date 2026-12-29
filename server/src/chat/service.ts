@@ -54,6 +54,7 @@ import {
   type StoredAttachmentRecord,
 } from "./attachments.js";
 import { buildHandoff } from "./handoff.js";
+import type { Helpers } from "./helpers.js";
 import type { ChatModelRegistry } from "./models.js";
 import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
 import { cleanPartial, parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
@@ -117,6 +118,8 @@ export interface ChatServiceOptions {
   maxEvents?: number;
   /** Called when a mid-chat provider, model or effort change succeeds. */
   onModelChange?: (sessionId: string) => void;
+  /** Holt's tools for the agents, and the helpers they start with them. */
+  helpers?: () => Helpers;
   /** The work of a chat was paused, or goes on (`null`): the session manager keeps it. */
   onPause?: (sessionId: string, reason: PauseReason | null) => void;
   logger?: { warn: (fields: object, message: string) => void };
@@ -320,6 +323,7 @@ export class ChatService implements ChatBackend {
     }
     const queue = this.keptQueue(id);
     const provider = request.provider ?? "claude";
+    const tools = this.options.helpers?.().tools(id) ?? [];
     const proc = this.options.launcher.launch({
       id,
       dir: request.dir,
@@ -334,6 +338,7 @@ export class ChatService implements ChatBackend {
         ...(request.effort === undefined ? {} : { effort: request.effort }),
         permission: request.permission,
         ...(request.conversation === undefined ? {} : { resume: request.conversation }),
+        ...(tools.length === 0 ? {} : { tools }),
       },
     });
     const said = request.continued === true ? this.store.lastSeq(id) : 0;
@@ -509,6 +514,7 @@ export class ChatService implements ChatBackend {
       this.options.approvals?.expireSession(live.id, "The work was paused");
     }
     this.options.onPause?.(live.id, reason);
+    this.options.helpers?.().paused(live.id, reason);
   }
 
   resume(id: string, goOn: boolean): void {
@@ -673,13 +679,18 @@ export class ChatService implements ChatBackend {
   }
 
   /** A line of Holt's own in a chat, running or not; viewers of a running one see it at once. */
-  note(sessionId: string, text: string): void {
+  note(sessionId: string, text: string, about?: string): void {
+    const event: ChatEvent = {
+      type: "note",
+      text,
+      ...(about === undefined ? {} : { session_id: about }),
+    };
     const live = this.live.get(sessionId);
     if (live !== undefined && !live.dead) {
-      this.record(live, { type: "note", text });
+      this.record(live, event);
       return;
     }
-    this.store.append(sessionId, sanitizeEvent({ type: "note", text }));
+    this.store.append(sessionId, sanitizeEvent(event));
   }
 
   status(id: string): TmuxSessionInfo {
@@ -774,11 +785,28 @@ export class ChatService implements ChatBackend {
         );
         return;
       }
+      if (parsed.kind === "holt_tool") {
+        type = parsed.kind;
+        void this.answerTool(live, parsed);
+        return;
+      }
       type = parsed.event.type;
       this.record(live, parsed.event);
     } catch (error) {
       this.fault(live, "ingest", type, error);
     }
+  }
+
+  /** The agent called a tool of Holt's. A runner that is gone by then hears nothing. */
+  private async answerTool(
+    live: Live,
+    { id, name, input }: { id: string; name: string; input: unknown },
+  ): Promise<void> {
+    const answer = (await this.options.helpers?.().call(live.id, name, input)) ?? {
+      ok: false,
+      text: "This chat has no such tool.",
+    };
+    live.proc.write({ type: "holt_tool_result", id, ...answer });
   }
 
   // --- the permission level ---------------------------------------------------
@@ -879,6 +907,7 @@ export class ChatService implements ChatBackend {
       );
     }
     live.proc.write({ type: "set_permission", level });
+    this.options.helpers?.().levelChanged(live.id, level);
     this.broadcastPermission(live);
     return this.permissionStateOf(live);
   }
@@ -1193,6 +1222,7 @@ export class ChatService implements ChatBackend {
         this.options.approvals?.expireSession(live.id, "The turn ended");
         this.turnEnded(live);
         this.advance(live);
+        if (!live.working) this.options.helpers?.().turnEnded(live.id);
         break;
       default:
         break;
@@ -1523,6 +1553,7 @@ export class ChatService implements ChatBackend {
     this.clearStreaming(live);
     // What the agent asked can no longer be answered.
     this.options.approvals?.expireSession(live.id, "The agent ended");
+    this.options.helpers?.().gone(live.id);
     if (!live.started) {
       return;
     }

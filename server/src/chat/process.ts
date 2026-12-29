@@ -31,6 +31,8 @@ export interface RunnerConfig {
   permission?: string;
   /** The CLI's own conversation, for a chat that is continued. */
   resume?: string;
+  /** Holt's own tools for the agent. Its runner passes a call on and waits for the answer. */
+  tools?: readonly object[];
 }
 
 export interface ChatProcess {
