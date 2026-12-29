@@ -1,6 +1,6 @@
 /** Scout's own sidebar: the way back to Holt, a new chat, and the chats by repository. */
 import { currentLogo, type ProjectDto, type PullsResponse, type SessionDto } from "@holt/shared";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink } from "react-router-dom";
 import {
   BackIcon,
@@ -132,6 +132,7 @@ export function ScoutRail({
   pulls,
   titles,
   closed,
+  floats,
   onClosed,
 }: {
   /** Null until they are loaded. */
@@ -140,8 +141,40 @@ export function ScoutRail({
   pulls: PullsResponse | null;
   titles: ReadonlyMap<string, string>;
   closed: boolean;
+  /** Open, it lies over the page, and goes away again by itself. */
+  floats: boolean;
   onClosed: (closed: boolean) => void;
 }) {
+  const nav = useRef<HTMLElement>(null);
+  // It slides from now on, but not into its place when it appears.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setSettled(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const close = useRef(() => undefined as void);
+  close.current = () => onClosed(true);
+  useEffect(() => {
+    if (!floats || closed) return undefined;
+    const onOutside = ({ target }: Event) => {
+      if (!nav.current?.contains(target as Node)) close.current();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (nav.current?.contains(document.activeElement)) {
+        nav.current.querySelector<HTMLElement>("[aria-expanded]")?.focus();
+      }
+      close.current();
+    };
+    document.addEventListener("pointerdown", onOutside);
+    document.addEventListener("focusin", onOutside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onOutside);
+      document.removeEventListener("focusin", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [floats, closed]);
   const [pins, setPins] = useKept(PINS, parsePins);
   const [query, setQuery] = useState("");
   const mine = pulls?.pulls.filter(({ state, turn }) => state === "open" && turn === "you").length;
@@ -168,7 +201,17 @@ export function ScoutRail({
           return chats.length === 0 ? [] : { ...group, chats };
         });
   return (
-    <nav className="scout-rail" aria-label="OSS Scout" data-closed={closed}>
+    <nav
+      ref={nav}
+      className="scout-rail"
+      aria-label="OSS Scout"
+      data-closed={closed}
+      data-floats={floats}
+      data-settled={settled}
+      onClick={({ target }) => {
+        if (floats && (target as Element).closest("a") !== null) onClosed(true);
+      }}
+    >
       <div className="scout-rail-head">
         {closed ? null : <strong>OSS Scout</strong>}
         <button
@@ -196,38 +239,37 @@ export function ScoutRail({
         <PlusIcon />
         <span className={closed ? "visually-hidden" : undefined}>New chat</span>
       </NavLink>
-      {closed ? null : (
-        <>
-          <label className="scout-filter">
-            <SearchIcon />
-            <span className="visually-hidden">Find a chat</span>
-            <input
-              type="search"
-              placeholder="Find a chat"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
-          <div className="scout-repos">
-            {sessions === null ? null : shown.length === 0 ? (
-              <p className="scout-repo-empty">
-                {wanted === ""
-                  ? "Chats show up here, by repository, once you start to work on something."
-                  : "No chat matches."}
-              </p>
-            ) : (
-              shown.map((group) => (
-                <Repo
-                  key={group.repo.toLowerCase()}
-                  group={group}
-                  filtered={wanted !== ""}
-                  onPin={() => setPins(togglePin(pins, group.repo))}
-                />
-              ))
-            )}
-          </div>
-        </>
-      )}
+      {/* Kept while it is closed, with the place one had scrolled to. */}
+      <div className="scout-rail-chats" style={closed ? { visibility: "hidden" } : undefined}>
+        <label className="scout-filter">
+          <SearchIcon />
+          <span className="visually-hidden">Find a chat</span>
+          <input
+            type="search"
+            placeholder="Find a chat"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+        <div className="scout-repos">
+          {sessions === null ? null : shown.length === 0 ? (
+            <p className="scout-repo-empty">
+              {wanted === ""
+                ? "Chats show up here, by repository, once you start to work on something."
+                : "No chat matches."}
+            </p>
+          ) : (
+            shown.map((group) => (
+              <Repo
+                key={group.repo.toLowerCase()}
+                group={group}
+                filtered={wanted !== ""}
+                onPin={() => setPins(togglePin(pins, group.repo))}
+              />
+            ))
+          )}
+        </div>
+      </div>
     </nav>
   );
 }

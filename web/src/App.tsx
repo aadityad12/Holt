@@ -83,7 +83,7 @@ import { refusedAvailability, useAvailability } from "./use-availability.js";
 import { useProjects } from "./use-projects.js";
 import { NeedsYou, PullLists } from "./pulls/PullLists.js";
 import { pullOfChat, usePulls, type PullsState } from "./pulls/use-pulls.js";
-import { useKept } from "./scout/layout.js";
+import { parseFlag, useKept } from "./scout/layout.js";
 import { isScoutChat, pullsOfSession } from "./scout/repos.js";
 import { ScoutHome } from "./scout/ScoutHome.js";
 import { ScoutRail, ScoutTop } from "./scout/ScoutRail.js";
@@ -901,10 +901,16 @@ function AppShell({
 
   const wide = useMediaQuery(SCOUT_WIDE);
   const roomy = useMediaQuery(RAIL_BESIDE);
-  /** What the owner chose; null leaves it to the width. */
-  const [railChoice, setRailChoice] = useKept("holt:scout:rail", (found) =>
-    typeof found === "boolean" ? found : null,
-  );
+  /** Whether the owner closed it. */
+  const [railChoice, setRailChoice] = useKept("holt:scout:rail", parseFlag);
+  /** On a chat without room for them, the chats come over the page and are closed at first. */
+  const railFloats = isChatRoute && !roomy;
+  const [railOver, setRailOver] = useState({ floats: railFloats, open: false });
+  if (railOver.floats !== railFloats) {
+    // Whoever types in it goes on there.
+    const typing = document.activeElement?.closest(".scout-filter") != null;
+    setRailOver({ floats: railFloats, open: railFloats && typing });
+  }
   const pulls = usePulls(
     !unauthorized && (pathname === "/" || pathname === "/new" || underPicks || isChatRoute),
     handleUnauthorized,
@@ -1262,7 +1268,7 @@ function AppShell({
         (sessions === null
           ? !sessionsError
           : chatSession !== undefined && isScoutChat(chatSession))));
-  const railClosed = railChoice ?? (isChatRoute && !roomy);
+  const railClosed = railFloats ? !railOver.open : railChoice;
 
   const themeSwitch = (
     <div className="theme-switch" role="group" aria-label="Theme">
@@ -1344,12 +1350,12 @@ function AppShell({
   return (
     <div
       className={`app-shell${isChatRoute ? " app-shell--chat" : ""}${inScout ? " app-shell--scout" : ""}`}
-      data-rail={inScout ? (railClosed ? "closed" : "open") : undefined}
+      data-rail={inScout ? (railClosed || railFloats ? "closed" : "open") : undefined}
     >
       {banner}
       <header className="topbar">
         {inScout ? (
-          <ScoutTop closed={railClosed} />
+          <ScoutTop closed={railClosed || railFloats} />
         ) : (
           <Link to="/" className="topbar-brand" aria-label="Holt">
             <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
@@ -1362,7 +1368,7 @@ function AppShell({
             </svg>
           </Link>
         )}
-        {inScout && (syncState === "synced" || railClosed) ? null : (
+        {inScout && (syncState === "synced" || railClosed || railFloats) ? null : (
           <div className="topbar-controls">
             <SyncBadge syncState={syncState} />
           </div>
@@ -1386,7 +1392,10 @@ function AppShell({
             pulls={pulls.data}
             titles={titles}
             closed={railClosed}
-            onClosed={setRailChoice}
+            floats={railFloats}
+            onClosed={(closed) =>
+              railFloats ? setRailOver({ floats: true, open: !closed }) : setRailChoice(closed)
+            }
           />
         ) : (
           <PrimaryNav

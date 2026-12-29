@@ -6,7 +6,7 @@ import { CodePane } from "./CodePane.js";
 import { ContextPane, type ContextTab, type Place } from "./ContextPane.js";
 import { keepIssue, keptIssue, type BenchLayout } from "./layout.js";
 import { repoOfSession } from "./repos.js";
-import { Splitter } from "./Splitter.js";
+import { shareStyle, Splitter } from "./Splitter.js";
 
 /** The paths in a briefing's code locations, which come as text or as objects with a path. */
 export function pathsOfBriefing(item: InboxItem | null): string[] {
@@ -51,15 +51,8 @@ export default function Bench({
   return (
     <div
       className="bench-side"
-      style={
-        both
-          ? {
-              gridTemplateRows: bare
-                ? "minmax(0, 1fr) 1px auto"
-                : `minmax(0, ${layout.codeShare}fr) 1px minmax(0, ${1 - layout.codeShare}fr)`,
-            }
-          : undefined
-      }
+      data-split={both ? (bare ? "bare" : "share") : undefined}
+      style={both && !bare ? shareStyle(layout.codeShare) : undefined}
     >
       {code ? (
         <CodePane

@@ -34,7 +34,7 @@ import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
 import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
 import { parseLayout, togglePane, useKept, type Pane } from "../scout/layout.js";
-import { Splitter } from "../scout/Splitter.js";
+import { shareStyle, Splitter } from "../scout/Splitter.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
@@ -868,13 +868,8 @@ export function ChatPage({
 
       <div
         className={beside ? "chat-body chat-body--bench" : "chat-body"}
-        style={
-          beside && chatShown
-            ? {
-                gridTemplateColumns: `minmax(0, ${layout.chatShare}fr) 1px minmax(0, ${1 - layout.chatShare}fr)`,
-              }
-            : undefined
-        }
+        data-split={beside && chatShown ? (layout.panes.code ? "code" : "issue") : undefined}
+        style={beside && chatShown ? shareStyle(layout.chatShare) : undefined}
       >
         {/* Attaching is what starts a session that waits to be opened. */}
         <div className="chat-pane" hidden={!chatShown}>

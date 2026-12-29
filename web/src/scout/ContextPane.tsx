@@ -17,6 +17,7 @@ import { turnLabel } from "../pulls/PullLists.js";
 import { pullPath } from "../pulls/use-pulls.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { targetOf } from "./start.js";
+import { TabStrip } from "./TabStrip.js";
 
 export type ContextTab = "issue" | "briefing" | "pull";
 
@@ -306,7 +307,7 @@ export function ContextPane({
   };
   return (
     <section className="context-pane" aria-label="Issue">
-      <div className="code-tabs">
+      <TabStrip active={tab}>
         {tabs.map(({ id, label }) => (
           <div key={id} className="code-tab" data-active={id === tab}>
             <button type="button" aria-pressed={id === tab} onClick={() => setChosen(id)}>
@@ -317,7 +318,7 @@ export function ContextPane({
             </button>
           </div>
         ))}
-      </div>
+      </TabStrip>
       <div className="context-body chat-briefing-text">{views[tab]()}</div>
     </section>
   );

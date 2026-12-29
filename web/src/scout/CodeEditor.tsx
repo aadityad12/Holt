@@ -251,6 +251,22 @@ export function CodeEditor({
     editor.current = view;
     const { scrollDOM } = view;
     if (before !== undefined) requestAnimationFrame(() => (scrollDOM.scrollTop = before.top));
+    // Followed here: once it is off the page, its scroller says 0.
+    let top = before?.top ?? 0;
+    const onScroll = () => (top = scrollDOM.scrollTop);
+    scrollDOM.addEventListener("scroll", onScroll);
+    // A window that gets lower must not hide the line one types in.
+    let height = scrollDOM.clientHeight;
+    const follow = () => {
+      const last = height;
+      height = scrollDOM.clientHeight;
+      if (height >= last || !view.hasFocus) return;
+      const { bottom } = view.lineBlockAt(view.state.selection.main.head);
+      const end = bottom + view.documentPadding.top - scrollDOM.scrollTop;
+      if (end <= last + 1 && end > height) scrollDOM.scrollTop += end - height;
+    };
+    const lower = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(follow);
+    lower?.observe(scrollDOM);
 
     const take = (show: boolean) => {
       const changes = edits(view.state.doc.toString(), buffer.text);
@@ -294,10 +310,11 @@ export function CodeEditor({
       here = false;
       clearTimeout(clearMark);
       stop();
+      lower?.disconnect();
       select.current(null);
       kept.set(path, {
         state: view.state.toJSON({ history: historyField }),
-        top: scrollDOM.scrollTop,
+        top,
       });
       editor.current = null;
       view.destroy();
