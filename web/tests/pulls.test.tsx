@@ -296,7 +296,11 @@ describe("the page of a pull request", () => {
       }),
     });
     const { container } = await page();
-    expect(container.querySelector("img")).toBeNull();
+    // As on GitHub an image, from this host and without what else was written in it.
+    const [image, ...more] = container.querySelectorAll("img");
+    expect(more).toEqual([]);
+    expect(image!.getAttribute("src")).toMatch(/^\/api\/scout\/images\?url=https%3A%2F%2Fgithub/);
+    expect(image!.hasAttribute("onerror")).toBe(false);
     expect(screen.getByText("Your turn")).toBeTruthy();
     expect(screen.getByText("there").tagName).toBe("STRONG");
     expect(screen.getByText(/requested changes/)).toBeTruthy();
