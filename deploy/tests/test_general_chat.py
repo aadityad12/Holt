@@ -75,6 +75,56 @@ class ScratchWorkspaceTest(unittest.TestCase):
                 self.assertTrue((scratch / OTHER).is_dir())
                 self.assertEqual(self.request({"session_id": OTHER, "delete_scratch": False}), b"deleted\n")
 
+    def test_a_helper_works_in_the_folder_of_the_chat_that_started_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            scratch = Path(root) / "scratch"
+            scratch.mkdir(mode=0o700)
+            runner = Path(root) / "runner"
+            runner.write_text(
+                "import os, sys\n"
+                "assert os.environ['HOLT_GENERAL_CHAT'] == '1'\n"
+                "open(os.environ['HOLT_SESSION_ID'], 'w').close()\n"
+                "print('ready', flush=True)\n"
+                "sys.stdin.read()\n"
+            )
+            original_popen = broker.subprocess.Popen
+            def launch(_argv, **kwargs):
+                return original_popen(["/usr/bin/python3", "-I", str(runner)], **kwargs)
+
+            def start(header):
+                owner, thread = self.request(header, read_line=False)
+                with owner.makefile("rb") as response:
+                    self.assertEqual(response.readline(), b"ready\n")
+                return owner, thread
+
+            def end(owner, thread):
+                owner.close()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+
+            with patch.object(broker, "SCRATCH_ROOT", str(scratch)), \
+                    patch.object(broker, "RUNNER", str(runner)), \
+                    patch.object(broker, "RUNNER_MODULES", ()), \
+                    patch.object(broker, "TRUSTED_UID", os.getuid()), \
+                    patch.object(broker.subprocess, "Popen", side_effect=launch):
+                # A helper never makes the folder, and names a chat other than itself.
+                for bad in (CHAT, OTHER, "../scratch", None, 1):
+                    self.assertEqual(self.request({"session_id": OTHER, "scratch_of": bad}), b"")
+                self.assertEqual(list(scratch.iterdir()), [])
+                parent = start({"session_id": CHAT, "scratch": True})
+                helpers = [start({"session_id": name, "scratch_of": CHAT}) for name in (OTHER, "holt-abcdef14")]
+                self.assertEqual(
+                    sorted(path.name for path in (scratch / CHAT).iterdir()),
+                    [CHAT, OTHER, "holt-abcdef14"],
+                )
+                self.assertEqual([path.name for path in scratch.iterdir()], [CHAT])
+                end(*parent)
+                for helper in helpers:
+                    self.assertEqual(self.request({"session_id": CHAT, "delete_scratch": True}), b"busy\n")
+                    end(*helper)
+                self.assertEqual(broker.scratch_helpers, {})
+                self.assertEqual(self.request({"session_id": CHAT, "delete_scratch": True}), b"deleted\n")
+
     def test_refuses_symlink_and_wrong_mode(self):
         with tempfile.TemporaryDirectory() as root:
             scratch = Path(root) / "scratch"

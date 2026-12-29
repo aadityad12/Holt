@@ -87,6 +87,31 @@ export function validateChoice(choice, requireModel = false) {
   return undefined;
 }
 
+const TOOL_NAME_RE = /^[a-z][a-z_]{0,39}$/;
+
+/** Why Holt's own tools for the agent cannot be offered, or undefined. @param {unknown} tools */
+export function toolsProblem(tools) {
+  if (tools === undefined) return undefined;
+  if (!Array.isArray(tools) || tools.length === 0 || tools.length > 8) return "bad list of tools";
+  const names = new Set();
+  for (const tool of tools) {
+    const schema = tool?.inputSchema;
+    if (
+      typeof tool?.name !== "string" ||
+      !TOOL_NAME_RE.test(tool.name) ||
+      names.has(tool.name) ||
+      typeof tool.description !== "string" ||
+      tool.description.length > 4000 ||
+      typeof schema !== "object" ||
+      schema === null ||
+      Array.isArray(schema)
+    )
+      return "bad tool";
+    names.add(tool.name);
+  }
+  return undefined;
+}
+
 export const cap = (text) => (text.length > CAP ? `${text.slice(0, CAP)}…` : text);
 export const plain = (value) => (typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
 

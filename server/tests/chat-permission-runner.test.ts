@@ -42,6 +42,7 @@ const commands = (await load("chat-commands.mjs")) as {
 const common = (await load("chat-common.mjs")) as {
   readOnlyRefusal: (tool: string, input: object) => string | undefined;
   effectiveLevel: (wanted: unknown, config: object) => string;
+  toolsProblem: (tools: unknown) => string | undefined;
 };
 
 const executable = (path: string, content: string) => {
@@ -51,7 +52,7 @@ const executable = (path: string, content: string) => {
 };
 
 /** Each message is a JSON list of tool calls. `allowed` marks one that a settings rule allows. */
-function fakeClaude(dir: string, options: { hooks?: boolean } = {}): string {
+function fakeClaude(dir: string, options: { hooks?: boolean; takesTools?: boolean } = {}): string {
   return executable(
     join(dir, "claude"),
     `#!/usr/bin/env node
@@ -59,6 +60,9 @@ const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 let mode = process.argv[process.argv.indexOf("--permission-mode") + 1];
 let hooked = false, n = 0;
 const waiting = new Map();
+let tools = [];
+const mcp = async (method, params) =>
+  (await request({ subtype: "mcp_message", server_name: "holt", message: { jsonrpc: "2.0", id: 7, method, params } })).mcp_response.result;
 const request = (request) => new Promise((resolve) => {
   const request_id = "cli-" + (n += 1);
   waiting.set(request_id, resolve);
@@ -73,7 +77,7 @@ const call = async (step) => {
     if (mode === "acceptEdits" && step.tool === "Write" && !step.blocked) return true;
     if (step.tool === "Read" && !step.blocked) return true;
   }
-  const answer = await request({ subtype: "can_use_tool", tool_name: step.tool, input: step.input, ...(step.blocked ? { blocked_path: step.blocked } : {}) });
+  const answer = await request({ subtype: "can_use_tool", tool_name: step.tool, input: step.input, ...(step.source ? { mcp_server: { name: "holt", source: step.source } } : {}), ...(step.blocked ? { blocked_path: step.blocked } : {}) });
   return answer.behavior === "allow" ? true : answer.message;
 };
 require("node:readline").createInterface({ input: process.stdin }).on("line", async (line) => {
@@ -84,13 +88,24 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
     if (request.hooks && ${String(options.hooks === false)})
       return say({ type: "control_response", response: { request_id: msg.request_id, subtype: "error", error: "no hooks" } });
     if (request.hooks) hooked = true;
+    if (request.subtype === "mcp_set_servers") {
+      if (${String(options.takesTools === false)})
+        return say({ type: "control_response", response: { request_id: msg.request_id, subtype: "error", error: "unknown" } });
+      await mcp("initialize", { protocolVersion: "2025-06-18" });
+      tools = (await mcp("tools/list")).tools;
+    }
     if (request.subtype === "set_permission_mode") mode = request.mode;
     return say({ type: "control_response", response: { request_id: msg.request_id, subtype: "success", response: {} } });
   }
   if (msg.type !== "user") return;
   say({ type: "system", subtype: "init", session_id: "sess-fake-1" });
   for (const step of JSON.parse(msg.message.content)) {
-    const done = await call(step);
+    let done = await call(step);
+    if (done === true && step.source === "sdk") {
+      const said = await mcp("tools/call", { name: step.tool.replace("mcp__holt__", ""), arguments: step.input });
+      done = said.isError ? said.content[0].text : true;
+      if (done === true) mode = said.content[0].text + " of " + tools.map((tool) => tool.name);
+    }
     say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: step.id, is_error: done !== true, content: done === true ? "done " + mode : String(done) }] } });
   }
   say({ type: "result", subtype: "success", session_id: "sess-fake-1", duration_ms: 1, num_turns: 1 });
@@ -116,7 +131,7 @@ afterEach(async () => {
 async function chat(
   permission: string | undefined,
   config: object = {},
-  options: { hooks?: boolean; guard?: string } = {},
+  options: { hooks?: boolean; guard?: string; takesTools?: boolean } = {},
 ) {
   const dir = makeTempDir();
   const said: Line[] = [];
@@ -377,6 +392,92 @@ describe("the levels of a Claude chat", () => {
         expect(args[at + 1]).toBe(edits ? "acceptEdits" : "manual");
         expect(args.join(" ")).not.toMatch(/bypass|dangerously|dontAsk/);
       }
+  });
+});
+
+describe("Holt's own tools in a Claude chat", () => {
+  const tools = [{ name: "delegate", description: "Asks a helper.", inputSchema: {} }];
+  const ask = (more: object = { source: "sdk" }) => ({
+    tool: "mcp__holt__delegate",
+    input: { tasks: [{ task: "Look" }] },
+    ...more,
+  });
+
+  it.each(["read", "edit", "full"])("go to Holt without the owner at %s", async (level) => {
+    const r = await chat(level, { tools });
+    r.send(ask());
+    await until(() => r.of("holt_tool").length === 1);
+    const [call] = r.of("holt_tool");
+    expect(call).toMatchObject({ name: "delegate", input: { tasks: [{ task: "Look" }] } });
+    r.made.handle({ type: "holt_tool_result", id: "tool-other", ok: true, text: "not this one" });
+    r.made.handle({ type: "holt_tool_result", id: call?.["id"], ok: true, text: "Seen" });
+    await until(() => r.of("result").length === 1);
+    expect(r.of("tool_result")[0]).toMatchObject({
+      ok: true,
+      output_summary: "done Seen of delegate",
+    });
+    expect(r.of("permission_request")).toEqual([]);
+  });
+
+  it("say no to the agent when Holt does, and answer a call once", async () => {
+    const r = await chat("edit", { tools });
+    r.send(ask(), ask());
+    await until(() => r.of("holt_tool").length === 1);
+    const id = r.of("holt_tool")[0]?.["id"];
+    r.made.handle({ type: "holt_tool_result", id, ok: false, text: "Nothing was started" });
+    r.made.handle({ type: "holt_tool_result", id, ok: true, text: "late" });
+    await until(() => r.of("holt_tool").length === 2);
+    r.made.handle({
+      type: "holt_tool_result",
+      id: r.of("holt_tool")[1]?.["id"],
+      ok: true,
+      text: "Yes",
+    });
+    await until(() => r.of("result").length === 1);
+    expect(r.done()).toEqual([false, true]);
+    expect(r.of("tool_result")[0]?.["output_summary"]).toBe("Nothing was started");
+  });
+
+  it("are never another server's tool of the same name", async () => {
+    const read = await chat("read", { tools });
+    read.send(ask({ source: "project" }));
+    await until(() => read.of("result").length === 1);
+    expect(read.done()).toEqual([false]);
+    const full = await chat("full", { tools });
+    full.send(ask({ source: "project" }));
+    await answerAll(full, 1, false);
+    expect(full.of("permission_request")).toHaveLength(1);
+    expect(full.of("holt_tool")).toEqual([]);
+  });
+
+  it("are not there without any, or in a CLI that does not take them", async () => {
+    const none = await chat("read");
+    none.send(ask());
+    await until(() => none.of("result").length === 1);
+    expect(none.done()).toEqual([false]);
+    const old = await chat("read", { tools }, { takesTools: false });
+    old.send({ tool: "Read", input: { file_path: "a.txt" } });
+    await until(() => old.of("result").length === 1);
+    expect(old.done()).toEqual([true]);
+  });
+
+  it("are refused by the runner when they are not well made", () => {
+    const [tool] = tools;
+    const why = (list: unknown) => common.toolsProblem(list);
+    expect(why(undefined)).toBeUndefined();
+    expect(why(tools)).toBeUndefined();
+    for (const bad of [
+      "delegate",
+      [],
+      [tool, tool],
+      Array.from({ length: 9 }, (_, i) => ({ ...tool, name: "abcdefghi"[i] })),
+      [{ ...tool, name: "Bash tool" }],
+      [{ ...tool, description: "x".repeat(4001) }],
+      [{ ...tool, inputSchema: null }],
+      [{ ...tool, inputSchema: [] }],
+      [null],
+    ])
+      expect(why(bad)).toEqual(expect.any(String));
   });
 });
 

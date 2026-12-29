@@ -254,6 +254,9 @@ export function createCodexDriver(config, host, paths = {}) {
   const waiting = new Map();
   /** Requests of the app server that wait for the owner, by Holt's id for them. */
   const asked = new Map();
+  const tools = config.tools ?? [];
+  /** Calls of Holt's tools that wait for their result, by Holt's id for them. */
+  const toolCalls = new Map();
   /** Items of the current turn, by id: an approval names only the id. */
   const items = new Map();
   /** Messages that came before the thread was there. */
@@ -347,6 +350,7 @@ export function createCodexDriver(config, host, paths = {}) {
     turn = undefined;
     cancelAsked();
     items.clear();
+    toolCalls.clear();
     if (status === "interrupted") host.arena?.stopped();
     if (status === "failed") {
       const unauthorized = error?.codexErrorInfo === "unauthorized";
@@ -508,7 +512,9 @@ export function createCodexDriver(config, host, paths = {}) {
         ? plain(item.aggregatedOutput ?? "")
         : item.type === "fileChange"
           ? ""
-          : plain(item.result ?? item.error ?? "");
+          : item.type === "dynamicToolCall"
+            ? (item.contentItems ?? []).map((part) => plain(part?.text ?? "")).join("\n")
+            : plain(item.result ?? item.error ?? "");
     emit({
       type: "tool_result",
       id: item.id,
@@ -661,6 +667,15 @@ export function createCodexDriver(config, host, paths = {}) {
       );
       send({ id: rpcId, result: { answers } });
       arena?.questions(Object.keys(answers).length);
+    } else if (
+      method === "item/tool/call" &&
+      params?.threadId === threadId &&
+      tools.some((tool) => tool.name === params.tool)
+    ) {
+      // Asked of Holt, which checks a call of its own tools itself, at every level.
+      const id = `tool-${randomUUID()}`;
+      toolCalls.set(id, rpcId);
+      emit({ type: "holt_tool", id, name: params.tool, input: params.arguments ?? {} });
     } else if (method === "execCommandApproval" || method === "applyPatchApproval") {
       send({ id: rpcId, result: { decision: "denied" } });
     } else {
@@ -784,7 +799,14 @@ export function createCodexDriver(config, host, paths = {}) {
         result = undefined;
       }
     }
-    result ??= await rpc("thread/start", params);
+    // Codex takes tools as a thread begins and keeps them with it, so a conversation from before
+    // Holt had them goes on without.
+    result ??= await rpc("thread/start", {
+      ...params,
+      ...(tools.length === 0
+        ? {}
+        : { dynamicTools: tools.map((tool) => ({ type: "function", ...tool })) }),
+    });
     if (
       typeof result?.thread?.id !== "string" ||
       result.approvalPolicy !== params.approvalPolicy ||
@@ -828,7 +850,10 @@ export function createCodexDriver(config, host, paths = {}) {
     spawnServer();
     await rpc("initialize", {
       clientInfo: { name: "holt", title: "Holt", version: "1.0.0" },
-      capabilities: { experimentalApi: host.arena !== undefined, requestAttestation: false },
+      capabilities: {
+        experimentalApi: host.arena !== undefined || tools.length > 0,
+        requestAttestation: false,
+      },
     });
     send({ method: "initialized" });
     const account = await rpc("account/read", { refreshToken: false });
@@ -895,6 +920,14 @@ export function createCodexDriver(config, host, paths = {}) {
       if (!ready) early.push(msg);
       else if (turn === undefined) startTurn(msg.text, msg.images);
       else steer(msg.text, msg.images);
+      return;
+    }
+    if (msg?.type === "holt_tool_result") {
+      const rpcId = toolCalls.get(msg.id);
+      if (rpcId === undefined) return;
+      toolCalls.delete(msg.id);
+      const contentItems = [{ type: "inputText", text: plain(msg.text) }];
+      send({ id: rpcId, result: { contentItems, success: msg.ok === true } });
       return;
     }
     if (msg?.type === "cancel") {
