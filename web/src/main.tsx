@@ -1,4 +1,6 @@
 import "@holt/shared";
+// Register the unsaved-edit Back handler before BrowserRouter, even on lazy Applier routes.
+import "./applier/unsaved.js";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";

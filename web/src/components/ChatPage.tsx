@@ -478,7 +478,7 @@ export function ChatPage({
             className="changes-toggle"
             to={changes.to}
             replace={!phone}
-            {...(changes.open ? {} : { state: OPENED })}
+            {...(phone && !changes.open ? { state: OPENED } : {})}
             aria-expanded={changes.open}
           >
             Changes{changes.files === null ? "" : ` (${changes.files.length})`}

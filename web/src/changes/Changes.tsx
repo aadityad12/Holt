@@ -148,7 +148,9 @@ function readMarks(key: string): Record<string, string> {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
       return Object.fromEntries(
         Object.entries(value).filter(
-          ([id, version]) => /^[a-f0-9]{64}$/.test(id) && typeof version === "string",
+          ([id, version]) =>
+            /^(?:(?:everything|uncommitted):)?[a-f0-9]{64}$/.test(id) &&
+            typeof version === "string",
         ),
       );
     }

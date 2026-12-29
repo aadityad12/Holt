@@ -2307,7 +2307,8 @@ a.chat-key:hover {
 @media (max-width: 799px), (pointer: coarse) {
   .chat-copy-btn,
   .safe-md-copy,
-  .chat-queue-clear {
+  .chat-queue-clear,
+  .chat-queued {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
