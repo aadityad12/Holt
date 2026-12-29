@@ -96,13 +96,16 @@ const pull = {
   checked_at: "2026-12-03T00:00:00Z",
   problem: null,
   can_settle: true,
-  chats: [],
+  chats: [HOSTILE_SESSION],
 };
 const PULL_PATH = `MARK-pull-path ${PAYLOAD}.js`;
 const pullMessage = (id, code = null) => ({
   id,
   kind: code === null ? "comment" : "line",
   by: "stranger",
+  avatar: null,
+  role: "contributor",
+  reactions: [{ kind: "heart", count: 1 }],
   who: "person",
   at: "2026-12-03T00:00:00Z",
   body: hostile(id),
@@ -112,6 +115,36 @@ const pullMessage = (id, code = null) => ({
   code: code === null ? null : { path: PULL_PATH, side: "new", thread: id, ...code },
 });
 const pullHunk = `@@ -0,0 +1 @@\n+MARK-pull-code ${PAYLOAD.replaceAll("\n", " ")}`;
+
+const hostileLine = (marker) => `MARK-${marker} ${PAYLOAD.replaceAll("\n", " ")}`;
+const labels = [{ name: hostileLine("label"), color: "d73a4a" }];
+const about = {
+  description: pullMessage("pull-description"),
+  updated_at: "2026-12-03T00:00:00Z",
+  draft: false,
+  base: hostileLine("pull-base"),
+  head: hostileLine("pull-head"),
+  labels,
+  reviewers: [{ login: "stranger", avatar: null, state: "changes" }],
+  checks: [{ name: hostileLine("pull-check"), state: "failed", url: null }],
+  commits: 1,
+  changed_files: 1,
+  added: 1,
+  removed: 0,
+};
+const issue = {
+  key: KEY,
+  url: "https://github.com/owner/repo/issues/7",
+  title: hostileLine("issue-title"),
+  state: "open",
+  closed_as: null,
+  updated_at: "2026-12-03T00:00:00Z",
+  labels,
+  assignees: [{ login: "stranger", avatar: null }],
+  messages: [pullMessage("issue-text"), pullMessage("issue-comment")],
+  messages_cut: false,
+  read_at: "2026-12-03T00:00:00Z",
+};
 
 export const TRANSCRIPT = `MARK-transcript ${PAYLOAD}`;
 
@@ -155,8 +188,10 @@ export const hostileBodies = {
     sync,
   },
   "/api/scout/pulls": { available: true, pulls: [pull] },
+  "/api/scout/issues/owner/repo/7": issue,
   "/api/scout/pulls/owner/repo/12": {
     pull,
+    about,
     messages: [
       pullMessage("pull-comment"),
       pullMessage("pull-line", { line: 1, hunk: pullHunk }),

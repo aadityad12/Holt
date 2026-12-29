@@ -112,6 +112,12 @@ function fixtureOf(req) {
   return /(?:^|;\s*)holt_fixture=([a-z-]+)/.exec(req.headers.cookie ?? "")?.[1];
 }
 
+/** What stands for any image of GitHub's. */
+const PIXEL = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+
 function answer(res, status, type, body) {
   res.statusCode = status;
   res.setHeader("content-type", type);
@@ -198,6 +204,10 @@ await preview({
             // Both policies are sent, as by the server; a browser enforces each.
             res.setHeader("content-security-policy", enforcedPolicies(audit.AUDIT_PAGE_CSP));
             answer(res, 200, "text/html; charset=utf-8", auditPage());
+            return;
+          }
+          if (fixture === "hostile" && pathname === "/api/scout/images") {
+            answer(res, 200, "image/png", PIXEL);
             return;
           }
           if (fixture === "hostile" && Object.hasOwn(hostileBodies, pathname)) {
