@@ -126,6 +126,8 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
         throw new Error("Demo: there is no git here.");
       },
     });
+    const chatLauncher = new ScriptedChatLauncher(files.scripts, options.pace ?? DEMO_PACE);
+    chatLauncher.setDocumentDelayMs(0);
     server = await startServer(config, {
       env: { NODE_ENV: "development" },
       logStream,
@@ -147,7 +149,7 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
       ),
       agentctl: createDemoAgentctl(),
       sessionRunner: demoSessionRunner,
-      chatLauncher: new ScriptedChatLauncher(files.scripts, options.pace ?? DEMO_PACE),
+      chatLauncher,
       chatWork: chatWork.chatWork,
       latexCompiler: demoLatex,
       publicFetch: refusePage,
@@ -193,15 +195,19 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
       }
       return Array.isArray(cookie) ? cookie[0]! : cookie;
     };
-    await seedAfterStart({
-      server: running,
-      seed,
-      clock,
-      origin: DEMO_PUBLIC_ORIGIN,
-      signIn: () => signIn(seed.owner.device),
-      pushSignIn: (label) => signIn(label, "usage:push"),
-      setRunningWork: (entries) => chatWork.set(entries),
-    });
+    try {
+      await seedAfterStart({
+        server: running,
+        seed,
+        clock,
+        origin: DEMO_PUBLIC_ORIGIN,
+        signIn: () => signIn(seed.owner.device),
+        pushSignIn: (label) => signIn(label, "usage:push"),
+        setRunningWork: (entries) => chatWork.set(entries),
+      });
+    } finally {
+      chatLauncher.setDocumentDelayMs(300);
+    }
     listener = await startDemoListener({
       app: running.app,
       publicOrigin: DEMO_PUBLIC_ORIGIN,

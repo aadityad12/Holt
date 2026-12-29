@@ -2,9 +2,13 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { sanitizeUrlPath } from "./safe-url.js";
+
+const brotliAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
 
 /** Built web app output, found from both server/src/ (dev, tests) and server/dist/ (built). */
 export const DEFAULT_WEB_DIST_DIR = fileURLToPath(new URL("../../web/dist", import.meta.url));
@@ -163,23 +167,17 @@ interface CachedAsset {
   etag: string;
   compressible: boolean;
   body: Buffer;
-  br: Buffer | null;
-  gz: Buffer | null;
+  /** undefined until first requested for this encoding; null if compression did not shrink it. */
+  br: Buffer | null | undefined;
+  gz: Buffer | null | undefined;
+  brPending: Promise<Buffer | null> | undefined;
+  gzPending: Promise<Buffer | null> | undefined;
 }
 
 function buildCachedAsset(relPath: string, contentType: string, body: Buffer): CachedAsset {
   const etag = `"${createHash("sha256").update(body).digest("hex").slice(0, 16)}"`;
   const compressible = isCompressibleContentType(contentType);
-  let br: Buffer | null = null;
-  let gz: Buffer | null = null;
-  if (compressible && body.length >= MIN_COMPRESS_BYTES) {
-    const brotli = brotliCompressSync(body, {
-      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
-    });
-    if (brotli.length < body.length) br = brotli;
-    const gzip = gzipSync(body, { level: 6 });
-    if (gzip.length < body.length) gz = gzip;
-  }
+  const tooSmall = !compressible || body.length < MIN_COMPRESS_BYTES;
   return {
     relPath,
     contentType,
@@ -187,9 +185,48 @@ function buildCachedAsset(relPath: string, contentType: string, body: Buffer): C
     etag,
     compressible,
     body,
-    br,
-    gz,
+    br: tooSmall ? null : undefined,
+    gz: tooSmall ? null : undefined,
+    brPending: undefined,
+    gzPending: undefined,
   };
+}
+
+function compressAssetVariant(asset: CachedAsset, enc: "br" | "gzip"): Promise<Buffer | null> {
+  if (enc === "br") {
+    if (asset.brPending === undefined) {
+      asset.brPending = brotliAsync(asset.body, {
+        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+      }).then(
+        (compressed) => {
+          const result = compressed.length < asset.body.length ? compressed : null;
+          asset.br = result;
+          asset.brPending = undefined;
+          return result;
+        },
+        () => {
+          asset.brPending = undefined;
+          return null;
+        },
+      );
+    }
+    return asset.brPending;
+  }
+  if (asset.gzPending === undefined) {
+    asset.gzPending = gzipAsync(asset.body, { level: 6 }).then(
+      (compressed) => {
+        const result = compressed.length < asset.body.length ? compressed : null;
+        asset.gz = result;
+        asset.gzPending = undefined;
+        return result;
+      },
+      () => {
+        asset.gzPending = undefined;
+        return null;
+      },
+    );
+  }
+  return asset.gzPending;
 }
 
 function preloadStaticAssets(rootReal: string): Map<string, CachedAsset> {
@@ -270,26 +307,14 @@ function cacheControlFor(relPath: string): string {
   return "private, max-age=3600";
 }
 
-function sendStaticAsset(
-  request: FastifyRequest,
+function sendBody(
   reply: FastifyReply,
   asset: CachedAsset,
+  body: Buffer,
+  encoding: "br" | "gzip" | null,
 ): FastifyReply {
-  void reply.header("etag", asset.etag).header("cache-control", asset.cacheControl);
-  if (asset.compressible) {
-    void reply.header("vary", "Accept-Encoding");
-  }
-  if (matchesIfNoneMatch(request.headers["if-none-match"], asset.etag)) {
-    return reply.code(304).send();
-  }
-  const enc = preferredEncoding(request.headers["accept-encoding"]);
-  let body = asset.body;
-  if (enc === "br" && asset.br !== null) {
-    body = asset.br;
-    void reply.header("content-encoding", "br");
-  } else if (enc === "gzip" && asset.gz !== null) {
-    body = asset.gz;
-    void reply.header("content-encoding", "gzip");
+  if (encoding !== null) {
+    void reply.header("content-encoding", encoding);
   }
   void reply
     .code(200)
@@ -298,15 +323,54 @@ function sendStaticAsset(
   return reply.send(body);
 }
 
+function sendStaticAsset(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  asset: CachedAsset,
+): FastifyReply | Promise<FastifyReply> {
+  void reply.header("etag", asset.etag).header("cache-control", asset.cacheControl);
+  if (asset.compressible) {
+    void reply.header("vary", "Accept-Encoding");
+  }
+  if (matchesIfNoneMatch(request.headers["if-none-match"], asset.etag)) {
+    return reply.code(304).send();
+  }
+  const enc = preferredEncoding(request.headers["accept-encoding"]);
+  if (enc === "br") {
+    if (asset.br !== undefined) {
+      return sendBody(reply, asset, asset.br ?? asset.body, asset.br !== null ? "br" : null);
+    }
+    return compressAssetVariant(asset, "br").then((compressed) =>
+      sendBody(reply, asset, compressed ?? asset.body, compressed !== null ? "br" : null),
+    );
+  }
+  if (enc === "gzip") {
+    if (asset.gz !== undefined) {
+      return sendBody(reply, asset, asset.gz ?? asset.body, asset.gz !== null ? "gzip" : null);
+    }
+    return compressAssetVariant(asset, "gzip").then((compressed) =>
+      sendBody(reply, asset, compressed ?? asset.body, compressed !== null ? "gzip" : null),
+    );
+  }
+  return sendBody(reply, asset, asset.body, null);
+}
+
 export interface WebStaticHandler {
-  serveIndex: (request: FastifyRequest, reply: FastifyReply) => FastifyReply | undefined;
-  serveNotFoundFallback: (request: FastifyRequest, reply: FastifyReply) => FastifyReply | undefined;
+  serveIndex: (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) => FastifyReply | Promise<FastifyReply> | undefined;
+  serveNotFoundFallback: (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) => FastifyReply | Promise<FastifyReply> | undefined;
 }
 
 /**
  * Creates static asset and SPA fallback handlers rooted at `webDistDir`.
- * Preloads assets into memory with precomputed ETags and gzip/brotli variants so
- * requests perform zero synchronous filesystem I/O on the event loop.
+ * Preloads assets into memory with precomputed ETags so requests perform zero
+ * synchronous filesystem I/O on the event loop; gzip/brotli variants are
+ * compressed lazily off the event loop on first request and cached in memory.
  * Returns undefined when `webDistDir` has no readable `index.html`.
  */
 export function createWebStaticHandler(webDistDir: string): WebStaticHandler | undefined {

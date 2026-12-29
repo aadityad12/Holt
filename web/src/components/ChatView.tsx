@@ -44,6 +44,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
+import { isSendKey } from "../chat/send-key.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 import {
@@ -147,14 +148,7 @@ const STARTERS = [
   "Explain the code this issue is about.",
 ];
 
-const isTouchDevice = (): boolean =>
-  typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-
-/** Enter sends, and with Shift or Alt it is a new line. On a phone it is always a new line. */
-export function isSendKey(event: ReactKeyboardEvent): boolean {
-  if (event.key !== "Enter" || event.nativeEvent.isComposing) return false;
-  return event.ctrlKey || event.metaKey || (!isTouchDevice() && !event.shiftKey && !event.altKey);
-}
+export { isSendKey };
 
 /** One thing in the log: an event, or a tool's use joined with its result. */
 type Tool = {

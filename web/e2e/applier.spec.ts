@@ -580,7 +580,12 @@ for (const width of [1280, 390]) {
       await expect(page.getByText("Applicants must be citizens.")).toBeVisible();
       await page.getByRole("button", { name: "More for Signal Engineer" }).click();
       await page.getByRole("menuitem", { name: "Prepare anyway" }).click();
-      expect(sent.at(-1)!.body).toMatchObject({ anyway: true });
+      await expect
+        .poll(() => sent.at(-1))
+        .toMatchObject({
+          path: `/applications/${roleId(4)}/runs`,
+          body: { anyway: true },
+        });
     });
 
     test("My profile takes a long text whole and refuses one that is too long", async ({

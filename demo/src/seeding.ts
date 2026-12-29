@@ -10,8 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ChatStore } from "../../server/src/chat/store.js";
 import type { HoltConfig } from "../../server/src/config.js";
-import { openDatabase, type Db } from "../../server/src/db.js";
-import { migrate } from "../../server/src/migrate.js";
+import type { Db } from "../../server/src/db.js";
 import { LAST_GOOD_FILE } from "../../server/src/scout/last-good.js";
 import { DATA_REPO_DIR } from "../../server/src/scout/sync.js";
 import type { RunningServer } from "../../server/src/runtime.js";
@@ -66,31 +65,35 @@ async function settle(db: Db, live: readonly { id: string; shift: number }[]): P
     "SELECT type FROM chat_events WHERE session_id = ? AND type != 'status' ORDER BY seq DESC LIMIT 1",
   );
   const pending = db.prepare("SELECT 1 FROM approvals WHERE session_id = ? AND status = 'pending'");
-  for (const { id } of live) {
-    for (;;) {
-      const last = lastType.get(id) as { type: string } | undefined;
-      if (last?.type === "result" || pending.get(id) !== undefined) break;
-      if (Date.now() > deadline) throw new Error("demo seed: a chat did not play its first turn");
-      if (last?.type === "tool_result" && (await quiet(db, id))) break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  }
-  for (const { id, shift } of live) {
-    const rows = db.prepare("SELECT seq, ts FROM chat_events WHERE session_id = ?").all(id) as {
-      seq: number;
-      ts: string;
-    }[];
+  await Promise.all(
+    live.map(async ({ id }) => {
+      for (;;) {
+        const last = lastType.get(id) as { type: string } | undefined;
+        if (last?.type === "result" || pending.get(id) !== undefined) break;
+        if (Date.now() > deadline) throw new Error("demo seed: a chat did not play its first turn");
+        if (last?.type === "tool_result" && (await quiet(db, id))) break;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    }),
+  );
+  db.transaction(() => {
+    const selectEvents = db.prepare("SELECT seq, ts FROM chat_events WHERE session_id = ?");
     const update = db.prepare("UPDATE chat_events SET ts = ? WHERE session_id = ? AND seq = ?");
-    const count = rows.length;
-    rows.forEach((row, index) => {
-      // Spread over the time since the chat began, so the turn does not look instant.
-      const at = Date.parse(row.ts) + shift + Math.round((-shift * 0.9 * index) / count);
-      update.run(new Date(at).toISOString(), id, row.seq);
-    });
-    db.prepare(
+    const updateApproval = db.prepare(
       "UPDATE approvals SET created_at = ? WHERE session_id = ? AND status = 'pending'",
-    ).run(new Date(Date.now() - 6 * 60_000).toISOString(), id);
-  }
+    );
+    const approvalTime = new Date(Date.now() - 6 * 60_000).toISOString();
+    for (const { id, shift } of live) {
+      const rows = selectEvents.all(id) as { seq: number; ts: string }[];
+      const count = rows.length;
+      rows.forEach((row, index) => {
+        // Spread over the time since the chat began, so the turn does not look instant.
+        const at = Date.parse(row.ts) + shift + Math.round((-shift * 0.9 * index) / count);
+        update.run(new Date(at).toISOString(), id, row.seq);
+      });
+      updateApproval.run(approvalTime, id);
+    }
+  })();
 }
 
 /** True when a busy chat has said nothing new for a moment. */
@@ -102,7 +105,7 @@ async function quiet(db: Db, id: string): Promise<boolean> {
       }
     ).n;
   const before = count();
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await new Promise((resolve) => setTimeout(resolve, 150));
   return count() === before;
 }
 
@@ -307,15 +310,9 @@ function writeScoutData(config: HoltConfig, dir: string, seed: Seed, clock: Cloc
   }
 }
 
-/** Writes what Holt reads at start: the database's history and the files beside it. */
+/** Writes what Holt reads at start: the scout files beside the database. */
 export function seedBeforeStart({ config, dir, seed, clock }: BeforeStart): SeedFiles {
   const state = stateOf(seed);
-  const db = openDatabase(config.data_dir);
-  try {
-    migrate(db);
-  } finally {
-    db.close();
-  }
   writeScoutData(config, dir, seed, clock);
   const availability = new Map(
     seed.picks.group

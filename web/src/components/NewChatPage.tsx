@@ -22,7 +22,7 @@ import {
 } from "../api.js";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { AttachButton, AttachmentList, useAttachments } from "./AttachmentComposer.js";
-import { isSendKey } from "./ChatView.js";
+import { isSendKey } from "../chat/send-key.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
@@ -183,7 +183,7 @@ export function NewChatPage({
       (value) => {
         if (abort.signal.aborted) return;
         setFetched({ over: catalog, value });
-        if (modelsAttempt > 0) onCatalogRefresh?.(value);
+        onCatalogRefresh?.(value);
         if (catalog !== null || onCatalogRefresh) setModelsAttempt(0);
         setChecking(false);
       },
