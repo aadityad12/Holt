@@ -79,6 +79,9 @@ For a development build, follow [provisioning](../deploy/README.md#steps) and
    the installer again for you after sign-in.
 2. **Review the HTTPS address.** Approve Tailscale Serve on port 443. Holt
    checks the separation between accounts before it offers a pairing code.
+   If your home directory has mode 750 or 755, setup asks before changing it
+   to 700. This removes access for other users and services. Decline if you
+   need to review what depends on that access.
 3. **Choose Claude or Codex.** Complete the provider's sign-in as prompted.
    Skip this step if already connected. On a different device signed in to
    Tailscale as the owner, open the printed pairing URL and enter the private
@@ -93,9 +96,7 @@ For a development build, follow [provisioning](../deploy/README.md#steps) and
   Changes already made to the host remain in place.
 - **During connection** rerun `./deploy/connect.sh` as your normal user.
   Check `tailscale serve status` for a conflicting route. If the account checks
-  fail, [resolve the FAIL lines](troubleshooting.md) before pairing. If the
-  agent can list your home, `chmod 700 ~` closes it to other users, including
-  any services that depend on that access.
+  fail, [resolve the FAIL lines](troubleshooting.md) before pairing.
 - **Expired code** run `sudo -u holt holt-admin pair` for a fresh one.
 
 ## 3. Run a first read-only task

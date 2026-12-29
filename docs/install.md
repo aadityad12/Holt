@@ -98,8 +98,9 @@ origin, run it as your normal user. It guides you through the steps below.
    /opt/holt/app/deploy/verify-boundary.sh
    ```
 
-   Resolve [any failures](troubleshooting.md) before proceeding. If the agent
-   can list your home, `chmod 700 ~` closes it to other accounts and services.
+   Resolve [any failures](troubleshooting.md) before proceeding. Holt requires
+   your home directory to have mode 700. If needed, review the impact on other
+   accounts and services before running `chmod 700 ~`.
 
 3. Sign in to one provider. For Claude use `sudo -u agent -i /opt/holt/agent-cli/bin/claude auth login`.
    For ChatGPT use `sudo -u agent -i /opt/holt/agent-cli/bin/codex login --device-auth`.
@@ -183,6 +184,28 @@ packages that other programs may use (Node.js, Tailscale, ntfy, TeX Live, gh,
 tmux), the firewall rules and Tailscale's login.
 
 ## How this was tested
+
+### Guided setup on Ubuntu 24.04.5
+
+We tested a fresh Ubuntu cloud image with 3 GB of RAM, a normal login with
+passwordless sudo and the published 0.2.2 archive. To repeat the checks on
+a disposable VM, use [guided setup](getting-started.md#guided-setup).
+
+1. From a non-Tailscale SSH session, run `./deploy/setup.sh --check`. It should
+   stop before provisioning. Switch to the VM console and repeat the check.
+2. Run `./deploy/setup.sh` and follow the prompts. At the Tailscale sign-in
+   link, press Ctrl+C and rerun the same command. We saw the marker and app
+   stay unchanged, the firewall stay inactive and the sign-in prompt return.
+3. Without a tailnet, `./deploy/connect.sh` must stop before pairing. In a
+   separate service check we used the manual installer's `--origin` option
+   with a reserved test address. The service started, `holt-admin check`
+   passed and the local health endpoint returned `{"ok":true}`.
+4. With the owner's home set to mode 700, 222 boundary checks passed. The
+   three failures were the offline Tailscale node, inactive firewall and
+   missing tailnet name. Do not pair with failed checks. A real tailnet,
+   provider sign-in and second device still need end-to-end verification.
+
+### Earlier manual installer tests
 
 On clean Ubuntu 24.04 virtual machines (2 CPUs, 3 GB of memory), following only
 this page: a fresh install to a running service and a passing `holt-admin check`,

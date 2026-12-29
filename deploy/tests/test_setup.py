@@ -130,3 +130,23 @@ esac""")
         self.launch(success=True)
         self.assertTrue(self.log[0].endswith(f"/{NAME}/deploy/install.sh"))
         self.assertFalse(list(self.root.glob("tmp.*")))
+
+
+class BoundaryIdentity(unittest.TestCase):
+    def test_passwordless_sudo_and_wrong_identity(self):
+        checks = (DEPLOY / "verify-boundary.sh").read_text().split("# --- agent cannot reach")[0]
+        # A cloud login can run commands as all three users but cannot use sudo -v.
+        stub = """
+sudo() {
+  case "$*" in
+    'id -un') echo root ;;
+    '-n -u agent -H id -un') echo "$AGENT" ;;
+    '-n -u holt id -un') echo holt ;;
+    *) return 1 ;;
+  esac
+}
+"""
+        for user, expected in [("agent", 0), ("someone", 1)]:
+            result = subprocess.run(["bash", "-c", stub + checks], env={"AGENT": user},
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, expected, result)

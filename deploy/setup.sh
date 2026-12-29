@@ -15,6 +15,7 @@ Holt $version · guided install for a dedicated Ubuntu host
   $source_plan
   Install system packages, Node.js, agent CLIs, ntfy, backups and services.
   Create holt and agent, join contrib and restrict Claude permissions system-wide.
+  Pairing requires a private home directory (mode 700). We ask before changing it.
   Set holt as Tailscale operator and serve notifications on tailnet port 8443.
   Once Tailscale is up, enable UFW with incoming connections denied by default
   and allow tailscale0. Existing allow rules remain. New LAN SSH connections
@@ -100,7 +101,8 @@ install_host() {
   case $state in
   Running) ;;
   NeedsLogin | Stopped)
-    echo "Open the Tailscale sign-in link below. Setup will continue after sign-in."
+    echo "Guided setup runs the commands above for you. Open the sign-in link below."
+    echo "Keep this terminal open. Setup continues automatically after sign-in."
     sudo tailscale up --operator=holt || die "Tailscale sign-in stopped. Rerun deploy/setup.sh to resume."
     sudo "$installer" || die "installation stopped. Fix the error above and rerun deploy/setup.sh."
     ;;

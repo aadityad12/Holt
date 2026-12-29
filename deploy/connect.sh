@@ -15,7 +15,8 @@ case ${1-} in
   ;;
 esac
 (( $# == 0 )) || die "Usage: deploy/connect.sh"
-case $(id -un) in
+owner=$(id -un)
+case $owner in
 root | holt | agent | '') die "Run deploy/connect.sh as your own login user without sudo." ;;
 esac
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -52,9 +53,35 @@ serve_state() {
       else "conflict" end'
 }
 
+# Ubuntu commonly creates a 0750 home. Verification requires 0700 even if
+# the agent is outside the owner's group. Never use sudo for this change.
+check_owner_home() {
+  local home mode answer
+  home=$(getent passwd "$owner" | cut -d: -f6)
+  [[ -n $home && $home == "$HOME" && $home != / && -d $home && ! -L $home && -O $home ]] ||
+    die "Check that your login owns its home directory and HOME matches the account."
+  mode=$(stat -c %a -- "$home")
+  case $mode in
+  700) return 0 ;;
+  750 | 755)
+    echo "Holt requires a private home directory. $home currently has mode $mode."
+    echo "Changing it to 700 removes access for other users and services that depend on it."
+    read -r -p "Run chmod 700 on this directory? [y/N] " answer || die "No consent received."
+    case ${answer,,} in
+    y | yes) chmod 700 -- "$home" ;;
+    *) die "Home permissions unchanged. Review access before rerunning deploy/connect.sh." ;;
+    esac
+    ;;
+  *) die "Review permissions on $home (mode $mode). Holt requires mode 700." ;;
+  esac
+}
+
 state=$(serve_state) || die "Could not read tailscale serve status --json."
 case $state in
-ready) echo "Holt is already served at $origin." ;;
+ready)
+  echo "Holt is already served at $origin."
+  check_owner_home
+  ;;
 free)
   echo "Tailscale Serve will make Holt available on your tailnet at $origin."
   echo "sudo tailscale serve --bg --https=443 $target"
@@ -63,6 +90,7 @@ free)
   y | yes) ;;
   *) die "Serve unchanged. Rerun deploy/connect.sh when ready." ;;
   esac
+  check_owner_home
   if ! state=$(serve_state) || [[ $state != free ]]; then
     die "Serve status changed. Check tailscale serve status and rerun."
   fi

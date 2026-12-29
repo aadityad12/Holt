@@ -33,8 +33,11 @@ class Connect(unittest.TestCase):
         self.log = self.root / "calls"
         self.status = self.root / "serve"
         self.status.write_text(json.dumps(route(443, TARGET)))
-        for name in ("bash", "dirname", "jq"):
+        for name in ("bash", "dirname", "jq", "cut", "stat", "chmod"):
             (self.root / name).symlink_to(shutil.which(name))
+        self.home = self.root / "home"
+        self.home.mkdir(mode=0o700)
+        self.stub("getent", 'echo "$OWNER:x:1000:1000::${LOGIN_HOME:-$HOME}:/bin/bash"')
         self.stub("id", 'echo "$OWNER"')
         self.stub("verify-boundary.sh", 'echo verify >> calls; exit "$VERIFY"')
         self.stub("tailscale", """
@@ -70,6 +73,7 @@ esac
             env={
                 "PATH": str(self.root),
                 "OWNER": "owner",
+                "HOME": str(self.home),
                 "ORIGIN": f"https://{DNS}",
                 "STATUS": json.dumps({"BackendState": "Running", "Self": {"DNSName": DNS + "."}}),
                 "AFTER": json.dumps(route(443, TARGET)),
@@ -133,6 +137,18 @@ esac
                     {"STATUS": "{}"}, {"ORIGIN": "https://old.example.ts.net"}):
             self.connect("1\n", **env)
             self.assertEqual(self.calls, [])
+
+    def test_private_home_requires_consent_before_serve_or_pair(self):
+        self.home.chmod(0o750)
+        self.status.write_text("{}")
+        self.connect("yes\nno\n")
+        self.assertEqual(self.home.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(self.calls, [])
+        self.connect("yes\nyes\n", LOGIN_HOME="/")
+        self.assertEqual(self.calls, [])
+        self.connect("yes\nyes\nskip\n", success=True)
+        self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.calls, [ENABLE, "verify", PAIR])
 
     def test_failures_stop_pairing(self):
         self.connect("1\n", VERIFY="1")
