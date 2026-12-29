@@ -204,12 +204,13 @@ details[open] > .changes-file-row {
 
 .changes-code {
   font: var(--text-xs) / 1.25rem var(--font-mono);
+  font-variant-ligatures: none;
   tab-size: 4;
 }
 
 .changes-line {
   display: grid;
-  grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr);
+  grid-template-columns: 3.7em 3.7em 1.2em minmax(0, 1fr);
   content-visibility: auto;
   contain-intrinsic-block-size: auto 1.25rem;
 }

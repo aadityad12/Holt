@@ -3,7 +3,8 @@ import type { InboxItem, PullDto, SessionDto } from "@holt/shared";
 import { useMemo, useState } from "react";
 import type { useChanges } from "../changes/Changes.js";
 import { CodePane } from "./CodePane.js";
-import { ContextPane, type ContextTab, type Place } from "./ContextPane.js";
+import type { Place } from "../github/Conversation.js";
+import { ContextPane, type ContextTab } from "./ContextPane.js";
 import { keepIssue, keptIssue, type BenchLayout, type Pane } from "./layout.js";
 import { repoOfSession } from "./repos.js";
 import { shareStyle, Splitter } from "./Splitter.js";
@@ -78,8 +79,8 @@ export default function Bench({
             working={working}
             suggested={suggested}
             goTo={goTo}
-            tree={layout.tree}
-            onTree={(tree) => onLayout({ ...layout, tree })}
+            tree={layout.files}
+            onTree={(files) => onLayout({ ...layout, files })}
             onQuote={onQuote}
             onUnauthorized={onUnauthorized}
           />

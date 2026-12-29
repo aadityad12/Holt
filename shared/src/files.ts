@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { pullMessageSchema } from "./pulls.js";
+import { githubLabelSchema, githubPersonSchema, pullMessageSchema } from "./pulls.js";
 
 /** The largest file the editor opens, in bytes. The same as in `agentctl`. */
 export const MAX_EDIT_BYTES = 1024 * 1024;
@@ -58,7 +58,11 @@ export const issueResponseSchema = z.object({
   url: z.string().startsWith("https://github.com/"),
   title: z.string(),
   state: z.enum(["open", "closed"]),
-  labels: z.array(z.string()),
+  /** Why it was closed, where GitHub says so. */
+  closed_as: z.enum(["completed", "not_planned", "duplicate"]).nullable(),
+  updated_at: z.string(),
+  labels: z.array(githubLabelSchema),
+  assignees: z.array(githubPersonSchema),
   /** What opened it, then the comments, oldest first. */
   messages: z.array(pullMessageSchema),
   messages_cut: z.boolean(),

@@ -1,0 +1,315 @@
+.gh-md {
+  min-width: 0;
+  font-size: var(--text-base);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.gh-md :is(p, ul, ol, dl, blockquote, details, .gh-md-table, .gh-md-code) {
+  margin: 0 0 1em;
+}
+
+/* The first and last blocks sit flush with what is around the text. */
+.gh-md > :first-child,
+.gh-md :is(blockquote, li, td, details) > :first-child {
+  margin-top: 0;
+}
+
+.gh-md > :last-child,
+.gh-md :is(blockquote, li, td, details) > :last-child {
+  margin-bottom: 0;
+}
+
+.gh-md :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.5em 0 1em;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.gh-md h1 {
+  font-size: var(--text-xl);
+}
+
+.gh-md h2 {
+  font-size: var(--text-lg);
+}
+
+.gh-md h3 {
+  font-size: var(--text-read);
+}
+
+.gh-md h4 {
+  font-size: var(--text-base);
+}
+
+.gh-md :is(h5, h6) {
+  font-size: var(--text-sm);
+}
+
+.gh-md h6 {
+  color: var(--muted);
+}
+
+.gh-md :is(h1, h2) {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--line);
+}
+
+.gh-md a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.gh-md :is(ul, ol) {
+  padding-left: 1.75em;
+}
+
+.gh-md li > :is(ul, ol, p) {
+  margin-block: 0.25em;
+}
+
+.gh-md li + li {
+  margin-top: 0.25em;
+}
+
+.gh-md .task-list-item {
+  list-style: none;
+}
+
+/* The box takes the place of the bullet. */
+.gh-md .task-list-item input {
+  margin: 0 0.4em 0 -1.5em;
+  vertical-align: -0.1em;
+}
+
+.gh-md hr {
+  height: 0.2em;
+  margin: 1.5em 0;
+  border: 0;
+  background: var(--line);
+}
+
+.gh-md img {
+  max-width: 100%;
+  height: auto;
+}
+
+.gh-md blockquote {
+  padding: 0 1em;
+  border-left: 0.25em solid var(--line);
+  color: var(--muted);
+}
+
+.gh-md blockquote[data-alert] {
+  --alert: var(--accent);
+  padding-block: 0.25em;
+  border-color: var(--alert);
+  color: var(--ink);
+}
+
+.gh-md blockquote[data-alert="tip"] {
+  --alert: var(--green);
+}
+
+.gh-md blockquote[data-alert="important"] {
+  --alert: var(--full);
+}
+
+.gh-md blockquote[data-alert="warning"] {
+  --alert: var(--amber);
+}
+
+.gh-md blockquote[data-alert="caution"] {
+  --alert: var(--red);
+}
+
+.gh-md .gh-md-alert-title {
+  margin-bottom: 0.5em;
+  color: var(--alert);
+  font-weight: 650;
+}
+
+.gh-md :is(code, kbd, samp, tt, pre) {
+  font-family: var(--font-mono);
+  font-size: max(0.9em, var(--text-xs));
+  font-variant-ligatures: none;
+}
+
+.gh-md :is(code, samp, tt) {
+  padding: 0.15em 0.35em;
+  border-radius: var(--radius-s);
+  background: var(--surface-alt);
+}
+
+.gh-md kbd {
+  padding: 0.1em 0.4em;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-s);
+}
+
+.gh-md :is(sub, sup) {
+  font-size: var(--text-xs);
+}
+
+.gh-md .gh-md-code-title {
+  padding: 0.35em 0.75em;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--radius-m) var(--radius-m) 0 0;
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.gh-md .gh-md-code-body {
+  position: relative;
+}
+
+.gh-md .gh-md-code pre {
+  margin: 0;
+  padding: 0.85em 1em;
+  overflow-x: auto;
+  border-radius: var(--radius-m);
+  background: var(--bg);
+  line-height: 1.5;
+  overflow-wrap: normal;
+}
+
+.gh-md .gh-md-code-title + .gh-md-code-body pre {
+  border: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-m) var(--radius-m);
+}
+
+/* As wide as the longest line, so a changed line is coloured to its end. */
+.gh-md pre code {
+  display: inline-block;
+  min-width: 100%;
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+
+.gh-md pre [data-kind="add"],
+.gh-md pre [data-kind="remove"] {
+  display: block;
+  background: var(--green-bg);
+}
+
+.gh-md pre [data-kind="remove"] {
+  background: var(--red-bg);
+}
+
+.gh-md pre [data-kind="hunk"] {
+  color: var(--muted);
+}
+
+.gh-md .gh-md-code button {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.gh-md .gh-md-code:hover button,
+.gh-md .gh-md-code button:focus-visible {
+  opacity: 1;
+}
+
+.gh-md pre :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta, .hljs-title, .hljs-built_in) {
+  color: var(--accent);
+}
+
+.gh-md pre :is(.hljs-string, .hljs-regexp) {
+  color: var(--green);
+}
+
+.gh-md pre :is(.hljs-number, .hljs-literal, .hljs-type) {
+  color: var(--amber);
+}
+
+.gh-md pre :is(.hljs-comment, .hljs-quote) {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.gh-md .gh-md-table {
+  overflow-x: auto;
+}
+
+.gh-md table {
+  border-collapse: collapse;
+}
+
+.gh-md :is(th, td) {
+  padding: 0.4em 0.8em;
+  border: 1px solid var(--line);
+  /* A narrow pane scrolls the table rather than breaking words into letters. */
+  overflow-wrap: normal;
+}
+
+.gh-md th {
+  font-weight: 650;
+}
+
+/* Lighter than the ground of inline code, which would vanish on it. */
+.gh-md tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--surface-alt) 45%, var(--surface));
+}
+
+.gh-md summary {
+  cursor: pointer;
+}
+
+.gh-md details[open] > summary {
+  margin-bottom: 0.5em;
+}
+
+.gh-md [data-footnotes] {
+  border-top: 1px solid var(--line);
+  padding-top: 0.75em;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.gh-md .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.gh-md .gh-md-raw {
+  white-space: pre-wrap;
+}
+
+/* Nothing hovers on a touch screen. */
+@media (hover: none) {
+  .gh-md .gh-md-code button {
+    top: 0;
+    right: 0;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    border-color: transparent;
+    background: var(--bg);
+    opacity: 1;
+  }
+
+  .gh-md .gh-md-code pre {
+    padding-right: 4.5rem;
+  }
+
+  .gh-md summary {
+    min-height: 2.75rem;
+    padding-block: 0.625rem;
+  }
+}

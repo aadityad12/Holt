@@ -17,13 +17,16 @@ import {
 } from "@holt/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../../auth/rules.js";
+import type { FetchLike } from "../../credentials.js";
 import { isAgentSocketRequest } from "../../sessions/channel.js";
+import { registerImages } from "./images.js";
 import { GithubProblem } from "./reader.js";
 import type { PullContext, PullFollower, PullOutcome } from "./service.js";
 
 export interface PullsApiDependencies {
   /** Absent without Scout. */
   pulls: PullFollower | undefined;
+  imageFetch?: FetchLike | undefined;
   publicOrigin?: string | undefined;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
@@ -55,6 +58,7 @@ export function registerPullsApi(api: FastifyInstance, deps: PullsApiDependencie
     pullsResponseSchema.parse(pulls?.list() ?? { available: false, pulls: [] }),
   );
   if (pulls === undefined) return;
+  registerImages(api, read, deps.imageFetch);
 
   api.get<{ Params: { owner: string; repo: string; number: string } }>(
     "/scout/pulls/:owner/:repo/:number",

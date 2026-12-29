@@ -2,6 +2,12 @@
  * Reads the seed files in demo/seed. They are TOML, so they can be read and edited by hand;
  * each one is checked here, and a mistake names the file and the field.
  */
+import {
+  githubLabelSchema,
+  githubReactionSchema,
+  pullAboutSchema,
+  pullMessageSchema,
+} from "@holt/shared";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,6 +124,14 @@ const projectsFile = z.strictObject({
 
 const chatsFile = z.strictObject({ chat: z.array(chat), reply: z.array(reply).min(1) });
 
+const githubMessage = z.strictObject({
+  by: z.string(),
+  at: when,
+  body: z.string(),
+  role: pullMessageSchema.shape.role.default(null),
+  reactions: z.array(githubReactionSchema).default([]),
+});
+
 const pick = z.looseObject({
   key: z.string(),
   slug: z.string(),
@@ -127,8 +141,9 @@ const pick = z.looseObject({
   issue: z
     .strictObject({
       title: z.string(),
-      labels: z.array(z.string()).default([]),
-      message: z.array(z.strictObject({ by: z.string(), at: when, body: z.string() })).min(1),
+      labels: z.array(githubLabelSchema).default([]),
+      assignees: z.array(z.string()).default([]),
+      message: z.array(githubMessage).min(1),
     })
     .optional(),
   files: z
@@ -306,14 +321,16 @@ const pullsFile = z.strictObject({
       merged: when.optional(),
       /** The title of the chat it was worked on in. */
       chat: z.string().optional(),
+      description: z.string(),
+      reactions: z.array(githubReactionSchema).default([]),
+      labels: z.array(githubLabelSchema),
+      reviewers: z.record(z.string(), pullAboutSchema.shape.reviewers.element.shape.state),
+      passed: z.array(z.string()),
       failing: z.array(z.string()).default([]),
       message: z
         .array(
-          z.strictObject({
-            by: z.string(),
+          githubMessage.extend({
             bot: z.boolean().default(false),
-            at: when,
-            body: z.string(),
             verdict: z.enum(["approved", "changes", "comment"]).optional(),
             /** Of a comment on the code: the file and the line in its new version. */
             path: z.string().optional(),
