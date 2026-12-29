@@ -467,10 +467,7 @@ export function createClaudeDriver(config, host, paths = {}) {
         capabilities: { tools: {} },
         serverInfo: { name: HOLT_SERVER, version: "1.0.0" },
       });
-    // Shown to the agent from the start, not only once it searches for them.
-    const _meta = { "anthropic/alwaysLoad": true };
-    if (message?.method === "tools/list")
-      return done({ tools: tools.map((tool) => ({ ...tool, _meta })) });
+    if (message?.method === "tools/list") return done({ tools });
     if (message?.method !== "tools/call") return done({});
     const answer = (text, ok) => done({ content: [{ type: "text", text }], isError: !ok });
     const { name, arguments: input } = message.params ?? {};
@@ -655,7 +652,8 @@ export function createClaudeDriver(config, host, paths = {}) {
     }
     offering = tools.length > 0;
     if (offering) {
-      const servers = { [HOLT_SERVER]: { type: "sdk", name: HOLT_SERVER } };
+      // `alwaysLoad`: the agent sees them from the start, not only once it searches for tools.
+      const servers = { [HOLT_SERVER]: { type: "sdk", name: HOLT_SERVER, alwaysLoad: true } };
       // A CLI that does not take them works on without them.
       ask({ subtype: "mcp_set_servers", servers }, () => {
         offering = false;

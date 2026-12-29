@@ -4,6 +4,7 @@
  * Installed root-owned beside the runner; Node's built-ins only.
  */
 import { spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 
 export const MODES = ["draft", "pair", "own"];
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -524,4 +525,40 @@ export function readOnlyRefusal(tool, input) {
   // A helper with a checkout of its own would make one.
   if (input?.isolation !== undefined) return READ_ONLY;
   return READ_TOOLS.has(tool) ? undefined : READ_ONLY;
+}
+
+/**
+ * Kills what the commands of a Codex chat left running. Codex 0.172.0 does not end a sandboxed
+ * command on an interrupt or as it exits: the command sits in a group and pid namespace of its
+ * own, out of reach of the broker's. Each one inherits `mark` in its environment.
+ * @param {string} mark @param {number} [keepGroup] Processes of this group are spared.
+ */
+export function killStrays(mark, keepGroup) {
+  const wanted = `HOLT_CHAT_MARK=${mark}`;
+  let killed = 0;
+  let pids;
+  try {
+    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+  } catch {
+    return 0;
+  }
+  for (const name of pids) {
+    const pid = Number(name);
+    if (pid === process.pid) continue;
+    try {
+      if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(wanted)) continue;
+      if (keepGroup !== undefined && groupOf(pid) === keepGroup) continue;
+      process.kill(pid, "SIGKILL");
+      killed += 1;
+    } catch {
+      /* Gone already, or not ours to read. */
+    }
+  }
+  return killed;
+}
+
+/** The process group of a process, from `/proc/<pid>/stat` (its name may hold spaces). */
+export function groupOf(pid) {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
 }

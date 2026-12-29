@@ -20,7 +20,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { askReason, callReason, editRuns } from "./chat-commands.mjs";
@@ -31,7 +31,9 @@ import {
   effectiveLevel,
   EFFORTS,
   GRACE_MS,
+  groupOf,
   GUARD,
+  killStrays,
   MODEL_RE,
   plain,
   READ_ONLY,
@@ -200,42 +202,6 @@ export function requirementsProblem(requirements, hooks, hookCommand) {
       (h.matcher === null || h.matcher === "*"),
   );
   return guard === undefined ? "the guard hook is not in force" : undefined;
-}
-
-/**
- * Kills what a command of this driver left running. Codex 0.172.0 does not end a sandboxed
- * command on an interrupt or as it exits: the command sits in a group and pid namespace of its
- * own, out of reach of the broker's. Each one inherits `mark` in its environment.
- * @param {string} mark @param {number} [keepGroup] Processes of this group are spared.
- */
-export function killStrays(mark, keepGroup) {
-  const wanted = `HOLT_CHAT_MARK=${mark}`;
-  let killed = 0;
-  let pids;
-  try {
-    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
-  } catch {
-    return 0;
-  }
-  for (const name of pids) {
-    const pid = Number(name);
-    if (pid === process.pid) continue;
-    try {
-      if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(wanted)) continue;
-      if (keepGroup !== undefined && groupOf(pid) === keepGroup) continue;
-      process.kill(pid, "SIGKILL");
-      killed += 1;
-    } catch {
-      /* Gone already, or not ours to read. */
-    }
-  }
-  return killed;
-}
-
-/** The process group of a process, from `/proc/<pid>/stat` (its name may hold spaces). */
-function groupOf(pid) {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
 }
 
 /**
