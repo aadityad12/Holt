@@ -37,6 +37,8 @@
       content="Holt workspace with a running chat beside an otter swimming in a forest river."
     />
     <link rel="icon" href="brand/holt-current-symbol.svg" />
+    <link rel="preload" as="font" type="font/woff2" href="site/manrope.woff2" crossorigin />
+    <link rel="preload" as="image" href="site/shore.webp" />
     <link rel="stylesheet" href="site/style.css" />
   </head>
   <body>
@@ -147,6 +149,8 @@
               src="site/chat-working-mobile.webp"
               width="390"
               height="844"
+              decoding="async"
+              fetchpriority="high"
               alt="Holt running a cache fix in a phone chat"
             />
           </a>
@@ -156,6 +160,8 @@
                 width="1120"
                 height="760"
                 src="site/desktop.png"
+                decoding="async"
+                fetchpriority="high"
                 alt="Desktop chat asking the agent to fix the tile cache and add a test"
             /></a>
             <a href="site/phone.png"
@@ -163,6 +169,8 @@
                 width="390"
                 height="844"
                 src="site/phone.png"
+                decoding="async"
+                fetchpriority="high"
                 alt="Phone showing the agent’s changes to tile-cache.ts"
             /></a>
           </div>
@@ -176,12 +184,16 @@
               src="site/picks-mobile.webp"
               width="390"
               height="844"
+              decoding="async"
+              fetchpriority="low"
               alt="OSS Scout showing a map rendering issue and how to start work on it"
             />
           </a>
           <a href="screenshots/picks-light.png"
             ><img
               src="screenshots/picks-light.png"
+              decoding="async"
+              fetchpriority="low"
               alt="OSS Scout with a list of issues and a plan for fixing a map rendering bug"
               width="1440"
               height="900"
@@ -197,12 +209,16 @@
               src="site/applier-mobile.webp"
               width="390"
               height="844"
+              decoding="async"
+              fetchpriority="low"
               alt="Applier listing roles and résumés ready for review"
             />
           </a>
           <a href="screenshots/applier-light.png"
             ><img
               src="screenshots/applier-light.png"
+              decoding="async"
+              fetchpriority="low"
               alt="Applier showing roles, résumé drafts and application status"
               width="1440"
               height="900"
@@ -217,12 +233,16 @@
               src="site/usage-mobile.webp"
               width="390"
               height="844"
+              decoding="async"
+              fetchpriority="low"
               alt="Usage showing estimated daily costs on a phone"
             />
           </a>
           <a href="screenshots/usage-light.png"
             ><img
               src="screenshots/usage-light.png"
+              decoding="async"
+              fetchpriority="low"
               alt="Usage showing daily cost estimates for a sample project"
               width="1440"
               height="900"
@@ -300,11 +320,15 @@ pnpm demo</code></pre>
     </footer>
     <dialog aria-label="Holt demo">
       <form method="dialog"><button autofocus>Close</button></form>
-      <img
-        width="1136"
-        height="636"
-        alt="Holt demo showing model selection, a running task and the same changes on desktop and phone"
-      />
+      <picture>
+        <source type="image/webp" />
+        <img
+          width="1136"
+          height="636"
+          decoding="async"
+          alt="Holt demo showing model selection, a running task and the same changes on desktop and phone"
+        />
+      </picture>
     </dialog>
     <script>
       const examples = document.querySelector(".examples");
@@ -320,12 +344,30 @@ pnpm demo</code></pre>
       }
       examples.hidden = false;
       const demo = document.querySelector("dialog");
+      const tourSource = demo.querySelector("source");
       const tour = demo.querySelector("img");
-      document.querySelector("#watch").addEventListener("click", () => {
+      const watch = document.querySelector("#watch");
+      let tourWarmed = false;
+      const warmTour = () => {
+        if (tourWarmed) return;
+        tourWarmed = true;
+        const link = document.createElement("link");
+        link.rel = "prefetch";
+        link.as = "image";
+        link.href = "site/tour.webp";
+        document.head.append(link);
+      };
+      watch.addEventListener("pointerenter", warmTour, { once: true });
+      watch.addEventListener("focus", warmTour, { once: true });
+      watch.addEventListener("click", () => {
+        tourSource.srcset = "site/tour.webp";
         tour.src = "screenshots/tour.gif";
         demo.showModal();
       });
-      demo.addEventListener("close", () => tour.removeAttribute("src"));
+      demo.addEventListener("close", () => {
+        tourSource.removeAttribute("srcset");
+        tour.removeAttribute("src");
+      });
       const copy = document.querySelector("#copy");
       const code = document.querySelector("code");
       copy.addEventListener("click", async () => {

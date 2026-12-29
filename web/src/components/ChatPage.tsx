@@ -53,6 +53,7 @@ const BRIEFING_BESIDE = "(min-width: 1100px)";
 
 export interface ChatPageProps {
   sessionId: string;
+  initialCatalog?: ChatModelsResponse | null | undefined;
   onUnauthorized: () => void;
   onDrop?: (key: string) => Promise<unknown>;
   onSessionsChanged?: () => Promise<void>;
@@ -76,15 +77,31 @@ function useVisibleHeight(): void {
     const viewport = window.visualViewport;
     if (!viewport) return undefined;
     const root = document.documentElement.style;
+    let lastHeight = "";
+    let lastTop = "";
     const clear = () => {
-      root.removeProperty("--chat-height");
-      root.removeProperty("--chat-top");
+      if (lastHeight !== "") {
+        root.removeProperty("--chat-height");
+        lastHeight = "";
+      }
+      if (lastTop !== "") {
+        root.removeProperty("--chat-top");
+        lastTop = "";
+      }
     };
     const update = () => {
       // Pinch zoom shrinks the visual viewport too, and the page must not follow that.
       if (viewport.scale > 1.01) return clear();
-      root.setProperty("--chat-height", `${viewport.height}px`);
-      root.setProperty("--chat-top", `${viewport.offsetTop}px`);
+      const nextHeight = `${viewport.height}px`;
+      const nextTop = `${viewport.offsetTop}px`;
+      if (nextHeight !== lastHeight) {
+        root.setProperty("--chat-height", nextHeight);
+        lastHeight = nextHeight;
+      }
+      if (nextTop !== lastTop) {
+        root.setProperty("--chat-top", nextTop);
+        lastTop = nextTop;
+      }
     };
     update();
     viewport.addEventListener("resize", update);
@@ -155,6 +172,7 @@ type Sheet = "publish" | "cleanup" | "shell" | "rename";
 
 export function ChatPage({
   sessionId,
+  initialCatalog = null,
   onUnauthorized,
   onDrop,
   onSessionsChanged,
@@ -171,7 +189,7 @@ export function ChatPage({
   );
   const [pickTitle, setPickTitle] = useState<string | null>(null);
   const [usage, setUsage] = useState<UsageSessionResponse | null>(null);
-  const [catalog, setCatalog] = useState<ChatModelsResponse | null>(null);
+  const [catalog, setCatalog] = useState<ChatModelsResponse | null>(initialCatalog);
   const [liveState, setLiveState] = useState<ChatLiveState>({
     agent: "starting",
     connection: "connecting",
@@ -239,17 +257,24 @@ export function ChatPage({
   }, [menuOpen, sessionId, onUnauthorized]);
 
   useEffect(() => {
+    if (initialCatalog !== null) setCatalog(initialCatalog);
+  }, [initialCatalog]);
+
+  const hasInitialCatalog = initialCatalog !== null;
+  useEffect(() => {
     const controller = new AbortController();
     view.current = controller;
     load();
-    void fetchChatModels({ signal: controller.signal }).then(
-      (body) => {
-        if (!controller.signal.aborted) setCatalog(body);
-      },
-      () => undefined,
-    );
+    if (!hasInitialCatalog) {
+      void fetchChatModels({ signal: controller.signal }).then(
+        (body) => {
+          if (!controller.signal.aborted) setCatalog(body);
+        },
+        () => undefined,
+      );
+    }
     return () => controller.abort();
-  }, [load]);
+  }, [load, hasInitialCatalog]);
 
   const slug = session?.slug;
   useEffect(() => {
