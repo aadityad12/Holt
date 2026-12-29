@@ -1,0 +1,16 @@
+[Unit]
+Description=Holt dictation socket
+Documentation=https://github.com/aadityad12/Holt
+
+[Socket]
+# Only holt may connect. Not under /run/holt, which goes away when holt.service stops.
+ListenStream=/run/holt-dictation/sock
+SocketUser=holt
+SocketGroup=holt
+SocketMode=0600
+DirectoryMode=0755
+# Holt shows a microphone when this file is there.
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

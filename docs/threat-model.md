@@ -102,6 +102,7 @@ flowchart TD
   Agent -.->|"outbound network (unrestricted; §6)"| Internet["Internet"]
   Holt -->|"sudo ownerctl (owner shell, opt-in; Publish, #23)"| Owner["owner user (owner shell, gh login)"]
   Holt -->|"/run/holt-latex/sock (0600), one document"| Latex["holt-latex@.service (user of its own, no network, no files; pdfLaTeX)"]
+  Holt -->|"/run/holt-dictation/sock (0600), sound in, text out"| Speech["holt-dictation.service (user of its own, no network, no sight of Holt's data or any home)"]
   Holt -->|"HTTPS GET of a job link, public addresses only, no login"| Pages["Job boards and company pages (untrusted)"]
   Holt -->|"github-dispatch"| Act["act.yml (Holt dispatch target; SUBMIT_TOKEN in Actions secrets)"]
 ```
@@ -227,6 +228,32 @@ a form it filled in. That is all it can do: the text is shown in form fields, an
 the owner's press on **Add role** saves it (`web/tests/applier-save.test.ts`,
 `web/e2e/applier.spec.ts`). A site where the bookmark is pressed learns Holt's address,
 which is of no use outside the tailnet.
+
+### Dictation
+
+A recording is what somebody said near a microphone, so it gets less reach than anything
+else in Holt. The browser sends the sound over `/ws/dictation`, behind the same login,
+cookie and `Origin` checks as every other socket (`server/tests/boundaries/auth.test.ts`).
+Holt passes it on to `/run/holt-dictation/sock` (`0600 holt:holt`) and keeps none of it.
+
+`holt-dictation.service` (`deploy/systemd/holt-dictation.service`) turns it into text:
+
+- **No network.** An empty network namespace, and only local sockets can be made.
+- **A user of its own.** `DynamicUser=`, with no capabilities. It is not `holt`, `agent` or
+  the owner, and cannot see Holt's data, config or sockets, `/srv` or any home.
+- **Nothing kept.** It holds sound and text in memory only, with swap and core dumps off, and
+  neither goes to the journal. Holt's own process passes them on without writing them, but its
+  memory can be swapped to disk like that of any program (`server/tests/dictation.test.ts`).
+- **Limits.** One recording at a time, 10 minutes of sound, 3 GB of memory.
+
+It runs a native library and reads a model from the internet. The library is pinned in
+`pnpm-lock.yaml`, and the model by revision and SHA-256 (`deploy/tests/test_dictation.py`).
+Memory that is both writable and executable stays allowed, as Node.js needs it.
+`deploy/verify-boundary.sh` checks the socket and the network on the real machine.
+
+The browser keeps a recording on the device until its text is in the draft, for at most 24
+hours. Somebody who can use the owner's unlocked browser can reach it, as they can reach the
+chats.
 
 ### Compiling LaTeX
 

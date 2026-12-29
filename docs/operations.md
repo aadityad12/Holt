@@ -54,6 +54,9 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/usr/local/lib/holt/latex-root/`            | `root`       | `0755` | the empty root folder of that sandbox                                                                     |
 | `/etc/systemd/system/holt-latex.socket`      | `root`       | `0644` | the compiler's socket, with `holt-latex@.service` for each document                                       |
 | `/run/holt-latex/sock`                       | `holt`       | `0600` | that socket                                                                                               |
+| `/usr/local/share/holt/dictation/`           | `root`       | `0755` | the speech model (731 MB) and its licence notice, see [Dictation](#dictation)                             |
+| `/etc/systemd/system/holt-dictation.socket`  | `root`       | `0644` | the speech service's socket, with `holt-dictation.service`                                                |
+| `/run/holt-dictation/sock`                   | `holt`       | `0600` | that socket                                                                                               |
 | `/usr/local/libexec/holt/ownerctl`           | `root`       | `0755` | attaches to the owner shell and publishes, see [Owner shell](#owner-shell), [Publish](#publish)           |
 
 With the [owner shell](#owner-shell) turned on, `provision.sh` also installs
@@ -3213,6 +3216,39 @@ This is what Codex itself asks. At **Can edit** Holt answers for you when the co
 On Ubuntu 24.04, `kernel.apparmor_restrict_unprivileged_userns` is `1` and no default AppArmor profile covers `/usr/bin/bwrap`. `provision.sh` never lowers that sysctl; instead, when the restriction is on and no other profile in `/etc/apparmor.d/` covers `/usr/bin/bwrap`, it installs `/etc/apparmor.d/holt-bwrap` (modeled on Ubuntu's `bwrap-userns-restrict` profile, which allows `bwrap` itself to build sandboxes while denying capabilities to every program started inside them). Newer Ubuntu releases ship `/etc/apparmor.d/bwrap-userns-restrict` in `apparmor`, in which case `provision.sh` leaves the machine untouched (and removes `/etc/apparmor.d/holt-bwrap` after an upgrade). If `bwrap` is still refused, check `sudo aa-status` and `/etc/apparmor.d/` for a conflicting custom profile.
 
 **Stop** interrupts the turn and also kills the commands it left running: Codex 0.172.0 does not end a sandboxed command itself, so the runner finds them by a marker in their environment. A command that clears its environment escapes this until `holt-chat` restarts.
+
+## Dictation
+
+Speech becomes text on the machine Holt runs on. The sound goes nowhere else, and an agent
+only ever gets the text. English only.
+
+The speech model is Parakeet Unified English 0.6B. `provision.sh` downloads it once (731 MB)
+and checks it against a pinned hash. `holt-dictation.socket` listens, and systemd starts
+`holt-dictation.service` for the first recording. The service ends after ten minutes without
+one, which frees about 1.3 GB of memory, so the first recording after a break waits for the
+model to load.
+
+To leave it out, or put it back, run `install.sh` with `--no-dictation` or `--dictation`. An
+upgrade from a Holt that had no dictation does not add it by itself. From a checkout, run
+`sudo HOLT_DICTATION=yes deploy/provision.sh`.
+
+| Limit                 | Value      |
+| --------------------- | ---------- |
+| Length of a recording | 10 minutes |
+| Recordings at a time  | 1          |
+| Memory of the service | 3 GB       |
+
+Neither the sound nor the text is written to disk or to a log on the server. If dictation
+does not work:
+
+```bash
+systemctl status holt-dictation.socket holt-dictation.service
+journalctl -u holt-dictation -n 20
+```
+
+After several failed starts in a row systemd stops the socket. Fix the cause, then run
+`sudo systemctl reset-failed holt-dictation.socket holt-dictation.service` and
+`sudo systemctl restart holt-dictation.socket`.
 
 ## Phone approvals
 

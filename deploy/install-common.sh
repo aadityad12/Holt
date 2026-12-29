@@ -189,8 +189,8 @@ start_holt() {
   fi
 }
 
-# run_provision DEPLOY_DIR LATEX OWNER: the release's own provision.sh.
+# run_provision DEPLOY_DIR LATEX OWNER DICTATION: the release's own provision.sh.
 # Local socket activation stays off until the caller starts holt itself.
 run_provision() {
-  HOLT_LATEX=$2 HOLT_OWNER=$3 HOLT_LOCAL_SOCKET_START=no "$1/provision.sh"
+  HOLT_LATEX=$2 HOLT_OWNER=$3 HOLT_DICTATION=${4:-no} HOLT_LOCAL_SOCKET_START=no "$1/provision.sh"
 }

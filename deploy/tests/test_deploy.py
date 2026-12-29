@@ -1203,7 +1203,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             # A warning may tell the owner to start it.
             if stripped.startswith("#") or stripped.startswith("WARNINGS+="):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-arena|-usage|-owner-shell|-oss-scout-update|-latex\.socket|-local\.socket)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-arena|-usage|-owner-shell|-oss-scout-update|-latex\.socket|-dictation\.socket|-local\.socket)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()

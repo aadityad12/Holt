@@ -31,12 +31,15 @@ usage: sudo deploy/install.sh [options]
   --owner-shell              a terminal of your own login user in the browser
   --no-latex                 leave out the LaTeX compiler (about 580 MB, for Applier's resumes)
   --latex                    put it back after --no-latex
+  --no-dictation             leave out speech to text (731 MB, and about 1.3 GB of memory
+                             while it is used)
+  --dictation                put it back after --no-dictation
   --adopt                    manage a Holt that was set up by hand before
 EOF
 }
 
 LOGIN='' OWNER_USER='' ORIGIN='' SCOUT_DATA='' SCOUT_BRANCH='' SCOUT_TOOL=''
-OWNER_SHELL=0 ADOPT=0 LATEX=''
+OWNER_SHELL=0 ADOPT=0 LATEX='' DICTATION=''
 while (($#)); do
   case $1 in
   --tailscale-login)
@@ -69,6 +72,14 @@ while (($#)); do
     ;;
   --latex)
     LATEX=yes
+    shift
+    ;;
+  --no-dictation)
+    DICTATION=no
+    shift
+    ;;
+  --dictation)
+    DICTATION=yes
     shift
     ;;
   --adopt)
@@ -116,6 +127,8 @@ check_arguments() {
   fi
   LATEX=${LATEX:-$(marker_get latex)}
   LATEX=${LATEX:-yes}
+  DICTATION=${DICTATION:-$(marker_get dictation)}
+  DICTATION=${DICTATION:-yes}
 }
 
 # The login is the one thing Holt cannot guess: it is who may sign in.
@@ -150,6 +163,7 @@ step_preflight() {
   if [[ ! -f $MARKER ]]; then
     local mb=4000
     [[ $LATEX == yes ]] || mb=3400
+    [[ $DICTATION != yes ]] || mb=$((mb + 800))
     need_space / "$mb" "Installing Holt and its tools"
     need_network
   fi
@@ -161,17 +175,17 @@ step_marker() {
   # provision.sh gives it to group holt later. Its mode is left as provision.sh sets it.
   [[ -d $HOLT_ETC ]] || install -d -m 0750 "$HOLT_ETC"
   if [[ $(marker_get latex) == "$LATEX" && $(marker_get owner) == "$OWNER_USER" &&
-    $(marker_get login) == "$LOGIN" ]]; then
+    $(marker_get login) == "$LOGIN" && $(marker_get dictation) == "$DICTATION" ]]; then
     report marker unchanged
     return
   fi
-  write_marker "latex=$LATEX" "owner=$OWNER_USER" "login=$LOGIN"
+  write_marker "latex=$LATEX" "owner=$OWNER_USER" "login=$LOGIN" "dictation=$DICTATION"
   report marker changed
 }
 
 step_provision() {
   echo "--- provision.sh ---"
-  run_provision "$SCRIPT_DIR" "$LATEX" "$OWNER_USER" ||
+  run_provision "$SCRIPT_DIR" "$LATEX" "$OWNER_USER" "$DICTATION" ||
     die "provision.sh stopped: fix what it says above, then run this again"
   echo "--- end of provision.sh ---"
 }

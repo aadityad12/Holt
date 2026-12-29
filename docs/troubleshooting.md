@@ -112,7 +112,7 @@ ls /opt/holt                                     # app.old is the old app, if it
 sudo mv /opt/holt/app /opt/holt/app.failed       # only when app.old is there
 sudo mv /opt/holt/app.old /opt/holt/app          # only when app.old is there
 sudo -u holt node /opt/holt/app.failed/server/dist/cli.js restore <the backup>
-sudo HOLT_OWNER=<owner> HOLT_LATEX=<latex> /opt/holt/app/deploy/provision.sh   # the values in /etc/holt/install.conf
+sudo HOLT_OWNER=<owner> HOLT_LATEX=<latex> HOLT_DICTATION=<dictation> /opt/holt/app/deploy/provision.sh   # the values in /etc/holt/install.conf
 sudo rm /opt/holt/upgrade-state
 sudo systemctl start holt-local.socket holt      # omit holt-local.socket if local browser access is off
 ```

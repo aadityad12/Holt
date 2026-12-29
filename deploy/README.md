@@ -12,7 +12,8 @@ from a checkout.
   and a rollback) and remove a release ([docs/install.md](../docs/install.md),
   [docs/upgrade.md](../docs/upgrade.md)). `install-common.sh` is what they share.
 - `provision.sh` skips the LaTeX compiler when run with `HOLT_LATEX=no`
-  (`install.sh --no-latex`).
+  (`install.sh --no-latex`). It installs speech to text only with
+  `HOLT_DICTATION=yes`, which `install.sh` sets unless `--no-dictation` is given.
 
 - `provision.sh` sets everything up. Run it as root. It is safe to run again:
   each step prints `changed`, `unchanged` or `skipped`.
@@ -155,6 +156,12 @@ network, no files of this machine and hard limits. Only `holt` can use it. See
 [docs/operations.md](../docs/operations.md), "LaTeX", for the limits and how to check a
 file of yours, and [docs/threat-model.md](../docs/threat-model.md), "Compiling LaTeX",
 for the design.
+
+## Dictation
+
+With `HOLT_DICTATION=yes`, `provision.sh` downloads a speech model (731 MB, pinned hash) and
+installs `holt-dictation.socket`. The service behind it has no network and a user of its own.
+See [docs/operations.md](../docs/operations.md), "Dictation".
 
 ## Before you start
 

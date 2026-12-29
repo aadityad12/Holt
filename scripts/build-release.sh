@@ -78,7 +78,7 @@ node -e '
   find node_modules/.pnpm -type f -path '*/better-sqlite3/prebuilds/*' ! -name 'linux-x64.node' -delete
 )
 
-while IFS= read -r file; do check_symbols "$file"; done < <(find "$stage/node_modules" -name '*.node')
+while IFS= read -r file; do check_symbols "$file"; done < <(find "$stage/node_modules" \( -name '*.node' -o -name '*.so' -o -name '*.so.*' \))
 (
   cd "$stage/server"
   node --input-type=module -e '
@@ -86,7 +86,9 @@ while IFS= read -r file; do check_symbols "$file"; done < <(find "$stage/node_mo
     const { default: Database } = await import("better-sqlite3");
     new Database(":memory:").close();
     const code = await new Promise((done) => pty.spawn("/bin/true", [], {}).onExit((e) => done(e.exitCode)));
-    if (code !== 0) throw new Error("node-pty could not run a program");'
+    if (code !== 0) throw new Error("node-pty could not run a program");
+    const { backendAvailable } = await import("transcribe-cpp");
+    if (!backendAvailable("cpu")) throw new Error("the speech library cannot use the processor");'
 ) || die "the packed native modules do not load"
 
 mkdir -p release

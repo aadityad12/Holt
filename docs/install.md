@@ -13,7 +13,7 @@ issues for you, is optional, and needs its own data repository if you want it
 - A machine with **Ubuntu 24.04 or newer**, x86-64, that you can use `sudo` on.
   A fresh install is best: Holt adds two users, a firewall and several services.
   8 GB of memory and 100 GB of disk are suggestions; the install itself takes
-  about 4 GB.
+  about 5 GB.
 - A **Tailscale account** (free for personal use). Your laptop and phone join the
   same tailnet. In the [Tailscale admin page](https://login.tailscale.com/admin/dns),
   turn on **MagicDNS** and **HTTPS Certificates**.
@@ -68,10 +68,13 @@ Running it again at any time changes nothing that is already right. If it stops
 with an error, it says what to fix; fix that and run the same command again.
 Ctrl-C is safe too: run it again to finish.
 
-Three parts are optional, each one flag:
+Four parts are optional, each one flag:
 
 - `--no-latex` leaves out the LaTeX compiler (about 580 MB). Only Applier's
   resumes need it.
+- `--no-dictation` leaves out speech to text: a model of 731 MB, and about 1.3 GB
+  of memory while you dictate. See
+  [operations.md, "Dictation"](operations.md#dictation).
 - `--owner-shell` adds a terminal of your own login user in the browser, next to
   the agent's. It is off without the flag; see
   [operations.md, "Owner shell"](operations.md#owner-shell).

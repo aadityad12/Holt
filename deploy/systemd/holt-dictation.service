@@ -1,0 +1,64 @@
+[Unit]
+Description=Holt dictation (speech to text)
+Documentation=https://github.com/aadityad12/Holt
+Requires=holt-dictation.socket
+After=holt-dictation.socket
+
+# Started by holt-dictation.socket for the first recording. It ends by itself after ten
+# minutes without one, which frees the model's memory, and the socket starts it again.
+# It hears what the owner says, so it can reach nothing and keep nothing.
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/node /opt/holt/app/server/dist/dictation/speech-main.js /usr/local/share/holt/dictation/parakeet-unified-en-0.6b-Q8_0.gguf
+Environment=NODE_ENV=production
+# Without this the library also starts the graphics drivers, which are not reachable here.
+Environment=TRANSCRIBE_BACKENDS=cpu
+StandardOutput=null
+StandardError=journal
+
+# A user that exists only while it runs: not holt, not agent, not the owner.
+DynamicUser=yes
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# It reads the app and the model. Holt's data, config and sockets, and all homes, are not there.
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/holt -/etc/holt -/srv -/run/holt -/run/holt-latex
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+# No network: a namespace of its own with nothing in it, and no way to make a socket but the
+# local kind. The listening socket comes from systemd.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# MemoryDenyWriteExecute= is not here: Node.js compiles JavaScript while it runs.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @keyring
+SystemCallErrorNumber=EPERM
+
+# The model takes about 1.3 GB. A core dump would hold what was said.
+MemoryMax=3G
+MemorySwapMax=0
+TasksMax=512
+LimitCORE=0
+TimeoutStopSec=5

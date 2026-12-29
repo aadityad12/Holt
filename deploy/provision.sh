@@ -123,6 +123,12 @@ LATEX_UNIT_DIR=/etc/systemd/system
 LATEX_PROGRAM=/usr/local/libexec/holt/holt-latex-compile
 LATEX_CHECK=/usr/local/bin/holt-latex-check
 LATEX_PACKAGES=(texlive-latex-extra texlive-fonts-recommended cm-super)
+# Dictation (#195): its units and its speech model, from a fixed revision with a fixed hash.
+DICTATION_UNIT_DIR=/etc/systemd/system
+DICTATION_DIR=/usr/local/share/holt/dictation
+DICTATION_MODEL=parakeet-unified-en-0.6b-Q8_0.gguf
+DICTATION_MODEL_URL=https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/$DICTATION_MODEL
+DICTATION_MODEL_SHA256=4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795
 # Set by step_tmux when /etc/holt/tmux.conf changed: running tmux servers only
 # read it at start, so holt-tmux and holt-owner-shell keep the old file until restarted.
 TMUX_CONF_CHANGED=0
@@ -1173,6 +1179,64 @@ step_latex() {
   fi
 }
 
+# Dictation. Speech becomes text in a service with no network that ends when it is not used.
+# The model is 731 MB, so it is downloaded only when it is not there, and next to its place,
+# as /tmp can be smaller than that. A download that was cut short is never used.
+step_dictation() {
+  local name reload=0 restart=0 model=$DICTATION_DIR/$DICTATION_MODEL
+  # Optional (install.sh --no-dictation). A Holt from before it had dictation does not get it
+  # by an upgrade alone, as it takes this much disk and memory.
+  if [[ ${HOLT_DICTATION:-no} != yes ]]; then
+    # Any of them: a first install that stopped half way can leave the model without the units.
+    if [[ -e $DICTATION_UNIT_DIR/holt-dictation.socket || -e $DICTATION_UNIT_DIR/holt-dictation.service ||
+      -e $DICTATION_DIR ]]; then
+      systemctl disable --now holt-dictation.socket >/dev/null 2>&1 || true
+      systemctl stop holt-dictation.service >/dev/null 2>&1 || true
+      rm -f -- "$DICTATION_UNIT_DIR/holt-dictation.socket" "$DICTATION_UNIT_DIR/holt-dictation.service"
+      systemctl daemon-reload
+      rm -rf -- "$DICTATION_DIR"
+      changed
+      return
+    fi
+    STATUS=skipped
+    return
+  fi
+  ensure_dir /usr/local/share/holt root root 755
+  ensure_dir "$DICTATION_DIR" root root 755
+  refuse_symlink "$model"
+  if [[ ! -f $model ]] || ! echo "$DICTATION_MODEL_SHA256  $model" | sha256sum --check --status; then
+    echo "downloading the speech model (731 MB)"
+    rm -f -- "$model.part"
+    curl -fsSL --retry 3 "$DICTATION_MODEL_URL" -o "$model.part" ||
+      die "the speech model could not be downloaded: run this again, or leave dictation out with install.sh --no-dictation"
+    if ! echo "$DICTATION_MODEL_SHA256  $model.part" | sha256sum --check --status; then
+      rm -f -- "$model.part"
+      die "the speech model does not match its pinned hash"
+    fi
+    mv -f -- "$model.part" "$model"
+    restart=1
+    changed
+  fi
+  ensure_mode "$model" root root 0644
+  ensure_file "$FILES_DIR/dictation-model-notice.txt" "$DICTATION_DIR/NOTICE" root root 0644
+  for name in holt-dictation.service holt-dictation.socket; do
+    refuse_symlink "$DICTATION_UNIT_DIR/$name"
+    if ! cmp -s "$SYSTEMD_FILES_DIR/$name" "$DICTATION_UNIT_DIR/$name"; then
+      reload=1
+      restart=1
+    fi
+    ensure_file "$SYSTEMD_FILES_DIR/$name" "$DICTATION_UNIT_DIR/$name" root root 0644
+  done
+  ((reload == 0)) || systemctl daemon-reload
+  if ! systemctl is-enabled --quiet holt-dictation.socket || ! systemctl is-active --quiet holt-dictation.socket; then
+    systemctl enable --now holt-dictation.socket >/dev/null 2>&1
+    changed
+  elif ((restart)); then
+    systemctl stop holt-dictation.service >/dev/null 2>&1 || true
+    systemctl restart holt-dictation.socket
+  fi
+}
+
 step_guard() {
   ensure_dir /usr/local/lib/holt root root 755
   ensure_dir "$GUARD_DIR" root root 755
@@ -1768,6 +1832,7 @@ step workspaces step_workspaces
 step holt-service step_holt_service
 step local-browser step_local_browser
 step latex step_latex
+step dictation step_dictation
 step guard step_guard
 step claude-settings step_claude_settings
 step agent-clis step_agent_clis

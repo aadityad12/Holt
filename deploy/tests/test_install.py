@@ -181,7 +181,7 @@ class PreflightTest(unittest.TestCase):
             f"APP_DIR={folder}/opt/holt/app; CONFIG={folder}/etc/holt/config.toml; "
             f"MARKER={folder}/etc/holt/install.conf; DATA_DIR={folder}/var/lib/holt; "
             f"UNIT_DIR={folder}/etc/systemd/system; UPGRADE_STATE={folder}/opt/holt/upgrade-state; "
-            f"RELEASE_DIR={release}; ADOPT={adopt}; LATEX=yes\n"
+            f"RELEASE_DIR={release}; ADOPT={adopt}; LATEX=yes; DICTATION=yes\n"
             f"take_lock() {{ :; }}\nneed_space() {{ echo need-space; }}\nneed_network() {{ echo need-network; }}\n"
             f"database_schema() {{ echo {kept_schema}; }}\nrelease_schema() {{ echo 27; }}\n"
         )
@@ -214,6 +214,20 @@ class PreflightTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertNotIn("need-network", self.preflight(folder, adopt=0, marker=True).stdout)
 
+    def test_speech_to_text_needs_more_space(self) -> None:
+        for dictation, mb in [("yes", 4800), ("no", 4000)]:
+            with self.subTest(dictation=dictation), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "RELEASE").write_text("0.1.0\n")
+                paths = (
+                    f"APP_DIR={folder}/app; CONFIG={folder}/config.toml; MARKER={folder}/install.conf; "
+                    f"DATA_DIR={folder}/data; UNIT_DIR={folder}; UPGRADE_STATE={folder}/state; "
+                    f"RELEASE_DIR={folder}; ADOPT=0; LATEX=yes; DICTATION={dictation}\n"
+                    "take_lock() { :; }\nneed_space() { echo \"space $2\"; }\nneed_network() { :; }\n"
+                    "database_schema() { echo 0; }\nrelease_schema() { echo 27; }\n"
+                )
+                result = bash(common(paths) + function(INSTALL, "step_preflight") + "step_preflight")
+                self.assertIn(f"space {mb}\n", result.stdout, result.stderr)
+
     def test_refuses_a_release_older_than_the_kept_database_before_changing_anything(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             result = self.preflight(folder, adopt=0, marker=True, kept_schema=28)
@@ -236,7 +250,7 @@ class PreflightTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.preflight(folder, adopt=0, marker=False)
             Path(folder, "release", "RELEASE").unlink()
-            paths = f"RELEASE_DIR={folder}/release; ADOPT=0; LATEX=yes\ntake_lock() {{ :; }}\n"
+            paths = f"RELEASE_DIR={folder}/release; ADOPT=0; LATEX=yes; DICTATION=yes\ntake_lock() {{ :; }}\n"
             result = bash(common(paths) + function(INSTALL, "step_preflight") + "step_preflight")
             self.assertEqual(result.returncode, 1)
             self.assertIn("is not a Holt release", result.stderr)
@@ -620,6 +634,7 @@ start_holt() {{ log "start $(cat {app}/RELEASE) socket=${{1:-0}}"; }}
             self.calls(),
             [
                 "systemctl stop holt-local.socket holt",
+                "systemctl stop holt-dictation.service",
                 "holt_admin 0.2.0 restore /backups/holt-1.db",
                 "provision 0.1.0",
                 "start 0.1.0 socket=0",

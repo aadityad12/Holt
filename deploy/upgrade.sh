@@ -80,6 +80,7 @@ rollback() {
       mv "$OLD_DIR" "$APP_DIR"
     fi
     report app "back to $OLD_VERSION"
+    systemctl stop holt-dictation.service >/dev/null 2>&1 || true
     # The new release's holt-admin, which has restore also when the old one is
     # from a checkout. restore never migrates.
     cli=$NEW_DIR
@@ -99,7 +100,7 @@ rollback() {
     rm -f -- "$ROLLBACK_LOG"
     if (
       umask 077
-      run_provision "$APP_DIR/deploy" "$(marker_get latex)" "$(marker_get owner)" >"$ROLLBACK_LOG" 2>&1
+      run_provision "$APP_DIR/deploy" "$(marker_get latex)" "$(marker_get owner)" "$(marker_get dictation)" >"$ROLLBACK_LOG" 2>&1
     ); then
       rm -f -- "$ROLLBACK_LOG"
       report provision "back to $OLD_VERSION"
@@ -240,7 +241,7 @@ report backup "$BACKUP"
 
 echo "--- provision.sh of $NEW_VERSION ---"
 set_stage 3
-run_provision "$NEW_DIR/deploy" "$(marker_get latex)" "$(marker_get owner)" ||
+run_provision "$NEW_DIR/deploy" "$(marker_get latex)" "$(marker_get owner)" "$(marker_get dictation)" ||
   die "provision.sh of $NEW_VERSION failed (see above)"
 echo "--- end of provision.sh ---"
 
@@ -259,6 +260,8 @@ set_stage 4
 mv "$APP_DIR" "$OLD_DIR"
 mv "$NEW_DIR" "$APP_DIR"
 report app "Holt $NEW_VERSION"
+# It would go on with the old program; its socket starts the new one for the next recording.
+systemctl stop holt-dictation.service >/dev/null 2>&1 || true
 holt_admin "$APP_DIR" migrate || die "the migrations of $NEW_VERSION failed (see above)"
 bring_socket=0
 if ((LOCAL_SOCKET_ACTIVE)) && local_socket_enabled; then

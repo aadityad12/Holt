@@ -31,7 +31,8 @@ esac
 
 # Every unit provision.sh and install.sh install, timers and sockets before what they start.
 UNITS=(holt-backup.timer holt-backup.service holt-oss-scout-update.timer holt-oss-scout-update.service
-  holt-latex.socket holt-latex@.service holt-local.socket holt.service holt-chat.service holt-arena.service
+  holt-latex.socket holt-latex@.service holt-dictation.socket holt-dictation.service
+  holt-local.socket holt.service holt-chat.service holt-arena.service
   holt-usage.service holt-owner-shell.service holt-tmux.service)
 HOSTS_FILE=/etc/hosts
 BWRAP_APPARMOR_DIR=/etc/apparmor.d
@@ -44,7 +45,7 @@ LOCAL_BROWSER_HOSTS=(
 )
 # Programs and settings outside /opt/holt that only Holt uses.
 FILES=(/usr/local/bin/holt-admin /usr/local/bin/holtgit /usr/local/bin/holt-latex-check
-  /usr/local/libexec/holt /usr/local/lib/holt
+  /usr/local/libexec/holt /usr/local/lib/holt /usr/local/share/holt
   /etc/sudoers.d/holt-agentctl /etc/sudoers.d/holt-ownerctl /etc/sudoers.d/holt-ownerctl-publish
   /etc/claude-code/managed-settings.d/50-holt-guard.json /etc/holt/tmux.conf
   "$APP_DIR" "$APP_DIR.new" "$APP_DIR.old" "$APP_DIR.failed" "$OPT_DIR/rollback-provision.log"

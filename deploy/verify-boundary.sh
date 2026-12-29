@@ -395,6 +395,29 @@ check_latex() {
 # end check_latex
 check_latex
 
+# Dictation hears the owner. Its socket is holt's alone, and its service has no way out.
+check_dictation() {
+  local name
+  if ! sudo test -e /etc/systemd/system/holt-dictation.socket; then
+    printf 'SKIP  dictation is not installed\n'
+    return
+  fi
+  if sudo systemctl is-active --quiet holt-dictation.socket &&
+    [[ $(sudo stat -c '%a %U:%G' /run/holt-dictation/sock 2>/dev/null) == "600 holt:holt" ]]; then
+    pass "only holt can open the dictation socket"
+  else
+    fail "only holt can open the dictation socket"
+  fi
+  expect_fail "agent cannot open the dictation socket" as_agent_test -w /run/holt-dictation/sock
+  name="the dictation service has no network and a user of its own"
+  if [[ $(systemctl show holt-dictation.service -p PrivateNetwork -p DynamicUser --value | sort -u) == yes ]]; then
+    pass "$name"
+  else
+    fail "$name"
+  fi
+}
+check_dictation
+
 arena=/opt/holt/app/arena
 if [[ $(stat -c '%U:%G:%a' "$arena" 2>/dev/null) == root:holt:750 && ! -L $arena ]] &&
   arena_unsafe=$(sudo find "$arena" \( ! -user root -o ! -group holt -o -perm /027 -o ! \( -type d -o -type f \) -o -type f -links +1 \) -print -quit) &&
