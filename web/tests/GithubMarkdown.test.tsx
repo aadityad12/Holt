@@ -192,6 +192,19 @@ describe("GithubMarkdown", () => {
     expect(root.querySelector("a a")).toBeNull();
   });
 
+  it("leaves out a small icon without words that it cannot show, and nothing else", () => {
+    const icon = "https://example.com/icon.svg";
+    const root = show(
+      `<img src="${icon}" width="16" alt=""> Prompt <img src="${icon}" width="16" alt="Passed"> ` +
+        `<img src="${icon}" width="600" alt=""> ![](${icon})`,
+    );
+    expect(links(root)).toEqual([
+      ["Passed", icon],
+      ["Image", icon],
+      ["Image", icon],
+    ]);
+  });
+
   it("copies code, and marks diffs and suggestions", async () => {
     const writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal("navigator", { clipboard: { writeText } });

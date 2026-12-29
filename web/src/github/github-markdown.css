@@ -132,6 +132,7 @@
 .gh-md :is(code, kbd, samp, tt, pre) {
   font-family: var(--font-mono);
   font-size: max(0.9em, var(--text-xs));
+  font-variant-ligatures: none;
 }
 
 .gh-md :is(code, samp, tt) {
@@ -258,8 +259,9 @@
   font-weight: 650;
 }
 
+/* Lighter than the ground of inline code, which would vanish on it. */
 .gh-md tbody tr:nth-child(even) {
-  background: var(--surface-alt);
+  background: color-mix(in srgb, var(--surface-alt) 45%, var(--surface));
 }
 
 .gh-md summary {

@@ -103,6 +103,23 @@ const tab = (name: RegExp) =>
 afterEach(cleanup);
 
 describe("a pull request", () => {
+  it("shows a review without its comment when that holds only hidden notes", () => {
+    const note = message({ kind: "review", verdict: "comment", body: "<!-- for the bot -->\n" });
+    const { container } = render(
+      <MemoryRouter>
+        <PullView
+          pull={pull}
+          detail={detail({ messages: [note] })}
+          onQuote={vi.fn()}
+          onGoTo={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(container.querySelectorAll(".gh-event")).toHaveLength(1);
+    // Only the description.
+    expect(container.querySelectorAll(".gh-comment")).toHaveLength(1);
+  });
+
   it("has the state, the branches, who reviewed it and the labels on top", () => {
     show(detail());
     expect(screen.getByText("Open")).toBeTruthy();

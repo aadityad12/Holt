@@ -50,6 +50,9 @@ const SCHEMA = {
   strip: ["script", "style", "svg", "math", "iframe"],
 };
 
+/** The width up to which an image counts as an icon. */
+const ICON_PX = 32;
+
 const InLink = createContext(false);
 
 function Link({ href, title, children }: ComponentProps<"a">) {
@@ -82,6 +85,8 @@ function Image({ src, alt, title, width, height }: ComponentProps<"img">) {
       />
     );
   }
+  // A small icon without words is only there for its looks.
+  if (alt === "" && (size(width) ?? Infinity) <= ICON_PX) return null;
   const label = alt || "Image";
   // A link cannot hold another link.
   return linked ? <span>{label}</span> : <Link href={address}>{label}</Link>;

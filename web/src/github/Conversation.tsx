@@ -41,6 +41,9 @@ export interface Talk {
   onGoTo?: ((place: Place) => void) | undefined;
 }
 
+/** Nothing to read: bots leave notes to themselves in HTML comments. */
+const isBlank = (body: string) => body.replace(/<!--[\s\S]*?(?:-->|$)/g, "").trim() === "";
+
 export function Comment({
   message,
   talk: { repo, author, onQuote },
@@ -60,14 +63,14 @@ export function Comment({
         </p>
         {by !== null && by === author ? <span className="gh-tag">Author</span> : null}
         {role === null ? null : <span className="gh-tag">{ROLES[role]}</span>}
-        {onQuote === undefined || body.trim() === "" ? null : (
+        {onQuote === undefined || isBlank(body) ? null : (
           <button type="button" className="message-quote" onClick={() => onQuote(message)}>
             Ask about this
           </button>
         )}
       </header>
       <div className="gh-comment-body">
-        {body.trim() === "" ? (
+        {isBlank(body) ? (
           <p className="gh-empty">No description provided.</p>
         ) : (
           <GithubMarkdown repo={repo}>{body}</GithubMarkdown>
@@ -148,7 +151,7 @@ function Review({ message, talk }: { message: PullMessage; talk: Talk }) {
           <Person login={message.by} /> {said} <When at={message.at} href={message.url} />
         </span>
       </p>
-      {message.body.trim() === "" ? null : <Comment message={message} talk={talk} />}
+      {isBlank(message.body) ? null : <Comment message={message} talk={talk} />}
     </>
   );
 }
