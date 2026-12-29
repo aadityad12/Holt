@@ -4,9 +4,11 @@ These scripts turn an Ubuntu 24.04 (or newer) box into a Holt host. They install
 the tools, create the two users that keep the agent away from your keys, and set
 up phone notifications.
 
-To install a release, use `install.sh` as [docs/install.md](../docs/install.md)
-says: it runs `provision.sh` and does the rest. This page is for a Holt set up
-from a checkout.
+For [guided setup](../docs/getting-started.md#guided-setup), run
+`deploy/setup.sh` as your normal login user. Use `--check` to preview the
+changes or `deploy/connect.sh` to resume at browser setup after installation.
+The [manual installer](../docs/install.md) runs `provision.sh` and installs
+the release. This page covers provisioning a machine for a source build.
 
 - `install.sh`, `upgrade.sh` and `uninstall.sh` install, upgrade (with a backup
   and a rollback) and remove a release ([docs/install.md](../docs/install.md),

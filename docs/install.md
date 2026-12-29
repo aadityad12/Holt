@@ -1,6 +1,6 @@
 # Install Holt
 
-This experimental installer requires a [published release](https://github.com/aadityad12/Holt/releases) with a Linux archive and checksum. For a first install, follow [Getting started from source](getting-started.md).
+This experimental installer requires a [published release](https://github.com/aadityad12/Holt/releases) with a Linux archive and checksum. For a first install, use [guided setup](getting-started.md#guided-setup). The steps below are the manual alternative.
 
 Holt is early software. This page installs it on one Ubuntu machine that stays
 on, such as a mini PC, and lets you use it from your other devices over
@@ -80,53 +80,32 @@ Three parts are optional, each one flag:
 
 `sudo ./holt-<version>-linux-x64/deploy/install.sh --help` lists every flag.
 
-## 3. The steps a script cannot do
+## 3. Connect and pair
 
-Each of these needs you in a browser or at an account, so they stay manual.
+If your release includes `deploy/connect.sh` and you use the default Tailscale
+origin, run it as your normal user. It guides you through the steps below.
 
-1. **Put Holt on your tailnet.** Holt listens only on a local socket, and
-   Tailscale publishes it to your devices, never to the internet:
+1. Serve Holt privately on your tailnet. Check `tailscale serve status` first
+   to avoid replacing an existing route.
 
    ```bash
    sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock
    ```
 
-2. **Log the agents in**, once each, as the `agent` user. Each prints a link to
-   open in your browser:
-
-   ```bash
-   sudo -u agent -i
-   claude    # log in, then /exit
-   codex     # log in, then exit
-   exit
-   ```
-
-3. **Sign your browser in.** On the machine:
-
-   ```bash
-   sudo -u holt holt-admin pair
-   ```
-
-   On your laptop or phone, with Tailscale on, open the address it prints
-   (`https://<machine>.<tailnet>.ts.net/pair`) and enter the code within 5
-   minutes. Pair each device with a new code.
-
-4. **Close your home folder** to other users, if it is not already, so the
-   `agent` user cannot read it. Ubuntu 24.04 makes new home folders `0750`:
-
-   ```bash
-   chmod 700 ~
-   ```
-
-5. **Check the walls between the users:**
+2. Check the separation between users as your normal login.
 
    ```bash
    /opt/holt/app/deploy/verify-boundary.sh
    ```
 
-   Every line should say `PASS` or `SKIP`. A `SKIP` is something you did not
-   turn on. [troubleshooting.md](troubleshooting.md) explains the `FAIL` lines
-   that are common on a new machine.
+   Resolve [any failures](troubleshooting.md) before proceeding. If the agent
+   can list your home, `chmod 700 ~` closes it to other accounts and services.
+
+3. Sign in to one provider. For Claude use `sudo -u agent -i /opt/holt/agent-cli/bin/claude auth login`.
+   For ChatGPT use `sudo -u agent -i /opt/holt/agent-cli/bin/codex login --device-auth`.
+4. Run `sudo -u holt holt-admin pair`. Open the printed address on another
+   device signed in to Tailscale as the owner. Enter the private code within
+   five minutes. Pair each device with a fresh code.
 
 Phone alerts are optional: [deploy/README.md, "Phone notifications
 (ntfy)"](../deploy/README.md#phone-notifications-ntfy) sets up the ntfy app.

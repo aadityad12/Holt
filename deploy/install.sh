@@ -443,7 +443,7 @@ step_check() {
 }
 
 next_steps() {
-  local origin n=1
+  local origin
   origin=$(sed -n 's/^top\.public_origin=//p' <<<"$(config_values)")
   echo
   if ((CREDENTIALS_MISSING)); then
@@ -453,15 +453,13 @@ next_steps() {
   fi
   echo "Holt $(release_version "$APP_DIR") is installed and running."
   echo
-  echo "Still to do by hand. Each needs you in a browser or at an account, which a"
-  echo "script cannot do for you (docs/install.md has the details):"
   if ! tailscale_origin >/dev/null; then
-    echo "  $((n++)). Log in to Tailscale: sudo tailscale up --operator=holt, then run this again"
+    echo "Log in with sudo tailscale up --operator=holt, then run this again."
+    return
   fi
-  echo "  $((n++)). Put Holt on your tailnet: sudo tailscale serve --bg --https=443 unix:$WEB_SOCKET"
-  echo "  $((n++)). Log the agents in: sudo -u agent -i, run claude and codex once each (and agy if installed), then exit"
-  echo "  $((n++)). Sign this browser in: sudo -u holt holt-admin pair, then open $origin/pair"
-  echo "  $((n++)). Check the walls between the users: $APP_DIR/deploy/verify-boundary.sh"
+  echo "As your normal user, run $APP_DIR/deploy/connect.sh for Serve, boundary checks,"
+  echo "provider sign-in and pairing at $origin/pair. Guided setup continues automatically."
+  echo "For a custom origin, follow the manual steps in docs/install.md."
 }
 
 trap 'echo; die "stopped. Nothing is left half-done: run the same command again to finish."' INT TERM HUP

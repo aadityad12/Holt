@@ -2,7 +2,7 @@
 
 To look around, [watch the tour](screenshots/tour.gif) or [try the demo](#1-try-the-demo). Neither requires a provider account.
 
-To run real tasks, [set up an Ubuntu host](#2-set-up-the-host), [send a read-only request](#3-run-a-first-read-only-task) and [pair your phone](#4-pick-it-up-on-another-device). This guide uses a source checkout. The [release installer](install.md) is experimental.
+To run real tasks, [set up an Ubuntu host](#2-set-up-the-host), [send a read-only request](#3-run-a-first-read-only-task) and [pair your phone](#4-pick-it-up-on-another-device). The guided installer is experimental. It uses the [published Linux release](install.md).
 
 ## Where to run each step
 
@@ -39,75 +39,77 @@ Sign in as the Linux user `agent` with `agy login --no-browser` after provisioni
 
 ### Read this before you change the host
 
-- **The firewall can cut off your SSH session.** Provisioning denies all incoming
-  connections except those over Tailscale. New SSH connections and other services
-  on your home network stop working. Have a keyboard and screen on the host, or
+- **The firewall can cut off your SSH session.** Provisioning sets UFW to deny incoming
+  connections by default and allow Tailscale. Existing allow rules remain. New SSH
+  connections and other services on your home network may stop working. Have a keyboard and screen on the host, or
   check that SSH over Tailscale works.
 - **It changes more than Holt's folder.** It adds two users, system services and
   settings that stop your own Claude Code on this host from using bypass or auto
   permission modes. Read [the guard hook](../deploy/README.md#the-guard-hook-and-agent-clis).
   A machine used only for Holt is the simplest choice.
 
-### Run the steps
+### Guided setup
 
-1. On the host, as the owner, get the source:
+Use a normal login with sudo on a dedicated host. You need Git, curl and Python 3.
+If any are missing, run `sudo apt-get update && sudo apt-get install -y git curl python3`.
 
-   ```bash
-   sudo apt-get update && sudo apt-get install -y git rsync
-   git clone https://github.com/aadityad12/Holt.git
-   cd Holt
-   ```
+```bash
+git clone --depth 1 https://github.com/aadityad12/Holt.git
+cd Holt
+./deploy/setup.sh
+```
 
-2. Follow [Before you start](../deploy/README.md#before-you-start), then the
-   [provisioning and sign-in steps](../deploy/README.md#steps) for your kind of
-   box. Sign in as `agent` only to the providers you use. For Codex on a host
-   without a browser, use the [device sign-in](operations.md#codex-chats) at that
-   step.
+The launcher prints its plan and checks Ubuntu, systemd, disk space, network
+access and the route back to your SSH client. Use `./deploy/setup.sh --check`
+to stop there. The checks contact download hosts and require no sudo.
 
-3. Back in your normal account, in the Holt checkout, enable pnpm and check
-   the tools needed for the build. Use Node.js 22.12 or later in the 22.x line.
+After you approve the firewall changes, setup downloads the Linux release
+matching the checkout's package version and verifies its SHA-256 checksum.
+It installs the published app, so local changes and unreleased features stay
+out of the installation. From an unpacked release with this launcher, it uses
+that copy directly. The [manual installer](install.md) covers custom settings.
+For a development build, follow [provisioning](../deploy/README.md#steps) and
+[installing from source](operations.md#install).
 
-   ```bash
-   sudo corepack enable pnpm
-   node --version
-   pnpm --version
-   ```
+1. **Enter your Tailscale login.** Only that account can pair devices. Follow
+   the sign-in link if prompted. Leave the terminal open. The launcher runs
+   the installer again for you after sign-in.
+2. **Review the HTTPS address.** Approve Tailscale Serve on port 443. Holt
+   checks the separation between accounts before it offers a pairing code.
+3. **Choose Claude or Codex.** Complete the provider's sign-in as prompted.
+   Skip this step if already connected. On a different device signed in to
+   Tailscale as the owner, open the printed pairing URL and enter the private
+   code within five minutes. The host's own tailnet requests are refused.
 
-4. Follow [Install](operations.md#install) **from step 2**. You already ran its
-   step 1. Without OSS Scout, leave the `[scout]` names empty and create no GitHub
-   tokens.
+### If setup stops
 
-5. Check that the agent cannot browse your home directory. On a dedicated
-   host, you can limit access to your account with the command below. It also
-   removes access for other users and services that rely on that directory.
-
-   ```bash
-   chmod 700 ~
-   ```
-
-6. Follow [Holt over Tailscale](../deploy/README.md#holt-over-tailscale) to make
-   Holt reachable on your private network, run the boundary checks and pair
-   your first browser. Run the checks as the owner from the checkout and
-   [resolve failures](troubleshooting.md) before pairing.
+- **Before installation** fix the failed check and rerun `./deploy/setup.sh`.
+  For SSH, reconnect over Tailscale or switch to the host's console.
+- **During installation** rerun the same command from the same checkout.
+  It downloads the archive again and reuses the installer's saved choices.
+  Changes already made to the host remain in place.
+- **During connection** rerun `./deploy/connect.sh` as your normal user.
+  Check `tailscale serve status` for a conflicting route. If the account checks
+  fail, [resolve the FAIL lines](troubleshooting.md) before pairing. If the
+  agent can list your home, `chmod 700 ~` closes it to other users, including
+  any services that depend on that access.
+- **Expired code** run `sudo -u holt holt-admin pair` for a fresh one.
 
 ## 3. Run a first read-only task
 
-On the paired client:
+Open **New chat** and select a model from the provider you signed in to.
+On a new workspace, choose **Try a read-only task** to load sample notes.
+Review the draft and confirm **Read only**, then press **Send**. A reply
+with a short handoff and next steps confirms the provider works.
 
-1. Open **New chat**.
-2. Choose **Project → New project…** and add a small public GitHub repository that you do not mind
-   sending to your provider.
-3. Choose a model. Set permission to
-   [**Read only**](operations.md#chat-sessions) and check it before you send.
-   A chat with no project starts at **Full access**, so do not rely on the
-   default.
-4. Send:
+If your version has no starter, choose **Read only** yourself and send
+“Turn these notes into two next steps. The dashboard needs review and the
+rollout checklist needs an owner.” A blank chat normally starts at **Full access**.
 
-   > Explain how this project is laid out and name three files to read first.
-   > Do not change anything.
-
-**Read only** blocks edits. Your provider can still receive the files the agent reads. See the
-[security model](threat-model.md) before you add anything sensitive.
+You can do this without adding a project. When you're ready, use **Project →
+New project…** to add a repository. **Read only** blocks edits. Your provider
+can still receive files the agent reads. Review the [security model](threat-model.md)
+before adding sensitive material.
 
 ## 4. Pick it up on another device
 
@@ -120,9 +122,11 @@ On the paired client:
    sudo -u holt holt-admin pair
    ```
 
-3. On the client, open `https://<host>.<tailnet>.ts.net/pair` and enter the code
-   within 5 minutes.
-4. Open the same chat from **Chats** and send a follow-up.
+3. Open the **same chat URL** on your phone. Holt asks for the code and a
+   device name, then returns you to that chat. Enter the code within five
+   minutes. Keep it separate from the URL.
+4. Send a follow-up, such as “Which task still needs an owner?” If you used
+   the printed pairing address instead, find the conversation under **Chats**.
 
 The task runs on the host, so you can close the first client's browser.
 

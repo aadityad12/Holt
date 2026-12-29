@@ -23,7 +23,9 @@ Open the sign-in link on the same computer. Keep the link private. Pick **Keep h
 
 Use an always-on Ubuntu 24.04+ x86-64 machine, Tailscale and a subscription to at least one supported provider. You can connect any combination.
 
-[Getting started](docs/getting-started.md) takes you from the demo to a source setup, a first read-only task and a second device. Read its firewall warning before you change a machine.
+Read the [firewall warning](docs/getting-started.md#read-this-before-you-change-the-host) first. From a checkout, run `./deploy/setup.sh --check` to preview the changes or `./deploy/setup.sh` to install the published release and pair a browser. The [guided setup](docs/getting-started.md#guided-setup) is experimental and needs no local Node.js build.
+
+[Try a read-only task](docs/getting-started.md#3-run-a-first-read-only-task) without adding a repository, then [continue on your phone](docs/getting-started.md#4-pick-it-up-on-another-device).
 
 Holt is for one owner. Chats share a Linux user and may have network access. **Full access** allows commands without asking first. Review the [security model](docs/threat-model.md) before connecting sensitive projects.
 

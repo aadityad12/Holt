@@ -29,7 +29,8 @@ with `curl -I https://deb.nodesource.com/`.
 run the command again.
 
 **`config needs you` and "Tailscale is not logged in yet".** Expected on a fresh
-machine: run `sudo tailscale up --operator=holt`, then the installer again.
+machine. Guided setup opens the sign-in step for you. With the manual installer,
+run `sudo tailscale up --operator=holt`, then the installer again.
 
 **`credentials needs you`.** Scout is in the config and a GitHub token file is
 missing or empty. Make it as [install.md, "Connect OSS
@@ -75,7 +76,7 @@ name is known`.** Tailscale is not logged in yet. Log in, run the installer agai
 (it turns the firewall on), and run `verify-boundary.sh` again.
 
 **The Holt web checks fail.** They need Holt running and `tailscale serve`
-publishing its socket ([install.md, step 3](install.md#3-the-steps-a-script-cannot-do)).
+publishing its socket ([install.md, step 3](install.md#3-connect-and-pair)).
 
 ## Signing in
 
