@@ -35,11 +35,12 @@ export function isExcludedAssetPath(pathname: string): boolean {
 }
 
 /**
- * Large or secondary route-split chunks (pdf.js, xterm/terminal, secondary pages) are loaded on
+ * Large or secondary route-split chunks (pdf.js, xterm/terminal, the code editor and its languages,
+ * secondary pages) are loaded on
  * demand when the user opens those routes, rather than blocking initial SW precache on every device.
  */
 const ON_DEMAND_CHUNK =
-  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|Changes|ChatPage|DashboardPage|DiffView|EvaluationsPage|HistoryPage|InboxPage|ItemRow|LimitsPage|OwnerShellTab|PicksList|ProjectPage|PublishSheet|PullLists|PullPage|SafeMarkdown|ScoutNotConnected|SyncNotice|TerminalView|UsageDevicesPage|UsagePage|WorkBriefing|WorkView|highlight\.worker|xterm|usage)[.-]/;
+  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|Changes|ChatPage|DashboardPage|DiffView|EvaluationsPage|HistoryPage|InboxPage|ItemRow|LimitsPage|OwnerShellTab|PicksList|ProjectPage|PublishSheet|PullLists|PullPage|SafeMarkdown|ScoutNotConnected|SyncNotice|TerminalView|UsageDevicesPage|UsagePage|WorkBriefing|WorkView|highlight\.worker|editor|xterm|usage)[.-]/;
 
 export function isLoadedOnDemand(pathname: string): boolean {
   return ON_DEMAND_CHUNK.test(pathname);
@@ -159,5 +160,16 @@ export default defineConfig({
   plugins: [react(), preloadPrimaryFontPlugin(), serviceWorkerManifestPlugin()],
   resolve: {
     conditions: ["development"],
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        // The editor's many chunks go by one name, by which the precache leaves them out.
+        chunkFileNames: ({ moduleIds }) =>
+          moduleIds.some((id) => /@(?:codemirror|lezer)\//.test(id))
+            ? "assets/editor-[hash].js"
+            : "assets/[name]-[hash].js",
+      },
+    },
   },
 });

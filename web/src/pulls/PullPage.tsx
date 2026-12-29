@@ -24,11 +24,11 @@ import {
 import { CodeLines } from "../changes/Changes.js";
 import { diffLines, type ChangeLine } from "../changes/lines.js";
 import { LoadError } from "../components/LoadError.js";
-import { SafeMarkdown } from "../components/SafeMarkdown.js";
 import { useReturn } from "../phone.js";
 import { canonicalItemKey } from "../pick-helpers.js";
 import { relativeTime } from "../relative-time.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
+import { Message } from "./Message.js";
 import { turnLabel } from "./PullLists.js";
 import "./pulls.css";
 
@@ -37,46 +37,6 @@ const REREAD_MS = 120_000;
 /** Of the lines a comment was written about, when they are not in the pull request any more. */
 const HUNK_LINES = 8;
 const SENT = "/picks/sent";
-
-const VERDICT = {
-  approved: "approved it",
-  changes: "asked for changes",
-  comment: "reviewed it",
-  dismissed: "reviewed it, and the review was dismissed",
-};
-
-function Message({ message }: { message: PullMessage }) {
-  const name = message.by === null ? "Somebody" : `@${message.by}`;
-  const head = (
-    <>
-      <strong>{name}</strong>{" "}
-      {message.who === "you" ? "(you) " : message.who === "bot" ? "(bot) " : ""}
-      {message.verdict === null ? "" : `${VERDICT[message.verdict]} `}
-      <a href={message.url} target="_blank" rel="noopener noreferrer nofollow">
-        {relativeTime(message.at)}
-      </a>
-    </>
-  );
-  const body =
-    message.body.trim() === "" ? null : (
-      <div className="pull-message-body">
-        <SafeMarkdown>{message.body}</SafeMarkdown>
-        {message.cut ? <p className="field-hint">The rest is on GitHub.</p> : null}
-      </div>
-    );
-  // Bots write long and need no answer: their text is there when it is asked for.
-  return message.who === "bot" && body !== null ? (
-    <details className="pull-message">
-      <summary>{head}</summary>
-      {body}
-    </details>
-  ) : (
-    <article className="pull-message" data-who={message.who}>
-      <p className="pull-message-head">{head}</p>
-      {body}
-    </article>
-  );
-}
 
 /** The comments on one place in the code, the first one first. */
 type Thread = readonly [PullMessage, ...PullMessage[]];
@@ -375,7 +335,7 @@ function PullView({
         </span>
         {pull.item_key === null ? null : (
           <span className="meta-part">
-            <Link to="/picks/work">Pick {pull.item_key}</Link>
+            <Link to="/picks">Pick {pull.item_key}</Link>
           </span>
         )}
       </p>

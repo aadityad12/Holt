@@ -608,7 +608,8 @@ export function ChangesPanel({
   );
   const toolbar = (
     <div className="changes-toolbar">
-      {phone ? null : compare}
+      {/* On a phone it is in the header, where there is one. */}
+      {phone && showBack ? null : compare}
       <button type="button" onClick={reload} disabled={loading}>
         Refresh
       </button>
@@ -690,7 +691,7 @@ export function ChangesPanel({
             {phone ? <BackIcon /> : backLabel}
           </Link>
         ) : null}
-        {phone ? compare : null}
+        {phone && showBack ? compare : null}
       </header>
       {phone ? null : toolbar}
       <div className="changes-scroll" ref={scroller} aria-busy={loading}>

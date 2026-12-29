@@ -264,6 +264,7 @@ function dashboardItem(item: SeedPick): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...item };
   delete copy["availability"];
   delete copy["files"];
+  delete copy["issue"];
   return copy;
 }
 
@@ -470,9 +471,14 @@ export async function seedAfterStart({
   };
   // The list first: it takes over those Scout knows, with the pick each one came from.
   await api("GET", "/api/scout/pulls");
-  for (const { key } of seed.pulls) {
+  for (const { key, chat } of seed.pulls) {
     const link = `https://github.com/${key.replace("#", "/pull/")}`;
     await api("POST", "/api/scout/pulls", { link });
+    if (chat === undefined) continue;
+    const { id } = db.prepare("SELECT id FROM agent_sessions WHERE title = ?").get(chat) as {
+      id: string;
+    };
+    await api("POST", "/api/scout/pulls/chats", { key, session_id: id });
   }
   await seedApplier(apps);
   await seedInbox(apps);

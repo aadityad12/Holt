@@ -128,6 +128,31 @@ describe("a chat session under the mode rules", () => {
     });
   });
 
+  it("own tells the owner's own save from a change of the agent", async () => {
+    await withChat(async (s) => {
+      s.addItem(KEY, { mode: "own" });
+      const session = await start(s);
+      await s.chatManager.attachViewer(session.id, "tab");
+      const changed = () => s.chatManager.get(session.id)?.own_changed;
+      const check = async () => {
+        s.h.advance(FIVE_MINUTES);
+        await s.chatManager.tick();
+      };
+      await check();
+      const saved = s.chatManager.ownerEdits(session.id, async () => {
+        Object.assign(s.clones.state.status, EDITED);
+        return "saved";
+      });
+      expect(await saved).toBe("saved");
+      await check();
+      expect(changed()).toBe(false);
+      // What the agent changed before a save is still found.
+      Object.assign(s.clones.state.status, { ...EDITED, porcelain_sha256: "9".repeat(64) });
+      await s.chatManager.ownerEdits(session.id, async () => "saved");
+      expect(changed()).toBe(true);
+    });
+  });
+
   it("refuses a provider that cannot read only, for an own chat, as a terminal session is", async () => {
     await withChat(async (s) => {
       s.addItem(KEY, { mode: "own" });

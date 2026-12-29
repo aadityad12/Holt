@@ -6,7 +6,10 @@ import {
   cleanupResponseSchema,
   continueSessionRequestSchema,
   historyResponseSchema,
+  editPathSchema,
   isSessionId,
+  MAX_EDIT_BYTES,
+  saveFileRequestSchema,
   sessionResponseSchema,
   renameSessionRequestSchema,
   CHAT_MAX_USER_MESSAGE_BYTES,
@@ -22,6 +25,7 @@ import {
 import { z } from "zod";
 import type { createChangesInspector } from "../publish/inspect.js";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { CloneGone, FileEditor } from "../workspaces/editor.js";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import { isAgentSocketRequest } from "./channel.js";
 import type { CleanupOutcome, SessionCleanup } from "./cleanup.js";
@@ -52,6 +56,13 @@ export interface SessionServices {
     inspect: ReturnType<typeof createChangesInspector>;
     base?: (id: string) => Promise<string | null>;
   };
+  /** The files of a session's clone, for the owner's editor. */
+  files?: {
+    folder: SessionManager["folder"];
+    editor: FileEditor;
+    /** Runs a save, so that the owner's own edit is not taken for the agent's. */
+    ownerEdits: SessionManager["ownerEdits"];
+  };
   evaluationTaskKinds?: readonly string[];
   runningExperiments?: () => RunningExperimentSummaryDto[];
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
@@ -66,6 +77,9 @@ export interface SessionApiDependencies extends SessionServices {
 const START_BODY_LIMIT = CHAT_MAX_USER_MESSAGE_BYTES * 6 + 1024;
 const STOP_BODY_LIMIT = 1024;
 const CLEANUP_BODY_LIMIT = 1024;
+/** JSON writes some characters as six. */
+const SAVE_BODY_LIMIT = MAX_EDIT_BYTES * 6 + 8192;
+const fileQuerySchema = z.strictObject({ path: editPathSchema });
 const changesSelectionSchema = z.union([
   z.strictObject({ scope: changesScopeSchema }),
   z.strictObject({
@@ -111,6 +125,77 @@ function answer(reply: FastifyReply, outcome: SessionOutcome, created = false) {
   }
   const body: SessionResponse = sessionResponseSchema.parse({ session: outcome.session });
   return reply.code(created ? 201 : 200).send(body);
+}
+
+/** The clone's files, read and saved by the owner. Never from the agent socket. */
+function registerFiles(
+  api: FastifyInstance,
+  files: NonNullable<SessionServices["files"]>,
+  hooks: ((request: FastifyRequest, reply: FastifyReply) => Promise<unknown>)[],
+): void {
+  const { editor } = files;
+  /** Finds the clone of the session in the path and answers with what `work` finds in it. */
+  const inClone = async <T extends object>(
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply,
+    work: (dir: string, id: string) => Promise<T | CloneGone>,
+  ) => {
+    reply.header("cache-control", "no-store");
+    const { id } = request.params;
+    if (!isSessionId(id)) return reply.code(400).send({ error: "Bad session id." });
+    const folder = files.folder(id);
+    if (folder === undefined || folder.plain === true) {
+      return reply.code(404).send({ error: "This session has no clone." });
+    }
+    try {
+      const found = await work(folder.dir, id);
+      return "state" in found && found.state === "clone_missing"
+        ? reply.code(404).send({ error: "The clone is gone." })
+        : found;
+    } catch (error) {
+      request.log.warn({ err: error }, "the files of a clone could not be reached");
+      return reply.code(502).send({ error: "Holt could not reach the clone." });
+    }
+  };
+
+  api.get<{ Params: { id: string } }>(
+    "/sessions/:id/files",
+    { onRequest: hooks },
+    (request, reply) => inClone(request, reply, (dir) => editor.list(dir)),
+  );
+
+  api.get<{ Params: { id: string } }>(
+    "/sessions/:id/file",
+    { onRequest: hooks },
+    (request, reply) => {
+      const query = fileQuerySchema.safeParse(request.query);
+      if (!query.success) return reply.code(400).send({ error: "Bad file path." });
+      return inClone(request, reply, (dir) => editor.read(dir, query.data.path));
+    },
+  );
+
+  api.put<{ Params: { id: string } }>(
+    "/sessions/:id/file",
+    {
+      bodyLimit: SAVE_BODY_LIMIT,
+      onRequest: [
+        ...hooks,
+        async (request, reply) =>
+          sessionOf(request) === undefined
+            ? reply.code(403).send({ error: "Saving needs a signed-in browser." })
+            : undefined,
+      ],
+      config: { auditRefusals: true },
+    },
+    (request, reply) => {
+      const body = saveFileRequestSchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: "Bad save request." });
+      const { path, version, text } = body.data;
+      return inClone(request, reply, (dir, id) =>
+        files.ownerEdits(id, () => editor.save(dir, path, version, text)),
+      );
+    },
+  );
 }
 
 /** The session routes, under /api. The plugin's hooks require sign-in. */
@@ -213,6 +298,8 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
       },
     );
   }
+
+  if (deps.files !== undefined) registerFiles(api, deps.files, historyHooks);
 
   api.get(
     "/history",

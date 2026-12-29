@@ -214,11 +214,12 @@ for (const width of [1280, 390]) {
     const seen = await watch(page);
     await useFixture(page, "hostile");
     await page.setViewportSize({ width, height: 900 });
-    // Its session is running, so it is listed under Work.
+    // Its session is running: on a phone it is listed under Work, else with the others.
     await page.goto("/picks/work");
     // Every pick is read in turn, and stays in the page once it was.
-    await expect(page.locator(".pick-item-open").first()).toBeVisible();
-    for (const pick of await page.locator(".pick-item-open").all()) {
+    const picks = page.locator(width === 390 ? ".pick-item-open" : ".item-row-toggle");
+    await expect(picks.first()).toBeVisible();
+    for (const pick of await picks.all()) {
       await pick.click();
       if (width === 390) await page.getByRole("button", { name: "Picks", exact: true }).click();
     }
@@ -296,6 +297,26 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
       },
     }),
   );
+  // So are the names of the files in its clone, and what is in them.
+  await page.route(`**/api/sessions/${SESSION}/files`, (route) =>
+    route.fulfill({
+      json: {
+        state: "ok",
+        paths: [`MARK-file ${PAYLOAD}${long}`, `MARK-path ${PAYLOAD}${long}`],
+        cut: false,
+      },
+    }),
+  );
+  await page.route(`**/api/sessions/${SESSION}/file?*`, (route) =>
+    route.fulfill({
+      json: {
+        state: "ok",
+        version: "c".repeat(64),
+        text: `MARK-code ${PAYLOAD}\n${long}`,
+        read_only: null,
+      },
+    }),
+  );
   const events = [
     { type: "note", text: "MARK-note <script>window.__xss='note'</script>" },
     { type: "user_message", text: `MARK-mine\n${PAYLOAD}` },
@@ -347,7 +368,11 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
     ),
   ]);
   expect(Math.max(...widths)).toBe(390);
-  await page.getByRole("link", { name: "Changes", exact: true }).click();
+  await page.getByRole("group", { name: "View" }).getByRole("button", { name: /^Code/ }).click();
+  await expect(page.locator(".cm-line").first()).toBeVisible();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await expectInert(page, ["file", "code"]);
+  await page.getByRole("button", { name: "Changes (1)" }).click();
   await expect(page.locator(".changes-summary")).toContainText("1 file");
   await expectInert(page, ["path"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);

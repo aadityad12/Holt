@@ -2124,8 +2124,45 @@ export class SessionManager {
         continue;
       }
       this.ownChecked.set(row.id, this.now());
-      await this.checkOwn(row);
+      await this.inOwnTurn(row.id, () => this.checkOwn(this.row(row.id) ?? row));
     }
+  }
+
+  /** What looks at or changes the clone of an `own` session, one after the other. */
+  private readonly ownTurns = new Map<string, Promise<unknown>>();
+
+  private async inOwnTurn<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const turn = (this.ownTurns.get(id) ?? Promise.resolve()).then(work);
+    const settled = turn.catch(() => undefined);
+    this.ownTurns.set(id, settled);
+    try {
+      return await turn;
+    } finally {
+      if (this.ownTurns.get(id) === settled) this.ownTurns.delete(id);
+    }
+  }
+
+  /**
+   * Runs the owner's own edit of a session's clone. In an `own` session the agent must not change
+   * the code, so what it changed is looked for first, and the owner's edit then becomes the state
+   * later checks compare with.
+   */
+  async ownerEdits<T>(id: string, edit: () => Promise<T>): Promise<T> {
+    if (this.row(id)?.mode !== "own") return edit();
+    return this.inOwnTurn(id, async () => {
+      const row = this.row(id);
+      const target = row === undefined ? undefined : statusTarget(row);
+      if (row === undefined || target === undefined || row.own_changed === 1) return edit();
+      await this.checkOwn(row);
+      const result = await edit();
+      const after = baselineOf(await this.options.agentctl.workspaceStatus(target));
+      this.options.db
+        .prepare(
+          "UPDATE agent_sessions SET initial_workspace_status = ? WHERE id = ? AND own_changed = 0",
+        )
+        .run(JSON.stringify(after), id);
+      return result;
+    });
   }
 
   private async checkOwn(row: SessionRow): Promise<void> {

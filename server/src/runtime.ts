@@ -62,6 +62,7 @@ import { createPublicFetch, type PublicFetch } from "./public-fetch.js";
 import { PublishService, type PublishServiceOptions } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
+import { createFileEditor, type FileEditor } from "./workspaces/editor.js";
 import { PullFollower } from "./scout/pulls/service.js";
 import { PullReader, type PullSource } from "./scout/pulls/reader.js";
 import { IssueAvailability, type AvailabilityService } from "./scout/availability.js";
@@ -204,6 +205,8 @@ export interface StartOptions {
   cloneInspector?: CloneInspector;
   /** Replaces `agentctl changes`, which the Changes view reads. Tests inject one. */
   changesInspector?: ReturnType<typeof createChangesInspector>;
+  /** Replaces the `agentctl file-*` commands, which the editor uses. Tests inject one. */
+  fileEditor?: FileEditor;
   /** Replace what Publish checks in a clone and in its text (git traps, the scout's checker). */
   publishChecks?: Pick<PublishServiceOptions, "auditClone" | "checkText">;
   /** Replaces `sudo -u <owner> ownerctl publish`. Tests inject one. */
@@ -954,6 +957,11 @@ export async function startServer(
               ? readPublishBase(info.briefingDir)
               : null;
           },
+        },
+        files: {
+          folder: (id) => sessions.folder(id),
+          editor: options.fileEditor ?? createFileEditor(),
+          ownerEdits: (id, edit) => sessions.ownerEdits(id, edit),
         },
         cleanup,
         history,
