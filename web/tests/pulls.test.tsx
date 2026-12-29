@@ -46,6 +46,9 @@ const message = (over: Partial<PullMessage> = {}): PullMessage => ({
   kind: "comment",
   by: "ann",
   who: "person",
+  avatar: null,
+  role: null,
+  reactions: [],
   at: "2026-12-20T10:00:00.000Z",
   body: "Please add a test.",
   cut: false,
@@ -71,6 +74,7 @@ const onLine = (id: string, line: number | null, over: object = {}, body = `Abou
 
 const detail = (over: Partial<PullDetailResponse> = {}): PullDetailResponse => ({
   pull: pull(),
+  about: null,
   messages: [message()],
   messages_cut: false,
   files: [
@@ -295,18 +299,16 @@ describe("the page of a pull request", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByText("Your turn")).toBeTruthy();
     expect(screen.getByText("there").tagName).toBe("STRONG");
-    expect(screen.getByText(/asked for changes$/)).toBeTruthy();
+    expect(screen.getByText(/requested changes/)).toBeTruthy();
     expect(screen.getByText(`lint ${EVIL}`)).toBeTruthy();
-    expect((screen.getByText("Coverage fell.").closest("details") as HTMLDetailsElement).open).toBe(
-      false,
-    );
+    expect(screen.getByText("Coverage fell.").closest("[data-who='bot']")).toBeTruthy();
 
     const diff = screen.getByRole("region", { name: "Diff" });
     // Below the line they are about: the removed one, then the added one with its reply.
     const rows = [...diff.children].map((row) =>
       row.matches(".changes-line")
         ? row.querySelector("code")!.textContent
-        : [...row.querySelectorAll(".pull-message-body")].map((body) => body.textContent!.trim()),
+        : [...row.querySelectorAll(".gh-comment-body")].map((body) => body.textContent!.trim()),
     );
     expect(rows).toEqual([
       "@@ -1,2 +1,2 @@",
@@ -320,7 +322,7 @@ describe("the page of a pull request", () => {
     expect(within(file).getByText("About outdated").closest(".pull-loose")).toBeTruthy();
     expect(within(file).getByText("4 comments")).toBeTruthy();
     const gone = screen.getByText("About elsewhere").closest(".pull-gone") as HTMLElement;
-    expect(within(gone).getByText("gone.js")).toBeTruthy();
+    expect(within(gone).getByText("gone.js:4")).toBeTruthy();
     expect(within(gone).getByText("old hunk")).toBeTruthy();
   });
 

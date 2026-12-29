@@ -1,16 +1,10 @@
 /**
  * One followed pull request: whose turn it is, what people wrote, and the code with their
  * comments below the lines they are about. All of it is GitHub's text: Markdown goes through
- * SafeMarkdown and the rest is plain text. Holt sends nothing to GitHub from here.
+ * GithubMarkdown and the rest is plain text. Holt sends nothing to GitHub from here.
  */
-import {
-  isActiveSessionStatus,
-  type PullDetailResponse,
-  type PullFile,
-  type PullMessage,
-  type SessionDto,
-} from "@holt/shared";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isActiveSessionStatus, type PullDetailResponse, type SessionDto } from "@holt/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ApiResponseError,
@@ -21,167 +15,19 @@ import {
   postPullUnfollow,
   UnauthorizedError,
 } from "../api.js";
-import { CodeLines } from "../changes/Changes.js";
-import { diffLines, type ChangeLine } from "../changes/lines.js";
+import { Conversation } from "../github/Conversation.js";
 import { LoadError } from "../components/LoadError.js";
 import { useReturn } from "../phone.js";
 import { canonicalItemKey } from "../pick-helpers.js";
 import { relativeTime } from "../relative-time.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
-import { Message } from "./Message.js";
+import { PullFiles } from "./PullFiles.js";
 import { turnLabel } from "./PullLists.js";
 import "./pulls.css";
 
 /** While the page is open, so that an old turn does not stay on it. */
 const REREAD_MS = 120_000;
-/** Of the lines a comment was written about, when they are not in the pull request any more. */
-const HUNK_LINES = 8;
 const SENT = "/picks/sent";
-
-/** The comments on one place in the code, the first one first. */
-type Thread = readonly [PullMessage, ...PullMessage[]];
-
-function threadsOf(messages: readonly PullMessage[]): Thread[] {
-  const threads = new Map<string, [PullMessage, ...PullMessage[]]>();
-  for (const message of messages) {
-    if (message.code === null) continue;
-    const thread = threads.get(message.code.thread);
-    if (thread === undefined) threads.set(message.code.thread, [message]);
-    else thread.push(message);
-  }
-  return [...threads.values()];
-}
-
-/** Whether a line of the diff is the one a thread is about. */
-function isAt({ code }: PullMessage, line: ChangeLine): boolean {
-  if (code === null || code.line === null || line.kind === "hunk" || line.kind === "note") {
-    return false;
-  }
-  return code.side === "new"
-    ? line.new === code.line
-    : line.old === code.line && line.kind !== "add";
-}
-
-function ThreadBox({ thread, withCode = false }: { thread: Thread; withCode?: boolean }) {
-  const { code } = thread[0];
-  const lines = useMemo(() => diffLines(code?.hunk ?? "").slice(-HUNK_LINES), [code?.hunk]);
-  return (
-    <div className="pull-thread">
-      {withCode && lines.length > 0 ? (
-        <CodeLines path={code?.path ?? ""} lines={lines} label="The lines it is about" />
-      ) : null}
-      {thread.map((message) => (
-        <Message key={message.id} message={message} />
-      ))}
-    </div>
-  );
-}
-
-function FileBox({ file, threads }: { file: PullFile; threads: readonly Thread[] }) {
-  const [open, setOpen] = useState(threads.length > 0);
-  const lines = useMemo(() => diffLines(file.patch ?? ""), [file.patch]);
-  const { placed, loose } = useMemo(() => {
-    const placed = threads.filter(([first]) => lines.some((line) => isAt(first, line)));
-    return { placed, loose: threads.filter((thread) => !placed.includes(thread)) };
-  }, [threads, lines]);
-  const after = useCallback(
-    (line: ChangeLine) =>
-      placed
-        .filter(([first]) => isAt(first, line))
-        .map((thread) => <ThreadBox key={thread[0].id} thread={thread} />),
-    [placed],
-  );
-  const count = threads.reduce((total, thread) => total + thread.length, 0);
-  return (
-    <li className="changes-file">
-      <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-        <summary className="changes-file-row">
-          <span className="changes-file-path">
-            {file.old_path === null ? null : (
-              <>
-                <bdi>{file.old_path}</bdi> →{" "}
-              </>
-            )}
-            <bdi>{file.path}</bdi>
-          </span>
-          {count === 0 ? null : (
-            <span className="pull-file-comments">
-              {count === 1 ? "1 comment" : `${count} comments`}
-            </span>
-          )}
-          <span className="changes-counts">
-            <span className="changes-added">+{file.added}</span>{" "}
-            <span className="changes-removed">−{file.removed}</span>
-          </span>
-        </summary>
-        {open ? (
-          <>
-            {loose.length === 0 ? null : (
-              <div className="pull-loose">
-                <p className="field-hint">These lines have changed since:</p>
-                {loose.map((thread) => (
-                  <ThreadBox key={thread[0].id} thread={thread} withCode />
-                ))}
-              </div>
-            )}
-            {lines.length === 0 ? (
-              <p className="changes-message">
-                {file.patch === null ? "This file cannot be shown here." : "No lines changed."}
-              </p>
-            ) : (
-              <CodeLines path={file.path} lines={lines} label="Diff" after={after} />
-            )}
-          </>
-        ) : null}
-      </details>
-    </li>
-  );
-}
-
-function Code({ detail }: { detail: PullDetailResponse }) {
-  const { files, files_cut: cut, messages } = detail;
-  const threads = useMemo(() => threadsOf(messages), [messages]);
-  const byFile = useMemo(
-    () =>
-      new Map(
-        (files ?? []).map((file) => [
-          file.path,
-          threads.filter(([{ code }]) => code?.path === file.path),
-        ]),
-      ),
-    [files, threads],
-  );
-  const gone = threads.filter(([{ code }]) => code !== null && !byFile.has(code.path));
-  if (files === null && threads.length === 0 && detail.pull.checked_at === null) return null;
-  return (
-    <section className="pull-code" aria-labelledby="pull-code-heading">
-      <h2 id="pull-code-heading" className="feed-section-title">
-        Code and comments
-      </h2>
-      {files === null ? (
-        <p className="field-hint">The code could not be read from GitHub.</p>
-      ) : (
-        <ul className="changes-files pull-files" aria-label="Changed files">
-          {files.map((file) => (
-            <FileBox key={file.path} file={file} threads={byFile.get(file.path) ?? []} />
-          ))}
-        </ul>
-      )}
-      {cut ? <p className="field-hint">More files are on GitHub.</p> : null}
-      {gone.length === 0 ? null : (
-        <>
-          {files === null ? null : <h3>On code that is no longer in it</h3>}
-          {gone.map((thread) => (
-            <div key={thread[0].id} className="pull-gone">
-              <p className="changes-file-path">{thread[0].code?.path}</p>
-              <ThreadBox thread={thread} withCode />
-            </div>
-          ))}
-        </>
-      )}
-    </section>
-  );
-}
 
 function reasonOf(error: unknown, fallback: string): string {
   return error instanceof ApiResponseError && error.detail ? error.detail : fallback;
@@ -280,7 +126,9 @@ function PullView({
     );
   }
   const { pull, chat, failing, messages } = detail;
-  const talk = messages.filter(({ code }) => code === null);
+  const { about } = detail;
+  const said = messages.filter(({ code }) => code === null);
+  const talk = { repo: pull.repo, author: about?.description.by ?? null };
   const sessionById = new Map(sessions.map((session) => [session.id, session]));
   const pickKey = pull.item_key === null ? null : canonicalItemKey(pull.item_key);
   const resumableChat =
@@ -482,17 +330,23 @@ function PullView({
             Conversation
           </h2>
           {detail.messages_cut ? <p className="field-hint">Older messages are on GitHub.</p> : null}
-          {talk.length === 0 ? (
+          {said.length === 0 && about === null ? (
             <p className="page-lead">
               {pull.checked_at === null
                 ? "Holt has not read it yet."
                 : "Nobody has written anything yet."}
             </p>
           ) : (
-            talk.map((message) => <Message key={message.id} message={message} />)
+            <Conversation
+              messages={about === null ? said : [about.description, ...said]}
+              talk={talk}
+            />
           )}
         </section>
-        <Code detail={detail} />
+        <div>
+          <h2 className="feed-section-title">Files changed</h2>
+          <PullFiles detail={detail} talk={talk} />
+        </div>
       </div>
     </>
   );

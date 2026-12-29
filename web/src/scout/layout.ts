@@ -54,8 +54,8 @@ export function parseLayout(found: unknown): BenchLayout {
   };
   return {
     panes: Object.values(shown).some(Boolean) ? shown : { chat: true, code: true, issue: true },
-    chatShare: share(kept.chatShare, 0.42),
-    codeShare: share(kept.codeShare, 0.62),
+    chatShare: share(kept.chatShare, 0.34),
+    codeShare: share(kept.codeShare, 0.56),
     tree: kept.tree !== false,
   };
 }

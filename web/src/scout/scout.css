@@ -447,7 +447,7 @@
     .code-status button,
     .code-empty button,
     .message-quote,
-    .context-place,
+    .gh-page :is(button, a),
     .bench-splitter
   ):focus-visible {
   outline: 2px solid var(--accent);
@@ -1401,7 +1401,7 @@
   overflow-y: auto;
 }
 
-.context-body > * {
+.context-body > .work-briefing {
   max-width: 46rem;
 }
 
@@ -1422,68 +1422,6 @@
   display: block;
   max-height: none;
   overflow: visible;
-}
-
-.context-issue h3 {
-  margin: 0;
-  font-size: var(--text-read);
-  font-weight: 700;
-  line-height: 1.35;
-}
-
-.context-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.625rem;
-  margin: 0.375rem 0 0.75rem;
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-
-.context-state {
-  padding: 0 0.5rem;
-  border-radius: 999px;
-  background: var(--green-bg);
-  color: var(--green);
-  font-weight: 600;
-}
-
-.context-state[data-state="closed"] {
-  background: var(--surface-alt);
-  color: var(--muted);
-}
-
-.context-label {
-  padding: 0 0.4375rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-}
-
-.context-issue .pull-message {
-  padding: 0.625rem 0.75rem;
-}
-
-.context-issue .pull-message-body {
-  font-size: var(--text-base);
-}
-
-.context-issue > div + div {
-  margin-top: 0.5rem;
-}
-
-.context-place {
-  display: block;
-  margin: 0.75rem 0 0.25rem;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  text-align: left;
-  cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
 }
 
 .context-choose label {

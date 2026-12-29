@@ -8,7 +8,7 @@ import { CrossIcon, FolderIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { CodeEditor, type KeptView, type Selected } from "./CodeEditor.js";
-import type { Place } from "./ContextPane.js";
+import type { Place } from "../github/Conversation.js";
 import type { FileBuffer } from "./file-buffer.js";
 import { FileTree } from "./FileTree.js";
 import { bufferOf, leaveFiles, openFilesOf } from "./open-files.js";
