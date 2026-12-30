@@ -432,7 +432,8 @@ describe("/ws/dictation", () => {
     const client = dictate(app, cookie);
     await client.ready();
     client.ws.send(Buffer.alloc(DICTATION_MAX_FRAME_BYTES + 2));
-    expect((await client.closed).code).toBe(1006);
+    // 1009 if the close frame arrives before the socket is destroyed, 1006 if not.
+    expect([1006, 1009]).toContain((await client.closed).code);
     await vi.waitFor(() => {
       expect(model.closed).toBe(model.started);
     });
