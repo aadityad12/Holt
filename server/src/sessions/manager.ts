@@ -14,7 +14,7 @@
  * good for posting that session's hook events on the agent socket and for
  * nothing more (events/tokens.ts). It ends with the session.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   DEFAULT_TASK_KINDS,
   CHAT_MAX_USER_MESSAGE_BYTES,
@@ -130,6 +130,17 @@ export interface SessionContext {
   peer?: string;
 }
 
+/** What a chat asks its helper to do, and on what (chat/helpers.ts). */
+export interface HelperRequest {
+  title: string;
+  /** What the owner reads, and `prompt` what the helper is sent. */
+  task: string;
+  prompt: string;
+  choice: { provider: string; model: string; effort: ChatEffort | null };
+  /** It may do what its parent may. Read only without it. */
+  canEdit: boolean;
+}
+
 interface SessionRow {
   id: string;
   key: string | null;
@@ -172,6 +183,8 @@ interface SessionRow {
   project_id: string | null;
   project_name: string | null;
   project_repo: string | null;
+  /** The chat whose agent started this one as its helper. */
+  parent_id: string | null;
   /** 1 once it was cleaned up or archived: its folder is no longer its own. */
   cleaned_up: number;
 }
@@ -418,10 +431,11 @@ export class SessionManager {
 
   // --- queries -------------------------------------------------------------
 
+  /** The sessions for the owner's lists. A helper is in them while it works. */
   list(): SessionDto[] {
     const rows = this.options.db
       .prepare(
-        `${SELECT_ROW} ORDER BY (s.status IN ${ACTIVE}) DESC, s.started_at DESC, s.id LIMIT ?`,
+        `${SELECT_ROW} WHERE s.parent_id IS NULL OR s.status IN ${ACTIVE} ORDER BY (s.status IN ${ACTIVE}) DESC, s.started_at DESC, s.id LIMIT ?`,
       )
       .all(MAX_LISTED_SESSIONS) as SessionRow[];
     const experiments = getSessionExperiments(
@@ -707,6 +721,109 @@ export class SessionManager {
     }
 
     return this.continueStart(request.request_id, this.startReservedGeneral(id, context));
+  }
+
+  // --- helpers ---------------------------------------------------------------
+
+  /**
+   * Claims a session for a helper of `parentId`: a chat in the same folder and mode that may
+   * never do more than its parent. `runHelper` starts it.
+   */
+  addHelper(
+    parentId: string,
+    request: HelperRequest,
+  ): { ok: true; id: string } | { ok: false; error: string } {
+    const context: SessionContext = { actor: "system" };
+    const { choice } = request;
+    return this.options.db
+      .transaction((): { ok: true; id: string } | { ok: false; error: string } => {
+        const parent = this.row(parentId);
+        if (
+          parent === undefined ||
+          parent.kind !== "chat" ||
+          parent.parent_id !== null ||
+          parent.status === "ended" ||
+          parent.status === "exited" ||
+          this.stopping.has(parentId)
+        )
+          return this.refuse(409, "this chat cannot have helpers now", context);
+        const { mode } = parent;
+        const detail = { mode, provider: choice.provider };
+        const provider = this.options.providers.get(choice.provider);
+        if (provider === undefined) return this.refuse(400, "unknown provider", context, detail);
+        const problem = chatModeProblem(provider, mode);
+        if (problem !== undefined) return this.refuse(400, problem, context, detail);
+        if (request.canEdit && mode !== "draft")
+          return this.refuse(409, "in this project a helper may only read", context, detail);
+        if (request.canEdit && parent.permission === "read")
+          return this.refuse(409, "this chat is Read only, so its helper is too", context, detail);
+        if (mode !== "draft" && parent.project_id === null)
+          return this.refuse(409, "this chat's project is not known", context, detail);
+        if (this.atCapacity())
+          return this.refuse(
+            429,
+            `${this.options.config.max_sessions} sessions are active already, which is the owner's limit (max_sessions)`,
+            context,
+            detail,
+          );
+        const id = this.newId();
+        this.options.db
+          .prepare(
+            "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
+              "provider, model, effort, permission, tmux_name, status, dir, started_at, started_by, " +
+              "project_id, parent_id) " +
+              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, 'starting', ?, ?, 'system', ?, ?)",
+          )
+          .run(
+            id,
+            storedTitle(request.title),
+            randomUUID(),
+            request.prompt,
+            mode,
+            provider.name,
+            choice.model,
+            choice.effort,
+            request.canEdit ? parent.permission : "read",
+            id,
+            parent.dir,
+            new Date(this.now()).toISOString(),
+            parent.project_id,
+            parentId,
+          );
+        new ChatStore(this.options.db, this.now).append(
+          id,
+          sanitizeEvent({ type: "user_message", text: request.task }),
+        );
+        return { ok: true, id };
+      })
+      .immediate();
+  }
+
+  /** Starts the agent of a helper. No viewer is waited for: its parent is what it works for. */
+  async runHelper(id: string): Promise<SessionOutcome> {
+    const context: SessionContext = { actor: "system" };
+    const detail = { session_id: id, parent_id: this.row(id)?.parent_id ?? null };
+    try {
+      await this.launch(id);
+    } catch (error) {
+      this.finish(id, "ended", "start_failed", null);
+      this.record("chat.start", context, "error", id, detail);
+      return {
+        ok: false,
+        status: 502,
+        error: `the agent could not be started: ${plainReason(error)}`,
+      };
+    }
+    this.record("session.start", context, "ok", id, detail);
+    this.record("chat.start", context, "ok", id, detail);
+    return { ok: true, session: this.get(id)! };
+  }
+
+  private activeHelpers(parentId: string): string[] {
+    const rows = this.options.db
+      .prepare(`SELECT id FROM agent_sessions WHERE parent_id = ? AND status IN ${ACTIVE}`)
+      .all(parentId) as { id: string }[];
+    return rows.map((row) => row.id);
   }
 
   /**
@@ -1385,7 +1502,8 @@ export class SessionManager {
           ...(pick === undefined
             ? {
                 general: true,
-                ...(row.project_id === null ? {} : { project: true }),
+                // A private folder is the chat's own or, for a helper, its parent's.
+                ...(row.dir.startsWith(`${CHAT_SCRATCH_ROOT}/`) ? {} : { project: true }),
                 ...(row.pending_message === null
                   ? {}
                   : {
@@ -1586,6 +1704,7 @@ export class SessionManager {
   /** Why an ended chat cannot be continued, or undefined. */
   private continueProblem(row: SessionRow): string | undefined {
     if (row.kind !== "chat") return "only a chat can be continued";
+    if (row.parent_id !== null) return "a helper has one task; ask the chat that started it";
     if (row.status !== "ended" && row.status !== "exited") return "the chat is running already";
     if (row.cleaned_up === 1) return "this chat was cleaned up; start a new one";
     // Nothing is left of a start that failed at once. One that a viewer began kept its folder.
@@ -1743,6 +1862,8 @@ export class SessionManager {
     try {
       // An agent still being started would otherwise outlive the stop.
       await this.launching.get(id)?.catch(() => undefined);
+      // They work in its folder, and nobody waits for them any longer.
+      await Promise.all(this.activeHelpers(id).map((helper) => this.stop(helper, context, reason)));
       const row = this.row(id);
       if (row === undefined || row.status === "exited" || row.status === "ended") {
         return { ok: true, session: this.get(id)! };
@@ -2005,7 +2126,8 @@ export class SessionManager {
   setPaused(id: string, reason: PauseReason | null): void {
     this.keepPause(id, reason, reason === null ? null : new Date(this.now()).toISOString());
     const session = reason === null ? undefined : this.get(id);
-    if (session === undefined || reason === null) return;
+    // A helper is ended instead, and its parent is told why.
+    if (session === undefined || reason === null || session.parent_id != null) return;
     this.record("session.pause", { actor: "system" }, "ok", id, {
       key: session.key,
       session_id: id,
@@ -2103,7 +2225,7 @@ export class SessionManager {
         ...(exited && info.exit_code !== null ? { exit_code: info.exit_code } : {}),
         reason: exited ? "exited" : "lost",
       });
-      if (exited && !hadViewers) {
+      if (exited && !hadViewers && row.parent_id === null) {
         try {
           this.options.onFinished?.(this.toDto(done));
         } catch (error) {
@@ -2243,6 +2365,15 @@ export class SessionManager {
     const known = new Set<string>();
     for (const row of this.activeRows("pending_attach", "starting", "running", "waiting")) {
       known.add(row.id);
+      if (row.parent_id !== null) {
+        // The call its parent waited in went with the Holt before this one.
+        if (this.finish(row.id, "ended", "lost", null) !== undefined)
+          this.record("session.exit", { actor: "system" }, "ok", row.id, {
+            session_id: row.id,
+            reason: "lost",
+          });
+        continue;
+      }
       if (row.status === "pending_attach") {
         // The wait for a viewer goes on from its first start (see expirePending).
         this.keepReserved(row);
@@ -2462,6 +2593,7 @@ export class SessionManager {
         row.project_id === null
           ? null
           : { id: row.project_id, name: row.project_name!, repo: row.project_repo },
+      parent_id: row.parent_id,
       separate_copy: copyIdOf(row.dir) !== undefined,
       mode: row.mode,
       kind: row.kind,

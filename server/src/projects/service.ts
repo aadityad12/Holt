@@ -197,7 +197,7 @@ export class ProjectService {
       }
       const session = this.options.db
         .prepare(
-          "SELECT id FROM agent_sessions WHERE dir = ? COLLATE NOCASE ORDER BY started_at DESC LIMIT 1",
+          "SELECT id FROM agent_sessions WHERE dir = ? COLLATE NOCASE AND parent_id IS NULL ORDER BY started_at DESC LIMIT 1",
         )
         .get(dir) as { id: string } | undefined;
       copies.push({

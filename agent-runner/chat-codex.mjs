@@ -20,7 +20,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { askReason, callReason, editRuns } from "./chat-commands.mjs";
@@ -31,7 +31,9 @@ import {
   effectiveLevel,
   EFFORTS,
   GRACE_MS,
+  groupOf,
   GUARD,
+  killStrays,
   MODEL_RE,
   plain,
   READ_ONLY,
@@ -203,42 +205,6 @@ export function requirementsProblem(requirements, hooks, hookCommand) {
 }
 
 /**
- * Kills what a command of this driver left running. Codex 0.172.0 does not end a sandboxed
- * command on an interrupt or as it exits: the command sits in a group and pid namespace of its
- * own, out of reach of the broker's. Each one inherits `mark` in its environment.
- * @param {string} mark @param {number} [keepGroup] Processes of this group are spared.
- */
-export function killStrays(mark, keepGroup) {
-  const wanted = `HOLT_CHAT_MARK=${mark}`;
-  let killed = 0;
-  let pids;
-  try {
-    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
-  } catch {
-    return 0;
-  }
-  for (const name of pids) {
-    const pid = Number(name);
-    if (pid === process.pid) continue;
-    try {
-      if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(wanted)) continue;
-      if (keepGroup !== undefined && groupOf(pid) === keepGroup) continue;
-      process.kill(pid, "SIGKILL");
-      killed += 1;
-    } catch {
-      /* Gone already, or not ours to read. */
-    }
-  }
-  return killed;
-}
-
-/** The process group of a process, from `/proc/<pid>/stat` (its name may hold spaces). */
-function groupOf(pid) {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
-}
-
-/**
  * One codex app server for a chat.
  * @param {any} config
  * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void } }} host
@@ -254,6 +220,9 @@ export function createCodexDriver(config, host, paths = {}) {
   const waiting = new Map();
   /** Requests of the app server that wait for the owner, by Holt's id for them. */
   const asked = new Map();
+  const tools = config.tools ?? [];
+  /** Calls of Holt's tools that wait for their result, by Holt's id for them. */
+  const toolCalls = new Map();
   /** Items of the current turn, by id: an approval names only the id. */
   const items = new Map();
   /** Messages that came before the thread was there. */
@@ -347,6 +316,7 @@ export function createCodexDriver(config, host, paths = {}) {
     turn = undefined;
     cancelAsked();
     items.clear();
+    toolCalls.clear();
     if (status === "interrupted") host.arena?.stopped();
     if (status === "failed") {
       const unauthorized = error?.codexErrorInfo === "unauthorized";
@@ -508,7 +478,9 @@ export function createCodexDriver(config, host, paths = {}) {
         ? plain(item.aggregatedOutput ?? "")
         : item.type === "fileChange"
           ? ""
-          : plain(item.result ?? item.error ?? "");
+          : item.type === "dynamicToolCall"
+            ? (item.contentItems ?? []).map((part) => plain(part?.text ?? "")).join("\n")
+            : plain(item.result ?? item.error ?? "");
     emit({
       type: "tool_result",
       id: item.id,
@@ -661,6 +633,15 @@ export function createCodexDriver(config, host, paths = {}) {
       );
       send({ id: rpcId, result: { answers } });
       arena?.questions(Object.keys(answers).length);
+    } else if (
+      method === "item/tool/call" &&
+      params?.threadId === threadId &&
+      tools.some((tool) => tool.name === params.tool)
+    ) {
+      // Asked of Holt, which checks a call of its own tools itself, at every level.
+      const id = `tool-${randomUUID()}`;
+      toolCalls.set(id, rpcId);
+      emit({ type: "holt_tool", id, name: params.tool, input: params.arguments ?? {} });
     } else if (method === "execCommandApproval" || method === "applyPatchApproval") {
       send({ id: rpcId, result: { decision: "denied" } });
     } else {
@@ -784,7 +765,14 @@ export function createCodexDriver(config, host, paths = {}) {
         result = undefined;
       }
     }
-    result ??= await rpc("thread/start", params);
+    // Codex takes tools as a thread begins and keeps them with it, so a conversation from before
+    // Holt had them goes on without.
+    result ??= await rpc("thread/start", {
+      ...params,
+      ...(tools.length === 0
+        ? {}
+        : { dynamicTools: tools.map((tool) => ({ type: "function", ...tool })) }),
+    });
     if (
       typeof result?.thread?.id !== "string" ||
       result.approvalPolicy !== params.approvalPolicy ||
@@ -828,7 +816,10 @@ export function createCodexDriver(config, host, paths = {}) {
     spawnServer();
     await rpc("initialize", {
       clientInfo: { name: "holt", title: "Holt", version: "1.0.0" },
-      capabilities: { experimentalApi: host.arena !== undefined, requestAttestation: false },
+      capabilities: {
+        experimentalApi: host.arena !== undefined || tools.length > 0,
+        requestAttestation: false,
+      },
     });
     send({ method: "initialized" });
     const account = await rpc("account/read", { refreshToken: false });
@@ -895,6 +886,14 @@ export function createCodexDriver(config, host, paths = {}) {
       if (!ready) early.push(msg);
       else if (turn === undefined) startTurn(msg.text, msg.images);
       else steer(msg.text, msg.images);
+      return;
+    }
+    if (msg?.type === "holt_tool_result") {
+      const rpcId = toolCalls.get(msg.id);
+      if (rpcId === undefined) return;
+      toolCalls.delete(msg.id);
+      const contentItems = [{ type: "inputText", text: plain(msg.text) }];
+      send({ id: rpcId, result: { contentItems, success: msg.ok === true } });
       return;
     }
     if (msg?.type === "cancel") {

@@ -174,7 +174,12 @@ export const chatEventSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("error"), message: z.string() }),
   /** Short status line recorded by Holt, such as when a session begins on a target. */
-  z.strictObject({ type: z.literal("note"), text: z.string() }),
+  z.strictObject({
+    type: z.literal("note"),
+    text: z.string(),
+    /** The chat the note is about: a helper that was started. */
+    session_id: z.string().max(40).optional(),
+  }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;
 

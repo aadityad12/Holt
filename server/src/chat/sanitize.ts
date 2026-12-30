@@ -215,7 +215,16 @@ const conversationResumedSchema = z.object({
 });
 const modelRejectedSchema = z.object({ type: z.literal("model_rejected"), message: z.string() });
 
+/** The agent calls a tool of Holt's (helpers.ts). What it asks for is checked there. */
+const holtToolSchema = z.object({
+  type: z.literal("holt_tool"),
+  id: z.string().min(1).max(200),
+  name: z.string().max(64),
+  input: z.unknown(),
+});
+
 export type RunnerLine =
+  | { kind: "holt_tool"; id: string; name: string; input: unknown }
   | { kind: "permission_applied"; level: ChatPermission; queued: boolean }
   | { kind: "event"; event: ChatEvent }
   /** Ephemeral partial assistant text; broadcast live, never stored. */
@@ -294,6 +303,12 @@ export function parseRunnerLine(line: string): RunnerLine {
     const answered = conversationResumedSchema.safeParse(value);
     return answered.success
       ? { kind: "conversation_resumed", resumed: answered.data.resumed }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "holt_tool") {
+    const call = holtToolSchema.safeParse(value);
+    return call.success
+      ? { kind: "holt_tool", id: call.data.id, name: call.data.name, input: call.data.input }
       : { kind: "unknown", type: shown };
   }
   if (name === "model_rejected") {

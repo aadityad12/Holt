@@ -87,6 +87,7 @@ describe("config parsing", () => {
       },
       sessions: {
         max_sessions: 3,
+        helpers: true,
         pending_attach_timeout_seconds: 60,
         approval_timeout_minutes: 30,
         briefings_dir: "/srv/agent/briefings",

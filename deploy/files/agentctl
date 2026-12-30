@@ -34,7 +34,8 @@ Subcommands:
     chat-start <name> <dir> --general
                                     the same for a chat that is not about a Scout
                                     pick
-    chat-start <name> <scratch>    create/open the named chat's private workspace
+    chat-start <name> <scratch>    create/open the named chat's private workspace,
+                                    or start a helper in that of another chat
     chat-cleanup <name> [--delete-files]
                                     remove that chat's workspace after it ends
     chat-work                       relay what the chats left running, one JSON
@@ -2794,6 +2795,7 @@ def exec_chat_runner(
     *,
     arena: bool = False,
     scratch: bool = False,
+    scratch_of: str | None = None,
     general: bool = False,
 ) -> None:
     """Relay Holt's pipes to the chat or Arena broker, which starts the runner and ends its whole
@@ -2803,6 +2805,8 @@ def exec_chat_runner(
         header = {"session_id": name}
     elif scratch:
         header = {"session_id": name, "scratch": True}
+    elif scratch_of is not None:
+        header = {"session_id": name, "scratch_of": scratch_of}
     else:
         header = {"session_id": name, "dir": directory}
         if general:
@@ -2833,7 +2837,9 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
         return fail("chat-start takes <name> <dir|--temporary> [--general]")
     try:
         name = session_name(args[0])
-        scratch = args[1] == f"{CHAT_SCRATCH_ROOT}/{name}"
+        # Its own private workspace or, for a helper, that of the chat that started it.
+        parent, owner = os.path.split(args[1])
+        scratch = parent == CHAT_SCRATCH_ROOT and SESSION_NAME.fullmatch(owner) is not None
         directory = args[1] if scratch else (
             None if args[1] == "--temporary" else session_directory(root, args[1])
         )
@@ -2852,7 +2858,10 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
     set_no_new_privs()
     write_session_meta(name, directory, "claude")
     if scratch:
-        exec_chat_runner(directory, name, scratch=True)
+        if owner == name:
+            exec_chat_runner(directory, name, scratch=True)
+        else:
+            exec_chat_runner(directory, name, scratch_of=owner)
     else:
         exec_chat_runner(directory, name, general=general)
     return 0

@@ -7486,7 +7486,7 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         calls: list[tuple] = []
         with (
             mock.patch.object(agentctl, "set_no_new_privs", lambda: calls.append(("no_new_privs",))),
-            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n, general=False: calls.append(("exec", d, n) + (("general",) if general else ()))),
+            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n, general=False, scratch_of=None: calls.append(("exec", d, n) + (("general",) if general else ()) + (() if scratch_of is None else (scratch_of,)))),
         ):
             result = self.call(
                 ["chat-start", *(argv if argv is not None else [SESSION, self.root + "/o__r"])],
@@ -7507,6 +7507,16 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         scratch = f"{agentctl.CHAT_SCRATCH_ROOT}/{SESSION}"
         for folder in ("--temporary", scratch):
             (code, _, _), calls = self.chat_start([SESSION, folder, "--general"])
+            self.assertEqual((code, calls), (2, []))
+
+    def test_a_helper_names_the_chat_whose_private_folder_it_works_in(self) -> None:
+        other = "holt-0a1b2c3d"
+        folder = f"{agentctl.CHAT_SCRATCH_ROOT}/{other}"
+        (code, _, err), calls = self.chat_start([SESSION, folder])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(calls, [("no_new_privs",), ("exec", folder, SESSION, other)])
+        for bad in (folder + "/x", f"{agentctl.CHAT_SCRATCH_ROOT}/..", f"{agentctl.CHAT_SCRATCH_ROOT}/notes"):
+            (code, _, _), calls = self.chat_start([SESSION, bad])
             self.assertEqual((code, calls), (2, []))
 
     def test_temporary_starts_the_broker_without_a_folder_and_records_none(self) -> None:

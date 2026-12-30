@@ -93,6 +93,7 @@ interface SessionRow {
   task_kind: string | null;
   project_id: string | null;
   project_repo: string | null;
+  parent_id: string | null;
 }
 
 type CleanupRow =
@@ -263,6 +264,14 @@ export class SessionCleanup {
     if (row === undefined) {
       return { ok: false, status: 404, error: "no such session" };
     }
+    if (row.parent_id !== null)
+      return this.refuse(
+        row,
+        context,
+        409,
+        "a helper is cleaned up with the chat that started it",
+        request.force === true,
+      );
     if (this.cleaning.has(id))
       return this.refuse(
         row,
@@ -514,9 +523,7 @@ ${event.text}`,
               ? "Chat archived"
               : "Chat archived; its separate copy was kept, with the work in it",
         });
-        this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
-        this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
-        this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
+        forgetChat(this.options.db, row.id);
         return entry;
       })();
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
@@ -836,9 +843,7 @@ ${event.text}`,
       } satisfies HistoryInsert);
       committed = true;
       // The chat events of the session (already cleaned of credentials) go with its clone.
-      this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
-      this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
-      this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
+      forgetChat(this.options.db, row.id);
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
       this.options.db.prepare("DELETE FROM chat_attachments WHERE session_id = ?").run(row.id);
       if (!keepRaw && row.kind !== "chat") {
@@ -920,11 +925,20 @@ ${event.text}`,
       .prepare(
         "SELECT s.id, s.key, s.slug, s.repo, s.mode, s.provider, s.kind, s.status, s.dir, " +
           "s.started_at, s.ended_at, s.exit_code, s.initial_workspace_status, s.task_kind, " +
-          "s.title, s.project_id, p.repo AS project_repo " +
+          "s.title, s.project_id, s.parent_id, p.repo AS project_repo " +
           "FROM agent_sessions s LEFT JOIN projects p ON p.id = s.project_id WHERE s.id = ?",
       )
       .get(id) as CleanupRow | undefined;
   }
+}
+
+/** What was said in a chat and in the chats of its helpers. */
+function forgetChat(db: Db, id: string): void {
+  for (const table of ["chat_events", "approvals", "chat_queue"])
+    db.prepare(
+      `DELETE FROM ${table} WHERE session_id = @id ` +
+        "OR session_id IN (SELECT id FROM agent_sessions WHERE parent_id = @id)",
+    ).run({ id });
 }
 
 function outcomeNote(

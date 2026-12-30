@@ -380,8 +380,9 @@ describe("migrations", () => {
         "0033_gemini_provider.sql",
         "0034_applier_removed.sql",
         "0035_perf_indexes.sql",
+        "0036_helpers.sql",
       ]);
-      expect(result.version).toBe(35);
+      expect(result.version).toBe(36);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -468,11 +469,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(35);
+      expect(migrate(db).applied).toHaveLength(36);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(35);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 35 });
+      expect(second.version).toBe(36);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 36 });
     } finally {
       db.close();
     }
@@ -694,6 +695,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0033_gemini_provider.sql",
       "0034_applier_removed.sql",
       "0035_perf_indexes.sql",
+      "0036_helpers.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -754,6 +756,7 @@ describe("the projects migration", () => {
         "0033_gemini_provider.sql",
         "0034_applier_removed.sql",
         "0035_perf_indexes.sql",
+        "0036_helpers.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
