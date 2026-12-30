@@ -6,8 +6,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { startDemo, userProblem } from "./demo.js";
-import { buildDemoWeb } from "./web-build.js";
 
 function fail(message: string): never {
   process.stderr.write(`holt demo: ${message}\n`);
@@ -15,11 +13,34 @@ function fail(message: string): never {
 }
 
 const { values } = parseArgs({
-  options: { port: { type: "string", default: "0" } },
+  options: {
+    port: { type: "string", default: "0" },
+    help: { type: "boolean", short: "h", default: false },
+  },
   strict: true,
 });
+if (values.help) {
+  process.stdout.write(
+    [
+      "Usage: pnpm demo [--port <port>]",
+      "",
+      "Builds the web app and starts Holt with made-up data on 127.0.0.1,",
+      "then prints the one link to open. Nothing leaves this computer.",
+      "",
+      "Options:",
+      "  --port <port>  Port to listen on, 0-65535. The default, 0, picks any free port.",
+      "  -h, --help     Show this help and exit, without building or starting anything.",
+      "",
+      "Press Ctrl+C to stop the demo. Its data is removed when it stops.",
+      "",
+    ].join("\n"),
+  );
+  process.exit(0);
+}
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 0 || port > 65535) fail("--port must be a port number");
+const { startDemo, userProblem } = await import("./demo.js");
+const { buildDemoWeb } = await import("./web-build.js");
 const problem = userProblem(userInfo());
 if (problem !== undefined) fail(problem);
 
