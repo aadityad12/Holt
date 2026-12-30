@@ -54,7 +54,12 @@ import {
 } from "./api.js";
 import { LoadError } from "./components/LoadError.js";
 import { PrimaryNav, type NavSession } from "./components/PrimaryNav.js";
-import { activeSessionsFirstWaiting, isUnderWay, needsOwner } from "./components/SessionRow.js";
+import {
+  activeSessionsFirstWaiting,
+  inRail,
+  isUnderWay,
+  needsOwner,
+} from "./components/SessionRow.js";
 import { NewChatPage } from "./components/NewChatPage.js";
 import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
 import type { ProjectPage } from "./components/ProjectPage.js";
@@ -192,9 +197,10 @@ function hasActivePendingActions(pending: PendingResponse | null): boolean {
 
 /** The chats of the rail: the active ones, those waiting for the owner first, then the newest ended. */
 function navSessionsOf(
-  sessions: readonly SessionDto[],
+  all: readonly SessionDto[],
   titles: ReadonlyMap<string, string>,
 ): NavSession[] {
+  const sessions = all.filter(inRail);
   const hasWork = (session: SessionDto): boolean => (session.work?.length ?? 0) > 0;
   const endedWithWork = sessions.filter((session) => !isUnderWay(session) && hasWork(session));
   const ended = sessions

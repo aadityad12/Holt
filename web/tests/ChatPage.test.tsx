@@ -168,6 +168,20 @@ describe("ChatPage on a phone", () => {
 });
 
 describe("ChatPage (/work/:id/chat)", () => {
+  it("leads from a helper back to the chat that started it", async () => {
+    stubServer({ over: { parent_id: "holt-0a1b2c3d" } });
+    render(
+      <App
+        initialEntries={[`/work/${ID}/chat`]}
+        loadStatus={never}
+        loadScout={never}
+        loadSessions={noSessions}
+      />,
+    );
+    const back = await screen.findByRole("link", { name: "Helper of another chat" });
+    expect(back.getAttribute("href")).toBe("/work/holt-0a1b2c3d/chat");
+  });
+
   it("renders slim header with title, GitHub issue link, collapsible briefing, and actions menu without Owner shell when disabled", async () => {
     const server = stubServer({ ownerShellEnabled: false });
     render(

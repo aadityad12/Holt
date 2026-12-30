@@ -532,6 +532,11 @@ export function ChatPage({
                 <span>{itemKey.slice(itemKey.indexOf("/") + 1)}</span>
               </a>
             )}
+            {session?.parent_id == null ? null : (
+              <Link to={`/work/${session.parent_id}/chat`} className="chat-key">
+                <span>Helper of another chat</span>
+              </Link>
+            )}
             {itemKey !== null || session?.project == null ? null : (
               <Link to={projectPagePath(session.project.id)} className="chat-key">
                 <span>{session.project.name}</span>

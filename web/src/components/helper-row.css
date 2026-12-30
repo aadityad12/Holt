@@ -1,0 +1,90 @@
+/* A helper in the chat that started it. Uses only the tokens in styles/tokens.css. */
+
+.helper-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+/* Helpers of one call sit together. */
+.helper-row + .helper-row {
+  margin-top: -0.5rem;
+}
+
+.helper-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  color: var(--muted);
+}
+
+.helper-dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.helper-words {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.helper-title {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helper-title:hover {
+  text-decoration: underline;
+}
+
+.helper-about {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.75rem;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.helper-row[data-state="waiting"] .helper-status {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.helper-row[data-state="failed"] :is(.helper-state, .helper-status),
+.helper-problem {
+  color: var(--red);
+}
+
+.helper-problem {
+  font-size: var(--text-xs);
+}
+
+.helper-act {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .helper-title {
+    padding-block: 0.25rem;
+  }
+
+  .helper-act {
+    min-height: 2.75rem;
+  }
+}
