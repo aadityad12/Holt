@@ -68,7 +68,7 @@ describe("Theme persistence and OS prefers-color-scheme", () => {
 
     render(
       <App
-        initialEntries={["/"]}
+        initialEntries={["/usage"]}
         loadStatus={async () => ({
           version: "0.1.0",
           uptime_seconds: 10,
@@ -78,7 +78,6 @@ describe("Theme persistence and OS prefers-color-scheme", () => {
     );
 
     expect(document.documentElement.dataset["theme"]).toBe("light");
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
     expect(screen.getByRole("button", { name: "System" }).getAttribute("aria-pressed")).toBe(
       "true",
     );

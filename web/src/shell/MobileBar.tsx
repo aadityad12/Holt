@@ -48,10 +48,7 @@ export function MobileBar({
 
   return (
     <>
-      <nav
-        className={`mobile-bar${keyboard ? " mobile-bar--away" : ""}`}
-        aria-label="Primary"
-      >
+      <nav className={`mobile-bar${keyboard ? " mobile-bar--away" : ""}`} aria-label="Primary">
         <button
           type="button"
           className={`mobile-bar-item${current === "chat" ? " active" : ""}`}
@@ -61,7 +58,11 @@ export function MobileBar({
           <WorkIcon />
           <span>Chat</span>
           {chatWaiting > 0 ? (
-            <span className="mobile-bar-badge" data-waiting="true" aria-label={`${chatWaiting} waiting`}>
+            <span
+              className="mobile-bar-badge"
+              data-waiting="true"
+              aria-label={`${chatWaiting} waiting`}
+            >
               {chatWaiting}
             </span>
           ) : null}
@@ -76,7 +77,11 @@ export function MobileBar({
             <ScoutIcon />
             <span>Scout</span>
             {scoutWaiting > 0 ? (
-              <span className="mobile-bar-badge" data-waiting="true" aria-label={`${scoutWaiting} waiting`}>
+              <span
+                className="mobile-bar-badge"
+                data-waiting="true"
+                aria-label={`${scoutWaiting} waiting`}
+              >
                 {scoutWaiting}
               </span>
             ) : null}

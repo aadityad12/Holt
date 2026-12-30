@@ -209,11 +209,11 @@ test("the back gesture closes the sheets of the bar", async ({ page }) => {
   await mockChat(page);
   await page.goto("/new");
   for (const [button, sheet] of [
-    [/^Chats/, "Chats"],
-    ["More", "More pages"],
+    [/^Chat/, "Chats"],
+    ["More", "More apps and system"],
   ] as const) {
     await page.getByRole("button", { name: button }).tap();
-    const group = page.getByRole("group", { name: sheet });
+    const group = page.getByRole("dialog", { name: sheet });
     await expect(group).toBeVisible();
     await expectFits(page);
     await goBack(page);
@@ -222,27 +222,25 @@ test("the back gesture closes the sheets of the bar", async ({ page }) => {
   }
 });
 
-test("filtering chats keeps the field still and the result above the keyboard", async ({
+test("the search finds a chat, with the field still and the result above the keyboard", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await mockChat(page);
   await page.goto("/new");
-  await page.getByRole("button", { name: /^Chats/ }).tap();
-  const field = page.getByRole("searchbox", { name: "Search chats" });
+  await page.getByRole("button", { name: "Search and commands" }).tap();
+  const search = page.getByRole("dialog", { name: "Search and commands" });
+  await expectFits(page);
+  const field = search.getByRole("searchbox");
   await field.tap();
   const top = (await field.boundingBox())!.y;
   await field.fill("missing chat");
-  await expect(page.getByText("No matching chats.")).toBeVisible();
+  await expect(page.getByText("No matches.")).toBeVisible();
   expect((await field.boundingBox())!.y).toBe(top);
   await page.setViewportSize(KEYBOARD);
   await expectFits(page);
-  await page.getByRole("button", { name: "Clear chat search" }).tap();
-  const result = page
-    .getByRole("group", { name: "Chats" })
-    .getByRole("list")
-    .getByRole("link")
-    .first();
+  await field.fill("long-repository");
+  const result = search.getByRole("option").getByRole("button").first();
   await expect(result).toBeInViewport({ ratio: 1 });
   await result.tap();
   await expect(page).toHaveURL(new RegExp(`/work/${ID}/chat$`));
@@ -544,7 +542,7 @@ for (const width of [390, 360]) {
     const field = page.getByRole("combobox", { name: "New chat" });
     await field.tap();
     await page.setViewportSize({ width, height: KEYBOARD.height });
-    await expect(page.getByRole("navigation", { name: "OSS Scout" })).toBeHidden();
+    await expect(page.getByRole("navigation", { name: "Primary" })).toBeHidden();
     await field.fill("pick 12");
     await expect(page.getByRole("option")).toHaveCount(1);
     await expect(page.getByRole("option")).toBeInViewport({ ratio: 1 });

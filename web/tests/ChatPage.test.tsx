@@ -136,8 +136,9 @@ describe("ChatPage on a phone", () => {
       />,
     );
     await screen.findByRole("heading", { name: "Fix empty list crash in loader" });
-    // Not one of Scout's listed chats: it has Holt's own page.
-    await screen.findByRole("navigation", { name: "Primary" });
+    // Not one of Scout's listed chats: it leads back to Chat, and has the room of the bar.
+    expect(await screen.findByRole("link", { name: "Back to work" })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Primary" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Briefing" })).toBeNull();
 
@@ -193,8 +194,8 @@ describe("ChatPage (/work/:id/chat)", () => {
       />,
     );
 
-    // Not one of Scout's listed chats: it has Holt's own page.
-    await screen.findByRole("navigation", { name: "Primary" });
+    // Not one of Scout's listed chats: it is in Chat.
+    await screen.findByRole("complementary", { name: "Chat" });
     // Pick title and GitHub issue link in slim header
     expect(
       await screen.findByRole("heading", { name: "Fix empty list crash in loader" }),

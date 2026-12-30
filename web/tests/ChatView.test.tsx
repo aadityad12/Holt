@@ -611,6 +611,33 @@ describe("ChatView", () => {
     expect(log.scrollTop).toBe(1200);
   });
 
+  it("keeps following while a typeface arrives, which moves the words a little", () => {
+    const fonts = Object.assign(new EventTarget(), { status: "loading" });
+    Object.defineProperty(document, "fonts", { value: fonts, configurable: true });
+    try {
+      const { sockets } = setup([{ type: "user_message", text: "Go" }], "working");
+      const log = screen.getByRole("log", { name: "Conversation" });
+      Object.defineProperties(log, {
+        scrollHeight: { value: 1000, configurable: true },
+        clientHeight: { value: 400, configurable: true },
+      });
+      act(() => sockets[0]!.message({ type: "stream", text: "One" }));
+      log.scrollTop = 597;
+      fireEvent.scroll(log);
+      fonts.status = "loaded";
+      fonts.dispatchEvent(new Event("loadingdone"));
+      expect(log.scrollTop).toBe(1000);
+      // Far up is to read on there, also meanwhile.
+      fonts.status = "loading";
+      log.scrollTop = 200;
+      fireEvent.scroll(log);
+      fonts.dispatchEvent(new Event("loadingdone"));
+      expect(log.scrollTop).toBe(200);
+    } finally {
+      Reflect.deleteProperty(document, "fonts");
+    }
+  });
+
   it("sends on Enter on desktop, newlines on Shift+Enter, and does not send on Enter on touch keyboards", () => {
     const matchMedia = vi.fn().mockReturnValue({ matches: false });
     vi.stubGlobal("matchMedia", matchMedia);

@@ -1,7 +1,8 @@
-/** Scout's chats by the repository they work in. A chat without a repository is not Scout's. */
+/** Scout's chats by the repository they work in. Which chats are Scout's: `shell/app-model.ts`. */
 import { pullKeyParts, type ProjectDto, type PullDto, type SessionDto } from "@holt/shared";
 import { inRail, isUnderWay, needsOwner } from "../components/SessionRow.js";
 import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
+import { chatApp } from "../shell/app-model.js";
 
 export function repoOfSession(
   session: Pick<SessionDto, "key" | "repo" | "project">,
@@ -13,7 +14,7 @@ export function repoOfSession(
   );
 }
 
-export const isScoutChat = (session: SessionDto): boolean => repoOfSession(session) !== null;
+export const isScoutChat = (session: SessionDto): boolean => chatApp(session) === "scout";
 
 export interface ScoutChat {
   id: string;
@@ -91,7 +92,7 @@ export function groupByRepo({
   for (const repo of pinned) groupOf(repo).pinned = true;
   for (const session of [...sessions].sort((a, b) => b.started_at.localeCompare(a.started_at))) {
     const repo = repoOfSession(session);
-    if (repo === null || !inRail(session)) continue;
+    if (repo === null || !isScoutChat(session) || !inRail(session)) continue;
     groupOf(repo).chats.push({
       id: session.id,
       to: sessionWorkPath(session),
@@ -109,7 +110,10 @@ export function groupByRepo({
     });
   }
   for (const project of projects) {
-    if (project.repo !== null) groupOf(project.repo).projectId = project.id;
+    if (project.repo === null) continue;
+    // Chats in the owner's own repository are in Chat, so it has no empty place here.
+    if (project.chat_mode === "own" && !groups.has(slot(project.repo))) continue;
+    groupOf(project.repo).projectId = project.id;
   }
   for (const { chats } of groups.values()) chats.sort((a, b) => RANK[a.state] - RANK[b.state]);
   const all = [...groups.values()];

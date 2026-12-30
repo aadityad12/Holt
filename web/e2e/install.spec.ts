@@ -45,7 +45,8 @@ test("manifest, service worker and private request cache isolation", async ({ pa
     .poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller)))
     .toBe(true);
   // Confirms the app's own /api/status, /api/scout, and /api/runs fetches succeeded and parsed.
-  await expect(page.getByText("Synced", { exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Apps" })).toBeVisible();
+  await expect(page.locator(".app-strip-sync")).toHaveCount(0);
 
   for (const [route, heading] of ROUTES) {
     await page.goto(route);

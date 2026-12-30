@@ -4,13 +4,7 @@
  */
 import { useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import {
-  CloseIcon,
-  FolderIcon,
-  PlusIcon,
-  RailIcon,
-  SearchIcon,
-} from "../components/icons.js";
+import { CloseIcon, FolderIcon, PlusIcon, RailIcon, SearchIcon } from "../components/icons.js";
 import type { NavSession } from "../components/PrimaryNav.js";
 import { WorkSpinner } from "../components/RunningWork.js";
 

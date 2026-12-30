@@ -63,7 +63,7 @@ Add Gemini subscriptions alongside Claude Code and Codex ([#126](https://github.
 5. **Agents in the same project coordinate** ([#125](https://github.com/aadityad12/Holt/issues/125)).
 6. **The app format,** so owners can add their own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).
 
-The home screen has a short "Needs you" list, with the open pull requests that wait for you.
+A number beside Scout, on every page, counts the pull requests and chats that wait for you there.
 
 ### Later, no order
 

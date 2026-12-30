@@ -7,6 +7,7 @@ import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnauthorizedError } from "../src/api.js";
 import { App } from "../src/App.js";
+import { stubPhone } from "./fixtures/phone.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -40,7 +41,11 @@ const okScout = async () => ({
   },
 });
 
-const openMore = () => fireEvent.click(screen.getByRole("button", { name: "More" }));
+/** One of the apps, in the strip that is there on every page. */
+const app = (name: string) =>
+  within(screen.getByRole("navigation", { name: "Apps" })).getByRole("link", { name });
+const systemPage = (name: string) =>
+  within(screen.getByRole("navigation", { name: "System pages" })).getByRole("link", { name });
 
 describe("App without Scout", () => {
   afterEach(cleanup);
@@ -70,8 +75,8 @@ describe("App without Scout", () => {
     expect(screen.queryByText(/scout/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
 
-    // Picks has a tab of that name too; the page of all sessions is in the main navigation.
-    fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
+    fireEvent.click(app("Chat"));
+    fireEvent.click(screen.getByRole("link", { name: "All work & projects" }));
     expect((await screen.findByText(/^Start a/)).textContent).toBe("Start a new chat.");
   });
 
@@ -107,6 +112,131 @@ describe("App without Scout", () => {
   });
 });
 
+describe("the unified shell", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  const at = (path: string) =>
+    render(
+      <App
+        initialEntries={[path]}
+        loadStatus={async () => ({ ...(await okStatus()), apps: ["applier"] })}
+        loadScout={okScout}
+        loadSessions={async () => ({ max_sessions: 2, providers: [], sessions: [] })}
+      />,
+    );
+  const shell = () => document.querySelector<HTMLElement>(".app-shell--unified")!;
+
+  it.each([
+    ["/new", "Chat", "open"],
+    ["/work", "Chat", "open"],
+    ["/projects/project-00000001", "Chat", "open"],
+    ["/usage", "System", "open"],
+    ["/usage/limits", "System", "open"],
+    ["/history", "System", "open"],
+    ["/evaluations", "System", "open"],
+    ["/inbox", "Inbox", "none"],
+    ["/applier", "Applier", "none"],
+    ["/arena", "Arena", "none"],
+  ])("marks the app of %s, with a sidebar only where there is one", async (path, name, sidebar) => {
+    at(path);
+    expect((await screen.findByRole("link", { name: "Applier" })).title).toBe("Applier");
+    const current = [...document.querySelectorAll(".app-strip [aria-current]")];
+    expect(current.map((link) => link.getAttribute("aria-label"))).toEqual([name]);
+    expect(shell().dataset["sidebar"]).toBe(sidebar);
+    expect(document.querySelectorAll(".app-sidebar")).toHaveLength(sidebar === "none" ? 0 : 1);
+  });
+
+  it("closes the sidebar of Chat and remembers it", () => {
+    at("/new");
+    fireEvent.click(screen.getByRole("button", { name: "Hide Chat sidebar" }));
+    expect(shell().dataset["sidebar"]).toBe("collapsed");
+    cleanup();
+    at("/new");
+    expect(screen.getByRole("button", { name: "Show Chat sidebar" })).toBeTruthy();
+    // System has no button to close it with.
+    fireEvent.click(app("System"));
+    expect(shell().dataset["sidebar"]).toBe("open");
+  });
+
+  const palette = () => screen.queryByRole("dialog", { name: "Search and commands" });
+  it.each([{ ctrlKey: true }, { metaKey: true }])(
+    "opens and closes the search with %j and K, and gives the focus back",
+    async (modifier) => {
+      at("/arena");
+      const link = app("Inbox");
+      link.focus();
+      const press = (target: Element = document.activeElement!) =>
+        fireEvent.keyDown(target, { key: "k", ...modifier });
+      expect(press(), "the browser's own search bar stays shut").toBe(false);
+      const field = within(palette()!).getByRole("searchbox");
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      press();
+      expect(palette()).toBeNull();
+      expect(document.activeElement).toBe(link);
+
+      press();
+      fireEvent.change(within(palette()!).getByRole("searchbox"), { target: { value: "limits" } });
+      fireEvent.keyDown(within(palette()!).getByRole("searchbox"), { key: "Enter" });
+      expect(palette()).toBeNull();
+      expect(systemPage("Limits").getAttribute("aria-current")).toBe("page");
+    },
+  );
+
+  it("leaves Ctrl+K to a terminal, and other keys with K to the browser", () => {
+    at("/new");
+    const terminal = document.createElement("div");
+    terminal.className = "terminal";
+    document.body.append(terminal);
+    fireEvent.keyDown(terminal, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "k" });
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true, shiftKey: true });
+    expect(palette()).toBeNull();
+    terminal.remove();
+  });
+
+  it("has one bar for all apps on a phone, under a line that names the open one", async () => {
+    stubPhone();
+    at("/new");
+    const bar = () => screen.getByRole("navigation", { name: "Primary" });
+    const top = () => document.querySelector(".mobile-topbar")!;
+    expect(screen.queryByRole("navigation", { name: "Apps" })).toBeNull();
+    expect(document.querySelector(".app-sidebar")).toBeNull();
+    expect(top().textContent).toContain("Chat");
+    await waitFor(() => expect(top().querySelector(".sync-indicator")).toBeNull());
+
+    const before = [...bar().children].map((item) => item.textContent);
+    expect(before).toEqual(["Chat", "Scout", "Inbox", "Applier", "More"]);
+    fireEvent.click(within(bar()).getByRole("link", { name: "Scout" }));
+    expect(top().textContent).toContain("Scout");
+    expect([...bar().children].map((item) => item.textContent)).toEqual(before);
+    expect(
+      within(screen.getByRole("navigation", { name: "Scout" }))
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Picks", "Replies", "Chats", "New"]);
+    fireEvent.click(within(bar()).getByRole("link", { name: "Inbox" }));
+    expect(screen.queryByRole("navigation", { name: "Scout" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Search and commands" }));
+    expect(palette()).toBeTruthy();
+  });
+
+  it("says on a phone that Holt cannot be reached", async () => {
+    stubPhone();
+    render(
+      <App
+        initialEntries={["/new"]}
+        loadStatus={async () => Promise.reject(new Error("offline"))}
+        loadScout={okScout}
+      />,
+    );
+    expect(await screen.findByText("Offline")).toBeTruthy();
+  });
+});
+
 describe("App shell layout, routing, and styles", () => {
   afterEach(() => {
     cleanup();
@@ -115,27 +245,27 @@ describe("App shell layout, routing, and styles", () => {
 
   it("renders Holt shell, navigation tabs, and direct <a href='/audit'> link", () => {
     render(<App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={okScout} />);
-    expect(screen.getByRole("link", { name: "Holt" }).getAttribute("href")).toBe("/");
-    for (const name of ["Dashboard", "Picks"]) {
-      expect(screen.getByRole("link", { name })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Holt" }).getAttribute("href")).toBe("/new");
+    for (const name of ["Chat", "Scout", "Inbox", "Arena", "System"]) {
+      expect(app(name)).toBeTruthy();
     }
-    for (const name of ["Work", "Usage"]) {
-      expect(screen.getByRole("link", { name })).toBeTruthy();
-    }
-    openMore();
-    expect(screen.getByRole("link", { name: "Audit" }).getAttribute("href")).toBe("/audit");
+    expect(app("System").getAttribute("aria-current")).toBe("page");
+    expect(systemPage("Activity").getAttribute("aria-current")).toBe("page");
+    expect(systemPage("Audit").getAttribute("href")).toBe("/audit");
   });
 
-  it("opens into a new chat, with the dashboard behind More", async () => {
+  it("opens into a new chat, with the dashboard in System", async () => {
     render(<App initialEntries={["/"]} loadStatus={okStatus} loadScout={okScout} />);
     expect(screen.getByRole("heading", { name: "New chat" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Dashboard" })).toBeNull();
     expect(screen.getByRole("link", { name: "New chat" }).className).toContain("active");
+    expect(app("Chat").getAttribute("aria-current")).toBe("page");
 
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+    fireEvent.click(app("System"));
+    fireEvent.click(systemPage("Activity"));
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "New chat" }).className).not.toContain("active");
+    expect(app("Chat").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByRole("link", { name: "New chat" })).toBeNull();
   });
 
   it("routes /dashboard, /picks, /work, /work/:id, and fallback * (no client /pair route)", async () => {
@@ -146,13 +276,12 @@ describe("App shell layout, routing, and styles", () => {
       expect(loadSpy).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole("link", { name: "Picks" }));
+    fireEvent.click(app("Scout"));
     expect(screen.getByRole("heading", { name: "Picks" })).toBeTruthy();
     expect(loadSpy).toHaveBeenCalledTimes(1);
 
-    // Scout has its own navigation, and a way back to Holt's.
-    fireEvent.click(screen.getByRole("link", { name: "Back to Holt" }));
-    fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
+    fireEvent.click(app("Chat"));
+    fireEvent.click(screen.getByRole("link", { name: "All work & projects" }));
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
     expect(loadSpy).toHaveBeenCalledTimes(1);
 
@@ -225,7 +354,7 @@ describe("App shell layout, routing, and styles", () => {
       expect(screen.getByText("0.1.0")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("link", { name: "Picks" }));
+    fireEvent.click(app("Scout"));
     await waitFor(() => {
       expect(container.innerHTML).toBe("");
     });
@@ -392,10 +521,9 @@ describe("App shell layout, routing, and styles", () => {
     });
     expect(screen.queryByText("Couldn't refresh activity feed.")).toBeNull();
 
-    fireEvent.click(screen.getByRole("link", { name: "Picks" }));
-    fireEvent.click(screen.getByRole("link", { name: "Back to Holt" }));
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+    fireEvent.click(app("Scout"));
+    fireEvent.click(app("System"));
+    fireEvent.click(systemPage("Activity"));
     await waitFor(() => {
       expect(screen.getByText("Couldn't refresh activity feed.")).toBeTruthy();
     });
@@ -411,7 +539,7 @@ describe("App shell layout, routing, and styles", () => {
         expect(container.querySelector(".feed-card--highlighted")).not.toBeNull();
       });
 
-      fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+      fireEvent.click(systemPage("Activity"));
       await waitFor(() => {
         expect(container.querySelector(".feed-card--highlighted")).toBeNull();
       });
@@ -455,6 +583,10 @@ describe("App shell layout, routing, and styles", () => {
       if (url === "/api/sessions") {
         return jsonResponse({ sessions: [], providers: [], max_sessions: 2 });
       }
+      // For the count beside Scout, which every page has.
+      if (url === "/api/scout/pulls") {
+        return jsonResponse({ available: true, pulls: [] });
+      }
       if (url === "/api/scout/item/o__r__1") {
         return jsonResponse({
           item: { key: "o/r#1", slug: "o__r__1", headline: "Dashboard item" },
@@ -479,6 +611,7 @@ describe("App shell layout, routing, and styles", () => {
         "/api/pending",
         "/api/runs",
         "/api/scout",
+        "/api/scout/pulls",
         "/api/sessions",
         "/api/status",
       ]);

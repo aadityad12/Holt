@@ -45,6 +45,12 @@ export function usePulls(enabled: boolean, onUnauthorized: () => void): PullsSta
   return { data, failed, refresh };
 }
 
+/** How many wait for the owner. None when the list may be old, as it may no longer be true. */
+export function pullsForOwner({ data, failed }: PullsState): number {
+  if (failed || data === null) return 0;
+  return data.pulls.filter(({ state, turn }) => state === "open" && turn === "you").length;
+}
+
 export function pullPath(pull: Pick<PullDto, "repo" | "number">): string {
   return `/picks/pull/${pull.repo}/${pull.number}`;
 }

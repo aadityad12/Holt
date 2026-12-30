@@ -111,6 +111,9 @@ type Shown = ConnectionStatus | "connecting";
 
 /** This close to the bottom, the conversation keeps following new messages. */
 const FOLLOW_PX = 80;
+
+/** Not every browser has it. */
+const fontsOf = () => document.fonts as FontFaceSet | undefined;
 const INPUT_MAX_PX = 160;
 
 /** As tall as its words, up to a few lines. */
@@ -850,6 +853,16 @@ export function ChatView({
     return () => observer.disconnect();
   }, [toLatest]);
 
+  // A typeface that arrives late moves the words a little, which is not the owner scrolling up.
+  useEffect(() => {
+    const fonts = fontsOf();
+    const onLoaded = () => {
+      if (follow.current) toLatest();
+    };
+    fonts?.addEventListener("loadingdone", onLoaded);
+    return () => fonts?.removeEventListener("loadingdone", onLoaded);
+  }, [toLatest]);
+
   // The composer grows with what is typed, up to a few lines.
   useEffect(() => {
     if (input.current !== null) fitInput(input.current);
@@ -1068,7 +1081,8 @@ export function ChatView({
           // Up, by however little, is to read on there: new words must not pull it back down.
           // Told late of what `toLatest` did: there may be more under it by now.
           if (element.scrollTop === lastTop.current) return;
-          const up = element.scrollTop < lastTop.current;
+          // Nor is it to read on when a typeface that arrives moves the words.
+          const up = element.scrollTop < lastTop.current && fontsOf()?.status !== "loading";
           lastTop.current = element.scrollTop;
           follow.current = below < (up ? 2 : FOLLOW_PX);
           setAway(!follow.current);

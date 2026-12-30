@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { InboxItem, ProjectDto, PullDto, SessionDto } from "@holt/shared";
+import type { InboxItem, ProjectDto, PullDto, SessionDto, SessionsResponse } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stubPhone } from "./fixtures/phone.js";
@@ -131,7 +131,7 @@ describe("the chats by repository", () => {
       ...over,
     });
 
-  it("leaves out chats without a repository, which belong to Holt", () => {
+  it("leaves out chats without a repository and in an own one, which belong to Chat", () => {
     const groups = group({
       sessions: [
         session(),
@@ -140,9 +140,29 @@ describe("the chats by repository", () => {
           id: "holt-00000003",
           project: { id: "project-00000009", name: "Notes", repo: null },
         }),
+        session({
+          id: "holt-00000004",
+          mode: "own",
+          project: { id: "project-00000008", name: "site", repo: "me/site" },
+        }),
       ],
+      // Its project does not leave an empty place either.
+      projects: [project({ id: "project-00000008", repo: "me/site", chat_mode: "own" })],
     });
     expect(groups.map(({ repo, chats }) => [repo, chats.length])).toEqual([["acme/widget", 1]]);
+  });
+
+  it("keeps a pick in an own repository, with the way to a new chat there", () => {
+    const groups = group({
+      sessions: [
+        session({ mode: "own", key: "me/site#3", repo: "me/site", project: null }),
+        session({ id: "holt-00000002", mode: "own", repo: "me/site", project: null }),
+      ],
+      projects: [project({ id: "project-00000008", repo: "me/site", chat_mode: "own" })],
+    });
+    expect(groups.map(({ repo, projectId, chats }) => [repo, projectId, chats.length])).toEqual([
+      ["me/site", "project-00000008", 1],
+    ]);
   });
 
   it("has pinned repositories on top, also without a chat", () => {
@@ -247,6 +267,14 @@ describe("Scout on a wide screen", () => {
     key: null,
   });
   const general = session({ id: "holt-0000000b", title: "Shopping list", project: null });
+  const own = session({
+    id: "holt-0000000c",
+    title: "Redo my site",
+    mode: "own",
+    status: "waiting",
+    project: { id: "project-00000008", name: "site", repo: "me/site" },
+  });
+  let loadSessions: () => Promise<SessionsResponse>;
   let posts: { url: string; body: unknown }[];
   let refuse = false;
 
@@ -256,6 +284,19 @@ describe("Scout on a wide screen", () => {
     posts = [];
     refuse = false;
     window.localStorage.clear();
+    loadSessions = async () => ({
+      max_sessions: 3,
+      providers: [
+        {
+          name: "claude",
+          supports_read_only: true,
+          problems: [],
+          chat: true,
+          modes: ["draft", "pair", "own"],
+        },
+      ],
+      sessions: [chat, general, own],
+    });
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("min-width"),
       addEventListener: () => undefined,
@@ -318,6 +359,8 @@ describe("Scout on a wide screen", () => {
       "/api/pending": { pending: [] },
       "/api/scout/availability": { items: [] },
       [`/api/sessions/${chat.id}`]: { session: chat, owner_shell_enabled: false },
+      [`/api/sessions/${own.id}`]: { session: own, owner_shell_enabled: false },
+      [`/api/sessions/${own.id}/files`]: { state: "ok", paths: ["index.html"], cut: false },
       [`/api/sessions/${chat.id}/files`]: {
         state: "ok",
         paths: ["README.md", "src/loader.ts"],
@@ -386,35 +429,78 @@ describe("Scout on a wide screen", () => {
           log: { actions: [], runs: [] },
           sync: { last_ok_at: AT, last_error: null, commit: "abc", schema: "ok" as const },
         })}
-        loadSessions={async () => ({
-          max_sessions: 3,
-          providers: [
-            {
-              name: "claude",
-              supports_read_only: true,
-              problems: [],
-              chat: true,
-              modes: ["draft", "pair", "own"],
-            },
-          ],
-          sessions: [chat, general],
-        })}
+        loadSessions={() => loadSessions()}
       />,
     );
-  const rail = () => screen.getByRole("navigation", { name: "OSS Scout" });
+  const rail = () => screen.getByRole("complementary", { name: "Scout" });
+  const shell = () => document.querySelector<HTMLElement>(".app-shell")!;
+  const currentApps = () =>
+    [...document.querySelectorAll(".app-strip [aria-current]")].map(({ ariaLabel }) => ariaLabel);
 
-  it("has a sidebar of its own, with Scout's chats only and the way back to Holt", async () => {
+  it("has a sidebar with Scout's pages and chats only, beside the apps", async () => {
     open("/picks");
     expect(await within(rail()).findByRole("link", { name: /Fix the loader/ })).toBeTruthy();
     expect(screen.queryByText("Shopping list")).toBeNull();
-    expect(screen.queryByRole("navigation", { name: "Primary" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Back to Holt" }).getAttribute("href")).toBe("/");
+    expect(screen.queryByText("Redo my site")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Chat" })).toBeNull();
+    expect(currentApps()).toEqual(["Scout"]);
+    expect(shell().dataset["sidebar"]).toBe("open");
+    const link = (name: string | RegExp) =>
+      within(rail()).getByRole("link", { name }).getAttribute("href");
+    expect(link("Picks")).toBe("/picks");
+    expect(link(/^Pull requests/)).toBe("/picks/sent");
+    expect((await within(rail()).findByTitle("Waiting for you")).textContent).toBe(
+      "1 waiting for you",
+    );
+    expect(link("New chat")).toBe("/picks/new");
 
     fireEvent.click(within(rail()).getByRole("button", { name: "Pin acme/widget" }));
     expect(window.localStorage.getItem("holt:scout:pins")).toBe('["acme/widget"]');
-    fireEvent.click(within(rail()).getByRole("button", { name: "Hide the chats" }));
+    fireEvent.click(within(rail()).getByRole("button", { name: "Hide Scout sidebar" }));
     expect(within(rail()).queryByRole("link", { name: /Fix the loader/ })).toBeNull();
-    expect(within(rail()).getByRole("link", { name: /Dashboard/ })).toBeTruthy();
+    expect(shell().dataset["sidebar"]).toBe("collapsed");
+    fireEvent.click(within(rail()).getByRole("button", { name: "Show Scout sidebar" }));
+    expect(within(rail()).getByRole("link", { name: /Fix the loader/ })).toBeTruthy();
+  });
+
+  it("keeps Scout's chats out of the sidebar of Chat, and counts who waits by app", async () => {
+    open("/new");
+    const sidebar = screen.getByRole("complementary", { name: "Chat" });
+    expect(await within(sidebar).findByRole("link", { name: /Redo my site/ })).toBeTruthy();
+    expect(within(sidebar).getByRole("link", { name: /Shopping list/ })).toBeTruthy();
+    expect(within(sidebar).queryByRole("link", { name: /Fix the loader/ })).toBeNull();
+    const badge = (app: string) =>
+      within(screen.getByRole("link", { name: app })).queryByLabelText("1 waiting for you");
+    expect(badge("Chat")).toBeTruthy();
+    await waitFor(() => expect(badge("Scout")).toBeTruthy());
+  });
+
+  it("has the code beside a chat in an own repository, which stays in Chat", async () => {
+    open(`/work/${own.id}/chat`);
+    fireEvent.click(await screen.findByRole("button", { name: "Show the files" }));
+    expect(await screen.findByRole("button", { name: "index.html" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Chat" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "Scout" })).toBeNull();
+    expect(currentApps()).toEqual(["Chat"]);
+  });
+
+  it.each([
+    ["Scout", chat],
+    ["Chat", general],
+  ])("says whose chat it is only once that is known, here %s's", async (app, { id }) => {
+    let answer = (): void => undefined;
+    const loaded = loadSessions();
+    loadSessions = () => new Promise((done) => (answer = () => done(loaded)));
+    open(`/work/${id}/chat`);
+    expect(currentApps()).toEqual([]);
+    expect(screen.queryByRole("complementary", { name: "Scout" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Chat" })).toBeNull();
+    // The room for a sidebar is there, so that nothing moves.
+    expect(shell().dataset["sidebar"]).toBe("open");
+    await act(async () => answer());
+    expect(currentApps()).toEqual([app]);
+    expect(screen.getByRole("complementary", { name: app })).toBeTruthy();
+    expect(shell().dataset["sidebar"]).toBe("open");
   });
 
   it("starts a pick from the bar on top, and asks first when somebody is on it", async () => {
@@ -480,10 +566,11 @@ describe("Scout on a wide screen", () => {
     expect(window.localStorage.getItem(`holt:scout:issue:${chat.id}`)).toBe('"acme/widget#42"');
   });
 
-  it("leaves a chat without a repository to Holt", async () => {
+  it("leaves a chat without a repository to Chat, with no code beside it", async () => {
     open(`/work/${general.id}/chat`);
-    await waitFor(() => expect(screen.getByRole("navigation", { name: "Primary" })).toBeTruthy());
-    expect(screen.queryByRole("navigation", { name: "OSS Scout" })).toBeNull();
+    expect(await screen.findByRole("complementary", { name: "Chat" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "Scout" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show the files" })).toBeNull();
   });
 
   it("starts a new chat only in a repository", async () => {
@@ -503,22 +590,40 @@ describe("Scout on a wide screen", () => {
     const view = (name: RegExp) =>
       within(screen.getByRole("group", { name: "View" })).getByRole("button", { name });
 
-    it("has its pages in a bar at the bottom, and the way back to Holt", async () => {
+    it("has its pages in tabs, above the bar of all apps", async () => {
       open("/picks");
       expect(await screen.findByRole("button", { name: /^Loader crashes/ })).toBeTruthy();
-      expect(screen.queryByRole("navigation", { name: "Primary" })).toBeNull();
-      expect(screen.getByRole("link", { name: "Back to Holt" }).getAttribute("href")).toBe("/");
-      const go = (name: RegExp) => fireEvent.click(within(rail()).getByRole("link", { name }));
+      expect(screen.getByRole("navigation", { name: "Primary" })).toBeTruthy();
+      const tabs = () => screen.getByRole("navigation", { name: "Scout" });
+      const go = (name: RegExp) => fireEvent.click(within(tabs()).getByRole("link", { name }));
 
+      expect(await within(tabs()).findByLabelText("1 waiting for you")).toBeTruthy();
       go(/^Replies/);
       expect(screen.getByRole("heading", { level: 1, name: "Replies" })).toBeTruthy();
       expect(await screen.findByRole("link", { name: "Fix the loader" })).toBeTruthy();
       go(/^Chats/);
       expect(screen.getByRole("heading", { level: 1, name: "Chats" })).toBeTruthy();
+      expect(screen.queryByRole("link", { name: /Redo my site/ })).toBeNull();
       fireEvent.click(await screen.findByRole("button", { name: "Pin acme/widget" }));
       expect(window.localStorage.getItem("holt:scout:pins")).toBe('["acme/widget"]');
-      go(/^New chat/);
+      go(/^New/);
       expect(await screen.findByRole("combobox", { name: "Repository" })).toBeTruthy();
+      expect(within(tabs()).getByRole("link", { name: "New" }).ariaCurrent).toBe("page");
+    });
+
+    it("lists only the chats of Chat in the bar, and gives a chat the whole screen", async () => {
+      open("/inbox");
+      fireEvent.click(await screen.findByRole("button", { name: /^Chat/ }));
+      const sheet = screen.getByRole("dialog", { name: "Chats" });
+      expect(await within(sheet).findByRole("link", { name: /Shopping list/ })).toBeTruthy();
+      expect(within(sheet).queryByRole("link", { name: /Fix the loader/ })).toBeNull();
+      fireEvent.click(within(sheet).getByRole("link", { name: /Redo my site/ }));
+      await waitFor(() => view(/^Code/));
+      expect(screen.queryByRole("navigation", { name: "Primary" })).toBeNull();
+      expect(document.querySelector(".mobile-topbar")).toBeNull();
+      expect(screen.getByRole("link", { name: "Back to work" }).getAttribute("href")).toBe("/work");
+      // Those would be Scout's.
+      expect(screen.queryByRole("link", { name: "Other chats" })).toBeNull();
     });
 
     it("shows the reply first when one comes from it, and takes it into the chat", async () => {

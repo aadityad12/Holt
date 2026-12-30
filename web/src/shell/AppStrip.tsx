@@ -34,7 +34,8 @@ export function AppStrip({
   syncState,
   onOpenPalette,
 }: {
-  current: HoltApp;
+  /** Null until it is known whose chat is open. */
+  current: HoltApp | null;
   enabledApps: readonly string[];
   showScout: boolean;
   chatWaiting: number;

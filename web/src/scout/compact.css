@@ -1,45 +1,10 @@
-/* Scout below 900px, on a phone and in a narrow window: one thing at a time, and the ways to the
-   others in a bar at the bottom. Loaded after scout.css. */
+/* Scout's pages and the workbench below 900px, on a phone and in a narrow window: one thing at a
+   time. Loaded after scout.css. */
 
 .app-shell.app-shell--compact {
-  --text-base: 0.9375rem;
-  --text-read: 1rem;
-  --text-sm: 0.875rem;
   --bar: 3rem;
-  /* With its line. The page of a pick ends above it. */
+  /* The views of a chat, with their line. */
   --scout-bar: calc(3.8125rem + env(safe-area-inset-bottom));
-
-  display: flex;
-  flex-direction: column;
-}
-
-.app-shell--compact > .topbar {
-  display: flex;
-  border-right: 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.app-shell--compact.app-shell--chat > .topbar {
-  display: none;
-}
-
-.app-shell--compact .scout-back {
-  min-width: 2.75rem;
-  min-height: 2.75rem;
-}
-
-.scout-name {
-  padding-inline-end: 0.25rem;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.app-shell--compact > .shell-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
 }
 
 .app-shell--compact .main-content {
@@ -56,7 +21,25 @@
   width: 100%;
 }
 
-/* The bar at the bottom ------------------------------------------------------- */
+.app-shell--compact .scout-subtabs {
+  flex: none;
+  padding-block: 0.125rem;
+}
+
+.app-shell--compact .scout-subtab {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  justify-content: center;
+}
+
+@media (max-width: 640px) {
+  /* The end of the page stays above the bar of the apps. */
+  .app-shell--scout:not(.app-shell--chat) .main-content {
+    padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* The views of a chat -------------------------------------------------------- */
 
 .scout-bar {
   position: sticky;
@@ -303,14 +286,6 @@
     visibility: hidden;
   }
 
-  .app-shell--compact .pick-pane {
-    bottom: var(--scout-bar);
-  }
-
-  .app-shell--compact:has(.scout-bar[data-away="true"]) .pick-pane {
-    bottom: 0;
-  }
-
   .app-shell--compact .pick-column .row-list {
     margin-inline: -1rem;
   }
@@ -346,11 +321,6 @@
 }
 
 .app-shell--compact .scout-filter {
-  margin: 0.75rem 0 0;
-  background: var(--surface);
-}
-
-.app-shell--compact .scout-filter input {
   height: 2.75rem;
 }
 
@@ -397,6 +367,7 @@
   gap: 0.625rem;
   min-height: 3rem;
   padding: 0 0.75rem;
+  border: 0;
   border-radius: 0;
   font-size: var(--text-base);
 }
