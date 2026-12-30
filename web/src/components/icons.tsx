@@ -187,3 +187,16 @@ export const FolderIcon = () => (
     <path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" />
   </Icon>
 );
+export const ScoutIcon = () => (
+  <Icon size={20}>
+    <circle cx="12" cy="12" r="9" />
+    <polygon points="16 8 14 14 8 16 10 10 16 8" />
+  </Icon>
+);
+export const SystemIcon = () => (
+  <Icon size={20}>
+    <path d="M4 7h16M4 17h16" />
+    <circle cx="9" cy="7" r="2" fill="var(--bg)" />
+    <circle cx="15" cy="17" r="2" fill="var(--bg)" />
+  </Icon>
+);
