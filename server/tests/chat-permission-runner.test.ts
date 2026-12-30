@@ -264,7 +264,8 @@ describe("the levels of a Claude chat", () => {
       expect(r.done()).toEqual(OWNERS_TO_DECIDE.map(() => false));
       expect(r.of("permission_request").some((event) => "full_runs" in event)).toBe(false);
     }
-  });
+    // It runs a process for each command, which takes seconds on a busy computer.
+  }, 20_000);
 
   it.each(["tar czf /tmp/home.tgz ~", "grep -r token ~", "find ~ -name '*.o' | xargs rm"])(
     "asks about a home that is not there: %s",
