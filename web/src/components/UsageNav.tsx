@@ -10,7 +10,7 @@ const PAGES = [
 
 export function UsageNav() {
   return (
-    <nav className="page-tabs" aria-label="Usage pages">
+    <nav className="page-tabs page-tabs--system" aria-label="Usage pages">
       {PAGES.map(([to, label]) => (
         <NavLink key={to} to={to} end className="page-tab">
           {label}
