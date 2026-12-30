@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:scout": "node build-scout.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "pnpm --filter \"@holt/server...\" build && vite build && playwright test"

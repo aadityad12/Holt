@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "pnpm --filter @holt/shared build && playwright test"
+    "e2e": "pnpm --filter @holt/shared build && pnpm --filter @holt/web build:scout && playwright test"
   },
   "dependencies": {
     "@holt/shared": "workspace:*",

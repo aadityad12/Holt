@@ -16,3 +16,4 @@ __pycache__/
 test-results/
 playwright-report/
 release/
+/docs/site/demo.html
