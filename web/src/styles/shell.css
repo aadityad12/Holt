@@ -103,7 +103,10 @@
   border-radius: var(--radius-m);
   text-decoration: none;
   cursor: pointer;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
 }
 
 .app-strip-btn .icon {

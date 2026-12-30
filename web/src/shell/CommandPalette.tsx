@@ -64,9 +64,27 @@ export function CommandPalette({
       { id: "app:work", label: "All work & projects", group: "Apps", tag: "Chat", to: "/work" },
       ...(showScout
         ? [
-            { id: "app:scout", label: "Scout picks", group: "Apps" as const, tag: "Scout", to: "/picks" },
-            { id: "app:scout-new", label: "New Scout chat", group: "Apps" as const, tag: "Scout", to: "/picks/new" },
-            { id: "app:scout-prs", label: "Pull requests", group: "Apps" as const, tag: "Scout", to: "/picks/sent" },
+            {
+              id: "app:scout",
+              label: "Scout picks",
+              group: "Apps" as const,
+              tag: "Scout",
+              to: "/picks",
+            },
+            {
+              id: "app:scout-new",
+              label: "New Scout chat",
+              group: "Apps" as const,
+              tag: "Scout",
+              to: "/picks/new",
+            },
+            {
+              id: "app:scout-prs",
+              label: "Pull requests",
+              group: "Apps" as const,
+              tag: "Scout",
+              to: "/picks/sent",
+            },
           ]
         : []),
       { id: "app:inbox", label: "Inbox", group: "Apps", to: "/inbox" },
