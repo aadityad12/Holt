@@ -365,7 +365,7 @@ describe("starting an Arena match", () => {
     await choose();
     seeCost();
     const heading = await screen.findByRole("heading", { name: "About $1.83" });
-    expect(document.activeElement).toBe(heading);
+    await waitFor(() => expect(document.activeElement).toBe(heading));
     expect(server.count(START)).toBe(0);
     const request = {
       task_id: "s-env-template",
@@ -480,6 +480,97 @@ describe("starting an Arena match", () => {
       effort: "high",
       skill_files: [],
       helper_agents: [],
+    });
+  });
+
+  it("supports custom provider account names using provider kind when adding a setup", async () => {
+    const server = serve({
+      "GET /api/arena/recipes": { recipes: [] },
+      "GET /api/chat/models": {
+        providers: [
+          {
+            provider: "claude-work",
+            kind: "claude",
+            label: "Claude Work",
+            models: [
+              {
+                id: "opus",
+                display_name: "Opus",
+                supported_efforts: ["high"],
+              },
+            ],
+            default_model: "opus",
+            default_effort: null,
+            source: "cli",
+          },
+        ],
+        last_choice: null,
+      },
+      "POST /api/arena/recipes": () => Response.json({ recipe: RECIPES[0] }, { status: 201 }),
+    });
+    open("/arena/setups/new");
+    fireEvent.click(await screen.findByRole("button", { name: "Save setup" }));
+    await screen.findByRole("heading", { name: "New match" });
+    expect(server.calls.find(({ route }) => route === "POST /api/arena/recipes")?.body).toEqual({
+      id: "opus",
+      name: "Opus",
+      tool: "claude",
+      provider_account: "claude-work",
+      model: "opus",
+      skill_files: [],
+      helper_agents: [],
+    });
+  });
+
+  it("renders Overview contenders without N+1 detail fetches when inline contenders are present", async () => {
+    const server = serve({ ...matches(FINISHED, RUNNING), "GET /api/arena/results": WON });
+    open("/arena");
+    expect(await screen.findByText("Opus on its own: 3 of 3 passed")).toBeTruthy();
+    expect(server.count(`GET /api/arena/matches/${FINISHED.id}`)).toBe(0);
+    expect(server.count(`GET /api/arena/matches/${RUNNING.id}`)).toBe(0);
+  });
+
+  it("lists setups and saves edits as a new version with skill files and helper agents", async () => {
+    const existing = RECIPES[0]!;
+    const v2 = {
+      ...existing,
+      version: 2,
+      skill_files: [{ path: "SKILL.md", content: "Use strict types" }],
+      helper_agents: [{ name: "reviewer", model: "haiku", role: "Code review" }],
+    };
+    const server = serve({
+      "GET /api/arena/recipes/opus-high": { recipe: existing, versions: [existing] },
+      "PUT /api/arena/recipes/opus-high": () => Response.json({ recipe: v2 }, { status: 201 }),
+    });
+    open("/arena/setups");
+    expect(await screen.findByRole("heading", { name: "Setups" })).toBeTruthy();
+    const editLinks = screen.getAllByRole("link", { name: "Edit" });
+    fireEvent.click(editLinks[0]!);
+    expect(await screen.findByRole("heading", { name: "Opus on its own (v1)" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Version history" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add skill file" }));
+    fireEvent.change(screen.getByLabelText("File path"), { target: { value: "SKILL.md" } });
+    fireEvent.change(screen.getByLabelText("Content"), { target: { value: "Use strict types" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add helper agent" }));
+    fireEvent.change(screen.getByLabelText("Helper name"), { target: { value: "reviewer" } });
+    fireEvent.change(screen.getByLabelText("Helper model"), { target: { value: "haiku" } });
+    fireEvent.change(screen.getByLabelText("Role (optional)"), {
+      target: { value: "Code review" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save as v2" }));
+    expect(await screen.findByRole("heading", { name: "Setups" })).toBeTruthy();
+    expect(
+      server.calls.find(({ route }) => route === "PUT /api/arena/recipes/opus-high")?.body,
+    ).toEqual({
+      name: "Opus on its own",
+      tool: "claude",
+      provider_account: "claude",
+      model: "opus",
+      effort: "high",
+      skill_files: [{ path: "SKILL.md", content: "Use strict types" }],
+      helper_agents: [{ name: "reviewer", role: "Code review", model: "haiku" }],
     });
   });
 });

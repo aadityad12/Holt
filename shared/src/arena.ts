@@ -219,6 +219,15 @@ export const arenaRunSchema = z.strictObject({
 });
 export type ArenaRunDto = z.infer<typeof arenaRunSchema>;
 
+export const arenaMatchContenderSummarySchema = z.strictObject({
+  recipe_id: z.string().regex(ARENA_ID_RE),
+  recipe_version: z.number().int().min(1),
+  passed_runs: count,
+  counted_runs: count,
+  failed_runs: count,
+});
+export type ArenaMatchContenderSummaryDto = z.infer<typeof arenaMatchContenderSummarySchema>;
+
 export const arenaMatchSummarySchema = z.strictObject({
   id: z.string().regex(ARENA_MATCH_ID_RE),
   task_id: z.string().regex(ARENA_ID_RE),
@@ -235,6 +244,7 @@ export const arenaMatchSummarySchema = z.strictObject({
   queued_runs: count,
   cancelled_runs: count,
   interrupted_runs: count,
+  contenders: z.array(arenaMatchContenderSummarySchema).optional(),
 });
 export type ArenaMatchSummaryDto = z.infer<typeof arenaMatchSummarySchema>;
 

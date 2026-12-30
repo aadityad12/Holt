@@ -1,6 +1,7 @@
 import type { PullDto, PullsResponse } from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
 import { fetchPulls, UnauthorizedError } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 
 const POLL_MS = 60_000;
 
@@ -34,9 +35,9 @@ export function usePulls(enabled: boolean, onUnauthorized: () => void): PullsSta
         },
       );
     load();
-    const timer = setInterval(load, POLL_MS);
+    const stopPoll = startVisibilityInterval(load, POLL_MS);
     return () => {
-      clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [enabled, onUnauthorized, attempt]);

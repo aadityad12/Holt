@@ -9,7 +9,7 @@ const ANSWER = "Use your best judgment and continue with the task as written.";
 const REFUSAL = "Arena does not approve permission requests.";
 const CLI = "/opt/holt/agent-cli/bin";
 
-/** @param {{tool: "claude" | "codex" | "gemini", model: string, effort: string | null, instructions: string, prompt: string, helpers: boolean}} request */
+/** @param {{tool: "claude" | "codex" | "gemini", model: string, effort: string | null, instructions: string, prompt: string, helpers: boolean, session_id?: string}} request */
 export async function runArena(request, cli = CLI) {
   const event = (name) => writeSync(1, `${name}\n`);
   let finish;
@@ -31,7 +31,10 @@ export async function runArena(request, cli = CLI) {
               : []),
           ]
         : [],
-    env: {},
+    env:
+      typeof request.session_id === "string" && request.session_id !== ""
+        ? { HOLT_SESSION_ID: request.session_id }
+        : {},
   };
   const host = {
     brokered: true,

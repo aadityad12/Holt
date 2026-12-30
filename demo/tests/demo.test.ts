@@ -3,6 +3,7 @@
  * and removes it, refuses requests that do not come from its own address, and makes no
  * connection that leaves the machine.
  */
+import { issueResponseSchema, pullDetailResponseSchema } from "@holt/shared";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { Socket } from "node:net";
@@ -114,6 +115,51 @@ describe("the demo", () => {
     ]) {
       expect((await send(path, own())).status, path).toBe(200);
     }
+  });
+
+  it("shows the descriptions, reviewers, checks and issue from the seed, entirely offline", async () => {
+    const issue = issueResponseSchema.parse(
+      JSON.parse((await send("/api/scout/issues/otterpoint/tidecal/84", own())).body),
+    );
+    expect(issue.labels[0]).toEqual({ name: "bug", color: "d73a4a" });
+    expect(issue.assignees[0]?.login).toBe("robinvale-dev");
+    expect(issue.messages[1]).toMatchObject({
+      role: "member",
+      reactions: [{ kind: "heart", count: 2 }],
+    });
+    for (const [path, turn, state] of [
+      ["lumenfield/tilecraft/401", "you", "changes"],
+      ["otterpoint/tidecal/82", "maintainer", "waiting"],
+      ["saltmarsh-dev/ferry/131", "checks", "approved"],
+      ["lumenfield/tilecraft/377", null, "approved"],
+    ]) {
+      const detail = pullDetailResponseSchema.parse(
+        JSON.parse((await send(`/api/scout/pulls/${path}`, own())).body),
+      );
+      const about = detail.about!;
+      expect(detail.pull.turn).toBe(turn);
+      expect(about.head).toMatch(/^robinvale-dev:fix\//);
+      expect(about.description.avatar).toBe(issue.assignees[0]!.avatar);
+      expect(about.reviewers[0]?.state).toBe(state);
+      expect(about.labels.length).toBeGreaterThan(0);
+      expect(about.checks.length).toBeGreaterThanOrEqual(5);
+      expect(about.checks.length).toBeLessThanOrEqual(12);
+      expect(about.checks[0]?.state).toBe(turn === "checks" ? "failed" : "passed");
+      expect(about.changed_files).toBe(detail.files!.length);
+      for (const pattern of [/- \[x\]/, /```\w+/, /<details>/, /@\w+/, /#\d+/]) {
+        expect(about.description.body).toMatch(pattern);
+      }
+    }
+    const avatar = await send(`/api/scout/avatars/${issue.assignees[0]!.avatar}`, own());
+    expect(avatar.headers["content-type"]).toBe("image/png");
+    expect(avatar.body).toContain("IHDR");
+    const other = await send(`/api/scout/avatars/${issue.messages[0]!.avatar}`, own());
+    expect(other.body).not.toBe(avatar.body);
+    const image = await send(
+      "/api/scout/images?url=https%3A%2F%2Fcamo.githubusercontent.com%2Fimage",
+      own(),
+    );
+    expect(image.status).toBe(404);
   });
 
   it("refuses a Host that is not its own address", async () => {

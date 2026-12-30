@@ -15,7 +15,9 @@ import {
   postStopSession,
   UnauthorizedError,
 } from "../api.js";
+import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { TerminalView } from "../terminal/TerminalView.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { LoadError } from "./LoadError.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
@@ -28,16 +30,17 @@ import {
   SESSION_STATUS_LABELS,
   SessionRuntime,
 } from "./session-status.js";
-import { formatCostUsd, formatTokens } from "./UsagePage.js";
+import { formatCostUsd, formatTokens } from "./usage-format.js";
 
 export { formatRuntime };
 
 /** How often an active session's state is read again. */
 const SESSION_POLL_MS = 5000;
 
-type Tab = "agent" | "shell";
+type Tab = "agent" | "shell" | "changes";
 const TABS: readonly { id: Tab; label: string }[] = [
   { id: "agent", label: "Agent" },
+  { id: "changes", label: "Changes" },
   { id: "shell", label: "Owner shell" },
 ];
 
@@ -46,6 +49,8 @@ export interface WorkViewProps {
   onUnauthorized: () => void;
   /** Dispatches the app-specific drop action (e.g. Scout `unpair`). */
   onDrop?: (key: string) => Promise<unknown>;
+  /** Called when stopping the session changes the session list. */
+  onSessionsChanged?: () => void;
   /** The panel about the work item of the session. */
   renderPanel: (session: SessionDto) => ReactNode;
   /** Whether the owner shell is enabled on this server. When false, its tab is hidden. */
@@ -61,6 +66,7 @@ export function WorkView({
   sessionId,
   onUnauthorized,
   onDrop,
+  onSessionsChanged,
   renderPanel,
   ownerShellEnabled: ownerShellProp,
 }: WorkViewProps) {
@@ -76,6 +82,7 @@ export function WorkView({
   const [picked, setPicked] = useState<Tab | undefined>(undefined);
   /** The owner shell is asked for only once its tab was opened, and then stays. */
   const [shellOpened, setShellOpened] = useState(false);
+  const [changesOpened, setChangesOpened] = useState(false);
   /** True once the live terminal has printed output, so it stays visible read-only after exit. */
   const [terminalHasOutput, setTerminalHasOutput] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -128,9 +135,8 @@ export function WorkView({
 
   const active = session !== null && isActiveSessionStatus(session.status);
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(load, SESSION_POLL_MS);
-    return () => clearInterval(timer);
+    if (!active) return undefined;
+    return startVisibilityInterval(load, SESSION_POLL_MS);
   }, [active, load]);
 
   /** Runs one button's request; a failure is shown where `show` says. */
@@ -164,10 +170,15 @@ export function WorkView({
     );
   };
 
+  const changes = useChanges(sessionId, changesOpened, session?.status, onUnauthorized);
+
   const stop = (): void => {
     run(
       postStopSession(sessionId),
-      (body) => setSession(body.session),
+      (body) => {
+        setSession(body.session);
+        onSessionsChanged?.();
+      },
       setActionError,
       "the session could not be stopped",
     );
@@ -198,6 +209,7 @@ export function WorkView({
   const openTab = (next: Tab): void => {
     setPicked(next);
     if (next === "shell") setShellOpened(true);
+    if (next === "changes") setChangesOpened(true);
   };
 
   const byHand = session !== null && session.mode !== "draft";
@@ -431,6 +443,22 @@ export function WorkView({
               )}
             </div>
           )}
+          <div
+            role="tabpanel"
+            id="work-panel-changes"
+            aria-labelledby="work-tab-changes"
+            hidden={tab !== "changes"}
+          >
+            {changesOpened ? (
+              <ChangesPanel
+                id={sessionId}
+                changes={changes}
+                visible={tab === "changes"}
+                showBack={false}
+                onUnauthorized={onUnauthorized}
+              />
+            ) : null}
+          </div>
           {!ownerShellHidden ? (
             <div
               role="tabpanel"

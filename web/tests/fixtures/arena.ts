@@ -222,9 +222,37 @@ export const RUNNING = match(
   { id: matchId("2"), status: "running", ended_at: null },
 );
 
-export function summary({ runs: _runs, ...rest }: ArenaMatchDetailDto): ArenaMatchSummaryDto {
-  void _runs;
-  return rest;
+export function summary({ runs, ...rest }: ArenaMatchDetailDto): ArenaMatchSummaryDto {
+  const bySetup = new Map<
+    string,
+    {
+      recipe_id: string;
+      recipe_version: number;
+      passed_runs: number;
+      counted_runs: number;
+      failed_runs: number;
+    }
+  >();
+  for (const entry of runs) {
+    const key = `${entry.recipe_id}\0${entry.recipe_version}`;
+    let bucket = bySetup.get(key);
+    if (bucket === undefined) {
+      bucket = {
+        recipe_id: entry.recipe_id,
+        recipe_version: entry.recipe_version,
+        passed_runs: 0,
+        counted_runs: 0,
+        failed_runs: 0,
+      };
+      bySetup.set(key, bucket);
+    }
+    if (entry.status === "finished" || entry.status === "timed_out" || entry.status === "failed") {
+      bucket.counted_runs += 1;
+      if (entry.status === "finished" && entry.check_passed === true) bucket.passed_runs += 1;
+      if (entry.status === "failed") bucket.failed_runs += 1;
+    }
+  }
+  return { ...rest, contenders: [...bySetup.values()] };
 }
 
 const metric = (n: number, median: number, spread = 0.2): ArenaMetricSummaryDto => ({

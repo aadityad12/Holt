@@ -62,6 +62,7 @@ import { createPublicFetch, type PublicFetch } from "./public-fetch.js";
 import { PublishService, type PublishServiceOptions } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
+import { createFileEditor, type FileEditor } from "./workspaces/editor.js";
 import { PullFollower } from "./scout/pulls/service.js";
 import { PullReader, type PullSource } from "./scout/pulls/reader.js";
 import { IssueAvailability, type AvailabilityService } from "./scout/availability.js";
@@ -71,6 +72,8 @@ import { DATA_REPO_DIR, hasScoutData, ScoutSync } from "./scout/sync.js";
 import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
 import { ChatAttachmentService } from "./chat/attachments.js";
 import { ChatModelRegistry } from "./chat/models.js";
+import { Helpers } from "./chat/helpers.js";
+import { Peers } from "./chat/peers.js";
 import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
@@ -78,7 +81,7 @@ import { SessionManager } from "./sessions/manager.js";
 import { PrivateDocumentSessions } from "./sessions/private-documents.js";
 import { describeProvider, loadProviders, type Providers } from "./sessions/providers.js";
 import { listRunningExperiments, markExperimentSettingChanged } from "./eval/experiments.js";
-import { rebuildOutcomes } from "./eval/outcomes.js";
+import { rebuildOutcomes, rebuildSessionOutcome } from "./eval/outcomes.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
 import { HistoryStore } from "./sessions/history.js";
 import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
@@ -182,6 +185,8 @@ export interface StartOptions {
   availability?: AvailabilityService;
   /** Replaces what reads the followed pull requests from GitHub. Tests inject one. */
   pullReader?: PullSource;
+  /** Replaces public GitHub image requests for offline use. */
+  imageFetch?: FetchLike;
   /** Replaces the calls to `agentctl` for the clones. Tests inject one. */
   agentctl?: AgentctlRunner;
   /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
@@ -204,6 +209,8 @@ export interface StartOptions {
   cloneInspector?: CloneInspector;
   /** Replaces `agentctl changes`, which the Changes view reads. Tests inject one. */
   changesInspector?: ReturnType<typeof createChangesInspector>;
+  /** Replaces the `agentctl file-*` commands, which the editor uses. Tests inject one. */
+  fileEditor?: FileEditor;
   /** Replace what Publish checks in a clone and in its text (git traps, the scout's checker). */
   publishChecks?: Pick<PublishServiceOptions, "auditClone" | "checkText">;
   /** Replaces `sudo -u <owner> ownerctl publish`. Tests inject one. */
@@ -642,8 +649,10 @@ export async function startServer(
       audit,
       logger,
     });
-    const chat = new ChatService({
+    const chat: ChatService = new ChatService({
       db,
+      ...(config.sessions.helpers ? { helpers: () => helpers } : {}),
+      ...(config.sessions.project_chats ? { peers: () => peers } : {}),
       launcher: chatLauncher,
       audit,
       approvals,
@@ -664,6 +673,38 @@ export async function startServer(
       },
       logger,
     });
+    const helpers: Helpers = new Helpers({
+      db,
+      models: chatModels,
+      sessions: {
+        get: (id) => sessions.get(id),
+        addHelper: (parentId, request) => sessions.addHelper(parentId, request),
+        runHelper: (id) => sessions.runHelper(id),
+        stop: (id, context, reason) => sessions.stop(id, context, reason),
+      },
+      chat,
+      logger,
+    });
+    const sessionChanges = {
+      folder: (id: string) => sessions.folder(id),
+      inspect: options.changesInspector ?? createChangesInspector(),
+      base: async (id: string) => {
+        const pullBase = await pulls?.baseOfChat(id);
+        if (pullBase != null) return pullBase;
+        const info = sessions.publishInfo(id);
+        return info?.mode === "draft" && info.briefingDir !== null
+          ? readPublishBase(info.briefingDir)
+          : null;
+      },
+    };
+    const peers: Peers = new Peers({
+      db,
+      audit,
+      sessions: { get: (id) => sessions.get(id) },
+      chat,
+      changes: sessionChanges,
+      logger,
+    });
     const chatWork = new ChatWork({
       db,
       isChat: (id) => sessions.get(id)?.kind === "chat",
@@ -678,6 +719,7 @@ export async function startServer(
         notifier.notifyInBackground({
           kind: "work_ended",
           sessionId: ended.sessionId,
+          chat: true,
           ...(session?.key == null ? {} : { key: session.key }),
         });
       },
@@ -732,8 +774,24 @@ export async function startServer(
         notifier.notifyInBackground({
           kind: "finished",
           sessionId: session.id,
+          chat: session.kind === "chat",
           ...(session.key === null ? {} : { key: session.key }),
         });
+        if (session.key !== null) {
+          try {
+            rebuildSessionOutcome(
+              evaluationDb,
+              priceCatalog,
+              scoutSync.evaluationSnapshot?.(),
+              session.id,
+            );
+          } catch (error) {
+            logger.warn(
+              { err: error, sessionId: session.id },
+              "outcome update after finish failed",
+            );
+          }
+        }
       },
       onStartToFirstOutput: (observation) => {
         metrics.recordStartToFirstOutput(observation);
@@ -757,6 +815,18 @@ export async function startServer(
       archiveDir: config.sessions.archive_dir,
       taskKinds: config.evaluations.task_kinds,
       hasWork: (id) => chatWork.has(id),
+      onCleaned: (sessionId) => {
+        try {
+          rebuildSessionOutcome(
+            evaluationDb,
+            priceCatalog,
+            scoutSync.evaluationSnapshot?.(),
+            sessionId,
+          );
+        } catch (error) {
+          logger.warn({ err: error, sessionId }, "outcome update after cleanup failed");
+        }
+      },
       revokeHookToken: async (id) => {
         sessionTokens.revoke(id);
       },
@@ -846,6 +916,7 @@ export async function startServer(
       catalog: priceCatalog,
       audit,
       hasCapacity: () => sessions.hasCapacity(),
+      collectUsage: (sessionId, provider) => usageCollector.pollSessionById(sessionId, provider),
       logger,
       ...(options.createArenaRunner === undefined
         ? {}
@@ -896,6 +967,7 @@ export async function startServer(
         notConnected,
         ...(availability === undefined ? {} : { availability }),
         ...(pulls === undefined ? {} : { pulls }),
+        ...(options.imageFetch === undefined ? {} : { imageFetch: options.imageFetch }),
         ...(config.submit_url === "" ? {} : { submitUrl: config.submit_url }),
         act: {
           snoozeDays: ACT_CONTRACT.snooze_days,
@@ -913,15 +985,11 @@ export async function startServer(
       },
       sessions: {
         manager: sessions,
-        changes: {
+        changes: sessionChanges,
+        files: {
           folder: (id) => sessions.folder(id),
-          inspect: options.changesInspector ?? createChangesInspector(),
-          base: async (id) => {
-            const info = sessions.publishInfo(id);
-            return info?.mode === "draft" && info.briefingDir !== null
-              ? readPublishBase(info.briefingDir)
-              : null;
-          },
+          editor: options.fileEditor ?? createFileEditor(),
+          ownerEdits: (id, edit) => sessions.ownerEdits(id, edit),
         },
         cleanup,
         history,

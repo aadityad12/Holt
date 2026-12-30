@@ -45,8 +45,11 @@ export const MAX_COLOUR_CHARS = 300_000;
 export type Piece = string | { name: string; pieces: Piece[] };
 
 export function languageOf(path: string): string | undefined {
-  const extension = path.split("/").at(-1)?.split(".").at(-1)?.toLowerCase();
-  const language = extension === undefined ? undefined : languages[extension];
+  const base = path.split("/").at(-1) ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  const extension = base.slice(dot + 1).toLowerCase();
+  const language = languages[extension];
   return language !== undefined && registered.has(language) ? language : undefined;
 }
 

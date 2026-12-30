@@ -35,11 +35,15 @@ export function isExcludedAssetPath(pathname: string): boolean {
 }
 
 /**
- * pdf.js is large and only the PDF view of the Applier needs it, so the service worker does not
- * fetch it for every device ahead of time. The browser loads it when a PDF is first shown.
+ * Large or secondary route-split chunks (pdf.js, xterm/terminal, the code editor and its languages,
+ * secondary pages) are loaded on
+ * demand when the user opens those routes, rather than blocking initial SW precache on every device.
  */
+const ON_DEMAND_CHUNK =
+  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|Changes|ChatPage|DashboardPage|DiffView|EvaluationsPage|HistoryPage|InboxPage|ItemRow|LimitsPage|OwnerShellTab|PicksList|ProjectPage|PublishSheet|PullFiles|PullLists|PullPage|SafeMarkdown|ScoutNotConnected|SyncNotice|TerminalView|UsageDevicesPage|UsagePage|WorkBriefing|WorkView|highlight\.worker|editor|lib|libesm|xterm|usage)[.-]/;
+
 export function isLoadedOnDemand(pathname: string): boolean {
-  return /^\/assets\/pdf[.-]/.test(pathname);
+  return ON_DEMAND_CHUNK.test(pathname);
 }
 
 function collectStaticAssets(outDir: string): string[] {
@@ -118,9 +122,54 @@ function serviceWorkerManifestPlugin(): Plugin {
   };
 }
 
+function preloadPrimaryFontPlugin(): Plugin {
+  return {
+    name: "holt-preload-primary-font",
+    transformIndexHtml(html, ctx) {
+      const bundle = ctx.bundle;
+      if (bundle === undefined) {
+        return html;
+      }
+      const primaryFont = Object.keys(bundle).find((fileName) =>
+        /^assets\/atkinson-next-latin-(?!italic-|ext-)[^.]+\.woff2$/.test(fileName),
+      );
+      if (primaryFont === undefined) {
+        return html;
+      }
+      return {
+        html,
+        tags: [
+          {
+            tag: "link",
+            attrs: {
+              rel: "preload",
+              href: `/${primaryFont}`,
+              as: "font",
+              type: "font/woff2",
+              crossorigin: "",
+            },
+            injectTo: "head",
+          },
+        ],
+      };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), serviceWorkerManifestPlugin()],
+  plugins: [react(), preloadPrimaryFontPlugin(), serviceWorkerManifestPlugin()],
   resolve: {
     conditions: ["development"],
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        // The editor's many chunks go by one name, by which the precache leaves them out.
+        chunkFileNames: ({ moduleIds }) =>
+          moduleIds.some((id) => /@(?:codemirror|lezer)\//.test(id))
+            ? "assets/editor-[hash].js"
+            : "assets/[name]-[hash].js",
+      },
+    },
   },
 });

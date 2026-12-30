@@ -231,7 +231,7 @@ stop_holt
 report stop "Holt $OLD_VERSION"
 
 if [[ -f $DATA_DIR/holt.db ]]; then
-  BACKUP=$(holt_admin "$NEW_DIR" backup) || die "the backup failed (see above): nothing else was changed"
+  BACKUP=$(holt_admin "$APP_DIR" backup) || die "the backup failed (see above): nothing else was changed"
 else
   BACKUP=none
 fi
@@ -243,6 +243,17 @@ set_stage 3
 run_provision "$NEW_DIR/deploy" "$(marker_get latex)" "$(marker_get owner)" ||
   die "provision.sh of $NEW_VERSION failed (see above)"
 echo "--- end of provision.sh ---"
+
+backup_units_changed=0
+for unit in holt-backup.service holt-backup.timer; do
+  if [[ -f $NEW_DIR/deploy/systemd/$unit ]] && ! cmp -s "$NEW_DIR/deploy/systemd/$unit" "/etc/systemd/system/$unit"; then
+    install -m 0644 "$NEW_DIR/deploy/systemd/$unit" "/etc/systemd/system/$unit"
+    backup_units_changed=1
+  fi
+done
+if ((backup_units_changed)); then
+  systemctl daemon-reload
+fi
 
 set_stage 4
 mv "$APP_DIR" "$OLD_DIR"

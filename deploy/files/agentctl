@@ -34,7 +34,8 @@ Subcommands:
     chat-start <name> <dir> --general
                                     the same for a chat that is not about a Scout
                                     pick
-    chat-start <name> <scratch>    create/open the named chat's private workspace
+    chat-start <name> <scratch>    create/open the named chat's private workspace,
+                                    or start a helper in that of another chat
     chat-cleanup <name> [--delete-files]
                                     remove that chat's workspace after it ends
     chat-work                       relay what the chats left running, one JSON
@@ -61,6 +62,12 @@ Subcommands:
     delete-transcript <id8>         unlink <id8>.raw (fine when it is gone)
     changes <dir> <scope> [<id> <view>]
                                     print the clone's changes as JSON
+    file-list <dir>                 print the files of a clone as JSON, without
+                                    those git ignores
+    file-read <dir> <path>          print one file's text and version as JSON
+    file-write <dir> <path> <version> <size>
+                                    replace one existing file with <size> bytes of
+                                    stdin, if it still has <version>
     publish-preview <dir> [<base>]  print, as JSON, what Publish would send from
                                     that clone: branch, commits and diff
                                     against origin's base branch. Reads only
@@ -124,6 +131,8 @@ USAGE = (
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
     "agentctl changes <dir> <scope> [<file id> <view>] | "
+    "agentctl file-list <dir> | agentctl file-read <dir> <path> | "
+    "agentctl file-write <dir> <path> <version> <size> | "
     "agentctl publish-record <dir> <owner/repo> <login> <branch> <head> | "
     "agentctl usage-read <id8> <cursor>"
 )
@@ -191,7 +200,7 @@ NOT_FOUND = 3
 # Node that runs it. `--experimental-detect-module` lets the extensionless file be ES module code.
 CHAT_RUNNER = "/usr/local/libexec/holt/agent-chat-runner"
 # What the runner imports from beside itself: held to the same rule as it.
-CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-commands.mjs", "chat-claude.mjs", "chat-codex.mjs", "chat-gemini.mjs")
+CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-commands.mjs", "chat-claude.mjs", "chat-codex.mjs", "chat-gemini-tools.mjs", "chat-gemini.mjs")
 CHAT_RUNNER_TRUSTED_UIDS = (0,)
 CHAT_BROKER = "/usr/local/libexec/holt/agent-chat-broker"
 CHAT_SOCKET_DIR = "/srv/holt/chat"
@@ -1769,8 +1778,9 @@ def safe_switch_branch(name: str) -> bool:
     return not any(char in " ~^:?*[\\" or ord(char) < 32 or ord(char) == 127 for char in name)
 
 
-def replace_regular_file(dir_fd: int, name: str, data: bytes) -> None:
-    """Replaces a regular file in an open directory. A symlink is refused."""
+def replace_regular_file(dir_fd: int, name: str, data: bytes, mode: int | None = None) -> None:
+    """Replaces a regular file in an open directory. A symlink is refused. Without `mode`, the
+    new file has the mode of one git writes."""
     try:
         info = os.lstat(name, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -1784,6 +1794,8 @@ def replace_regular_file(dir_fd: int, name: str, data: bytes) -> None:
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view) :]
+            if mode is not None:
+                os.fchmod(fd, mode)
         finally:
             os.close(fd)
         os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
@@ -2070,36 +2082,59 @@ def change_entry(clone_fd: int, path: str):
 
 def change_index(clone: Clone) -> dict:
     entries = {}
-    listing = clone.run("ls-files", "--stage", "--debug", "-z").stdout
-    offset = 0
-    while offset < len(listing):
-        end = listing.index("\0", offset)
-        header, path = listing[offset:end].split("\t", 1)
+    listing = clone.run("ls-files", "--stage", "-z").stdout
+    for item in listing.split("\0"):
+        if not item:
+            continue
+        header, path = item.split("\t", 1)
         mode, oid, stage = header.split()
-        details = INDEX_STAT.match(listing, end + 1)
-        if details is None:
-            raise Failure("could not read index metadata")
-        offset = details.end()
         change_path(path)
         if path not in entries or stage in ("0", "2"):
-            entries[path] = (mode, oid, stage, tuple(map(int, details.groups())))
+            entries[path] = (mode, oid, stage)
     return entries
 
 
 def change_snapshot(
     clone: Clone, source: Clone, scratch: str, previous_index: int, filemode: bool, symlinks: bool
 ) -> str:
-    """Build a tree from index paths and non-ignored untracked paths. Git never
-    opens a working file to populate it. Unchanged index entries reuse their blob.
+    """Build a tree from index paths and non-ignored untracked paths. Uses git status
+    to skip opening unchanged tracked files while still reading every dirty/untracked
+    path through pinned O_NOFOLLOW file descriptors.
     """
     indexed = change_index(source)
-    others = source.run("ls-files", "--others", "--exclude-standard", "-z").stdout
-    # git lists embedded repositories with a trailing slash. Leave them closed.
-    paths = indexed.keys() | {path for path in others.split("\0") if path and not path.endswith("/")}
+    status_out = source.run(
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--ignore-submodules=all",
+        config=("core.quotePath=false",),
+    ).stdout
+    dirty_paths: set[str] = {
+        path for path, (_, _, stage) in indexed.items() if stage != "0"
+    }
+    untracked_paths: set[str] = set()
+    for record in status_out.split("\0"):
+        if len(record) < 4:
+            continue
+        x_flag, y_flag, path = record[0], record[1], record[3:]
+        if not path or path.endswith("/"):
+            continue
+        if x_flag == "?" and y_flag == "?":
+            untracked_paths.add(path)
+        elif y_flag != " ":
+            dirty_paths.add(path)
+
     entries = []
     writes = []
     copied = 0
-    for path in sorted(paths):
+    # Unchanged tracked files reuse their index blob directly with zero open()/fstat() calls.
+    for path, (mode, oid, _) in indexed.items():
+        if path not in dirty_paths:
+            entries.append((mode, oid, path))
+
+    for path in sorted(dirty_paths | untracked_paths):
         prior = indexed.get(path)
         if prior is not None and prior[0] == "160000":
             entries.append((prior[0], prior[1], path))
@@ -2114,22 +2149,13 @@ def change_snapshot(
                     mode = "100755"
                 if prior is not None and not symlinks and prior[0] == "120000":
                     mode = "120000"
-                if prior is not None and prior[2] == "0" and mode == prior[0]:
-                    csec, cnsec, msec, mnsec, size = prior[3]
-                    if (
-                        info.st_size == size
-                        and info.st_ctime_ns == csec * 10**9 + cnsec
-                        and info.st_mtime_ns == msec * 10**9 + mnsec
-                        and info.st_mtime_ns < previous_index
-                    ):
-                        entries.append((mode, prior[1], path))
-                        continue
             elif stat.S_ISLNK(info.st_mode):
                 mode = "120000"
             elif stat.S_ISDIR(info.st_mode):
                 continue
             else:
-                raise Failure("a changed path is neither a regular file nor a link")
+                # Skip sockets, FIFOs, and device nodes so a build/dev artifact never breaks Changes.
+                continue
             name = os.path.join(scratch, str(len(writes)))
             with open(name, "xb") as target:
                 if stat.S_ISLNK(info.st_mode):
@@ -2149,6 +2175,7 @@ def change_snapshot(
         hashes = clone.run("hash-object", "-w", "--no-filters", "--", *(row[0] for row in batch))
         for (_, mode, path), oid in zip(batch, hashes.stdout.splitlines(), strict=True):
             entries.append((mode, oid, path))
+    entries.sort(key=lambda item: item[2])
     index = os.path.join(clone.shadow, "index")
     if os.path.exists(index):
         os.unlink(index)
@@ -2246,6 +2273,17 @@ def change_detail(clone: Clone, base: str, tree: str, picked, whole: bool, scrat
         *(f":(literal){path}" for path in paths),
     )
     patch, cut = read_capped(target, MAX_CHANGE_PATCH)
+    if entry["old_path"] is not None and "\ndiff --git " in patch:
+        blocks = re.split(r"(?m)^(?=diff --git )", patch)
+        blocks = [b for b in blocks if b]
+        if len(blocks) > 1:
+            verb = "copy to " if entry["status"] == "C" else "rename to "
+            picked_block = next(
+                (b for b in blocks if f"\n{verb}" in b or b.startswith(f"diff --git a/{entry['old_path']} b/{entry['path']}\n")),
+                None,
+            )
+            if picked_block is not None:
+                patch = picked_block
     if cut or patch.count("\n") > MAX_CHANGE_LINES:
         return {**answer, "state": "too_large"}
     if any(line.startswith("Binary files ") and line.endswith(" differ") for line in patch.split("\n")):
@@ -2334,6 +2372,164 @@ def cmd_changes(args: list[str], runner, root: str) -> int:
         answer = {"state": "clone_missing"}
     print(json.dumps(answer))
     return 0
+
+
+# --- the owner's editor -------------------------------------------------------
+
+MAX_EDIT_BYTES = 1024 * 1024
+MAX_LISTED_FILES = 20_000
+MAX_EDIT_PATH_CHARS = 1000
+FILE_VERSION = re.compile(r"[0-9a-f]{64}")
+
+
+def edit_path(path: str) -> list[str]:
+    """The parts of a path in the clone. Never one in .git, and never out of the clone."""
+    if len(path) > MAX_EDIT_PATH_CHARS or any(ord(char) < 32 or ord(char) == 127 for char in path):
+        raise ArgumentError("bad file path")
+    try:
+        return change_path(path)
+    except Failure as error:
+        raise ArgumentError("bad file path") from error
+
+
+def read_edit_file(fd: int) -> tuple[bytes | None, str]:
+    """What an open file holds and why it cannot be edited; "" when it can be."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        return None, "not_file"
+    if info.st_size > MAX_EDIT_BYTES:
+        return None, "too_large"
+    with open(f"/proc/self/fd/{fd}", "rb") as file:
+        data = file.read(MAX_EDIT_BYTES + 1)
+    if len(data) > MAX_EDIT_BYTES:
+        return None, "too_large"
+    return data, ""
+
+
+def cmd_file_list(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("file-list takes <dir>")
+    try:
+        with inspection_directory(root, args[0]) as (directory, clone_fd, git_fd, home):
+            git_dir = os.path.join(directory, ".git")
+            settings = read_settings(git_fd, git_dir)
+            with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+                clone = Clone(directory, clone_fd, shadow, pinned, home, runner, preserve_newlines=True)
+                listed = clone.run(
+                    "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"
+                ).stdout.split("\0")
+                gone = set(clone.run("ls-files", "-z", "--deleted").stdout.split("\0"))
+        paths = []
+        for path in listed:
+            # `--others` names a repository inside the clone as a folder.
+            if not path or path in gone or path.endswith("/"):
+                continue
+            try:
+                edit_path(path)
+            except ArgumentError:
+                continue
+            paths.append(path)
+        paths.sort()
+        answer = {
+            "state": "ok",
+            "paths": paths[:MAX_LISTED_FILES],
+            "cut": len(paths) > MAX_LISTED_FILES,
+        }
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
+    print(json.dumps(answer))
+    return 0
+
+
+def cmd_file_read(args: list[str], runner, root: str) -> int:
+    if len(args) != 2:
+        return fail("file-read takes <dir> <path>")
+    try:
+        edit_path(args[1])
+        with inspection_directory(root, args[0]) as (_, clone_fd, _, _):
+            with change_entry(clone_fd, args[1]) as fd:
+                if fd is None:
+                    answer = {"state": "missing"}
+                else:
+                    data, problem = read_edit_file(fd)
+                    if data is None:
+                        answer = {"state": problem}
+                    else:
+                        try:
+                            if b"\0" in data:
+                                raise ValueError
+                            answer = {
+                                "state": "ok",
+                                "version": hashlib.sha256(data).hexdigest(),
+                                "text": data.decode("utf-8"),
+                            }
+                        except ValueError:
+                            answer = {"state": "binary"}
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
+    print(json.dumps(answer))
+    return 0
+
+
+def cmd_file_write(args: list[str], runner, root: str) -> int:
+    """Replaces one file, for the owner's editor. It must be there and have the given version,
+    so nothing the agent wrote meanwhile is lost. No symlink is followed."""
+    if len(args) != 4 or not FILE_VERSION.fullmatch(args[2]) or not re.fullmatch(
+        r"0|[1-9][0-9]{0,8}", args[3]
+    ):
+        return fail("file-write takes <dir> <path> <version> <size>")
+    size = int(args[3])
+    if size > MAX_EDIT_BYTES:
+        return fail("the file is too large")
+    data = sys.stdin.buffer.read(size + 1)
+    if len(data) != size:
+        raise Failure("the text did not arrive whole")
+    try:
+        parts = edit_path(args[1])
+        with inspection_directory(root, args[0]) as (_, clone_fd, _, _):
+            answer = write_edit_file(clone_fd, parts, args[2], data)
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
+    print(json.dumps(answer))
+    return 0
+
+
+def write_edit_file(clone_fd: int, parts: list[str], version: str, data: bytes) -> dict:
+    name = parts[-1]
+    folder = os.dup(clone_fd)
+    try:
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, DIRECTORY_FLAGS, dir_fd=folder)
+                os.close(folder)
+                folder = child
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except (FileNotFoundError, NotADirectoryError):
+            return {"state": "missing"}
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                return {"state": "not_file"}
+            raise
+        try:
+            before, problem = read_edit_file(fd)
+            mode = stat.S_IMODE(os.fstat(fd).st_mode) & 0o777
+        finally:
+            os.close(fd)
+        if before is None:
+            return {"state": problem}
+        if hashlib.sha256(before).hexdigest() != version:
+            return {"state": "conflict"}
+        if before != data:
+            replace_regular_file(folder, name, data, mode)
+        return {"state": "saved", "version": hashlib.sha256(data).hexdigest()}
+    finally:
+        os.close(folder)
 
 
 def cmd_publish_record(args: list[str], runner, root: str) -> int:
@@ -2599,6 +2795,7 @@ def exec_chat_runner(
     *,
     arena: bool = False,
     scratch: bool = False,
+    scratch_of: str | None = None,
     general: bool = False,
 ) -> None:
     """Relay Holt's pipes to the chat or Arena broker, which starts the runner and ends its whole
@@ -2608,6 +2805,8 @@ def exec_chat_runner(
         header = {"session_id": name}
     elif scratch:
         header = {"session_id": name, "scratch": True}
+    elif scratch_of is not None:
+        header = {"session_id": name, "scratch_of": scratch_of}
     else:
         header = {"session_id": name, "dir": directory}
         if general:
@@ -2638,7 +2837,9 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
         return fail("chat-start takes <name> <dir|--temporary> [--general]")
     try:
         name = session_name(args[0])
-        scratch = args[1] == f"{CHAT_SCRATCH_ROOT}/{name}"
+        # Its own private workspace or, for a helper, that of the chat that started it.
+        parent, owner = os.path.split(args[1])
+        scratch = parent == CHAT_SCRATCH_ROOT and SESSION_NAME.fullmatch(owner) is not None
         directory = args[1] if scratch else (
             None if args[1] == "--temporary" else session_directory(root, args[1])
         )
@@ -2657,7 +2858,10 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
     set_no_new_privs()
     write_session_meta(name, directory, "claude")
     if scratch:
-        exec_chat_runner(directory, name, scratch=True)
+        if owner == name:
+            exec_chat_runner(directory, name, scratch=True)
+        else:
+            exec_chat_runner(directory, name, scratch_of=owner)
     else:
         exec_chat_runner(directory, name, general=general)
     return 0
@@ -2977,8 +3181,8 @@ def write_session_meta(name: str, directory: str | None, provider: str) -> None:
         os.close(dir_fd)
 
 
-def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
-    """Proxy `usage-read` to holt-usage.service over USAGE_SOCKET."""
+def _proxy_usage_payload(payload: dict[str, object]) -> dict[str, object]:
+    """Send a validated request payload to holt-usage.service over USAGE_SOCKET."""
     info = os.lstat(USAGE_BROKER)
     if (
         not stat.S_ISREG(info.st_mode)
@@ -2995,9 +3199,7 @@ def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(12.0)
             sock.connect(f"/proc/self/fd/{dir_fd}/{sock_name}")
-            sock.sendall(
-                (json.dumps({"session_id": id8, "cursor": cursor}) + "\n").encode("utf-8")
-            )
+            sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
             chunks: list[bytes] = []
             total = 0
             max_reply = 8 * 1024 * 1024
@@ -3015,7 +3217,26 @@ def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
     if not raw:
         raise Failure("usage broker returned empty response")
     parsed = json.loads(raw.decode("utf-8"))
-    if not isinstance(parsed, dict) or "error" in parsed or "records" not in parsed:
+    if not isinstance(parsed, dict) or "error" in parsed:
+        raise Failure("usage broker returned invalid response")
+    return parsed
+
+
+def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
+    """Proxy `usage-read` to holt-usage.service over USAGE_SOCKET."""
+    parsed = _proxy_usage_payload({"session_id": id8, "cursor": cursor})
+    if "records" not in parsed:
+        raise Failure("usage broker returned invalid response")
+    return parsed
+
+
+def _proxy_usage_batch_via_socket(items: list[tuple[str, str]]) -> dict[str, object]:
+    """Proxy `usage-read-batch` to holt-usage.service over USAGE_SOCKET."""
+    parsed = _proxy_usage_payload(
+        {"batch": [{"session_id": id8, "cursor": cursor} for id8, cursor in items]}
+    )
+    results = parsed.get("results")
+    if not isinstance(results, list) or len(results) != len(items):
         raise Failure("usage broker returned invalid response")
     return parsed
 
@@ -3093,6 +3314,70 @@ def cmd_usage_read(args: list[str], runner, root: str) -> int:
     except (OSError, ValueError) as error:
         raise Failure(f"usage read failed: {error}") from error
     print(json.dumps(result))
+    return 0
+
+
+def cmd_usage_read_batch(args: list[str], runner, root: str) -> int:
+    if len(args) < 2 or len(args) % 2 != 0:
+        return fail("usage-read-batch takes pairs of <id8> <cursor>")
+    items: list[tuple[str, str]] = []
+    for index in range(0, len(args), 2):
+        try:
+            id8 = transcript_id(args[index])
+        except ArgumentError as error:
+            return fail(str(error))
+        cursor = args[index + 1]
+        if len(cursor.encode("utf-8", "surrogatepass")) > MAX_USAGE_CURSOR_BYTES:
+            return fail("cursor exceeds 256 bytes")
+        if "\0" in cursor or "\n" in cursor or "\r" in cursor:
+            return fail("bad cursor")
+        items.append((id8, cursor))
+
+    for id8, _ in items:
+        _touch_session_meta(id8)
+
+    try:
+        os.lstat(USAGE_SOCKET)
+    except FileNotFoundError:
+        if os.path.exists(USAGE_UNIT):
+            raise Failure("usage broker is not running (systemctl status holt-usage)")
+    else:
+        try:
+            payload = {"batch": [{"session_id": id8, "cursor": cur} for id8, cur in items]}
+            if len((json.dumps(payload) + "\n").encode("utf-8")) <= 1024:
+                result = _proxy_usage_batch_via_socket(items)
+            else:
+                result = {"results": [_proxy_usage_via_socket(id8, cur) for id8, cur in items]}
+        except (OSError, ValueError, UnicodeDecodeError) as error:
+            raise Failure(f"usage broker error: {error}") from error
+        print(json.dumps(result))
+        return 0
+
+    extractor = _load_usage_extract()
+    home_dir = pwd.getpwuid(os.geteuid()).pw_dir
+    claude_dir = CLAUDE_PROJECTS_DIR or os.path.join(home_dir, ".claude", "projects")
+    hook_dir = CLAUDE_HOOK_SESSIONS_DIR or os.path.join(home_dir, ".claude", "holt-sessions")
+    codex_dir = CODEX_SESSIONS_DIR or os.path.join(home_dir, ".codex", "sessions")
+    state_dir = USAGE_STATE_DIR or (
+        USAGE_SOCKET_DIR if os.path.isdir(USAGE_SOCKET_DIR) else TMUX_SOCKET_DIR
+    )
+    results = []
+    try:
+        for id8, cursor in items:
+            results.append(
+                extractor.read_session_usage(
+                    id8,
+                    cursor,
+                    tmux_dir=TMUX_SOCKET_DIR,
+                    usage_state_dir=state_dir,
+                    claude_dir=claude_dir,
+                    hook_dir=hook_dir,
+                    codex_dir=codex_dir,
+                )
+            )
+    except (OSError, ValueError) as error:
+        raise Failure(f"usage read failed: {error}") from error
+    print(json.dumps({"results": results}))
     return 0
 
 
@@ -3204,8 +3489,12 @@ COMMANDS = {
     "switch-default": cmd_switch_default,
     "publish-preview": cmd_publish_preview,
     "changes": cmd_changes,
+    "file-list": cmd_file_list,
+    "file-read": cmd_file_read,
+    "file-write": cmd_file_write,
     "publish-record": cmd_publish_record,
     "usage-read": cmd_usage_read,
+    "usage-read-batch": cmd_usage_read_batch,
 }
 
 

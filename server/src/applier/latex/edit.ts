@@ -20,6 +20,27 @@ export type EditResult =
 
 const BEYOND = "The edit would change more than the highlighted lines.";
 
+const ZERO_ARG_COMMANDS = new Set([
+  "\\LaTeX",
+  "\\TeX",
+  "\\ldots",
+  "\\dots",
+  "\\cdots",
+  "\\par",
+  "\\newline",
+  "\\hfill",
+  "\\vfill",
+  "\\noindent",
+  "\\smallskip",
+  "\\medskip",
+  "\\bigskip",
+  "\\quad",
+  "\\qquad",
+  "\\space",
+  "\\today",
+  "\\item",
+]);
+
 /** The text of `lines`, or undefined when they are not inside the document's content. */
 export function linesText(source: string, { start, end }: ApplierLines): string | undefined {
   const content = contentLines(source);
@@ -49,9 +70,10 @@ function outline(text: string): string {
       if (closes !== undefined && open.at(-1) === closes) open.pop();
       else open.push(environment === undefined ? char : `${token} ${environment}`);
     }
-    // A comment hides the end of its line, and a command may take what comes next.
+    // A trailing `%` suppresses the newline boundary with the next line, so it stays tracked.
+    // Zero-argument symbol/spacing commands do not consume tokens from the following line.
     if (char === "%") last = "%";
-    else if (/^\\[A-Za-z]/.test(token)) last = token;
+    else if (/^\\[A-Za-z]/.test(token)) last = ZERO_ARG_COMMANDS.has(token) ? "" : token;
     else if (!/\s/.test(char)) last = "";
     if (environment !== undefined) {
       at = groupEnd(text, skipSpace(text, after)) ?? after;

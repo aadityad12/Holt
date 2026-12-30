@@ -7,7 +7,12 @@ import {
   testsResultSchema,
 } from "./evaluations.js";
 import { CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE, isAttachmentId } from "./attachments.js";
-import { CHAT_MAX_USER_MESSAGE_BYTES, chatEffortSchema, isSafeModelName } from "./events.js";
+import {
+  CHAT_MAX_USER_MESSAGE_BYTES,
+  chatEffortSchema,
+  chatModelChoiceSchema,
+  isSafeModelName,
+} from "./events.js";
 import { chatPermissionSchema } from "./permissions.js";
 import { isProjectId, projectRefSchema } from "./projects.js";
 
@@ -212,6 +217,8 @@ export const sessionSchema = z.object({
   title: z.string().nullable(),
   /** The project whose folder it works in; null or absent for a private folder. */
   project: projectRefSchema.nullable().optional(),
+  /** The chat whose agent started this one as its helper; null or absent for any other. */
+  parent_id: z.string().nullable().optional(),
   /** It works in a separate copy of the project, not in its main folder. */
   separate_copy: z.boolean().optional(),
   mode: sessionModeSchema,
@@ -285,7 +292,11 @@ export const sessionResponseSchema = z.object({
 });
 
 /** `POST /api/sessions/:id/continue`. `go_on`: the agent finishes the turn a pause cut short. */
-export const continueSessionRequestSchema = z.strictObject({ go_on: z.boolean().optional() });
+export const continueSessionRequestSchema = z.strictObject({
+  go_on: z.boolean().optional(),
+  choice: chatModelChoiceSchema.optional(),
+});
+export type ContinueSessionRequest = z.infer<typeof continueSessionRequestSchema>;
 
 /** `POST /api/sessions/:id/cleanup`. Every field is optional; `force` needs `confirmKey`. */
 export const cleanupRequestSchema = z.strictObject({

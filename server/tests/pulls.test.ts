@@ -143,6 +143,105 @@ describe("the link of a pull request", () => {
   });
 });
 
+describe("an issue", () => {
+  const issue = {
+    title: "Widget\nfalls over",
+    state: "open",
+    user: by("ann"),
+    body: "It <b>falls</b>.",
+    created_at: "2026-12-01T10:00:00Z",
+    labels: [{ name: "bug" }, "help wanted", { name: null }],
+  };
+  const path = "/repos/octo/widgets/issues/7";
+
+  it("is read with what was said, and kept for a minute", async () => {
+    const t = follower(
+      github({ [path]: issue, [`${path}/comments`]: [comment(1, "bob", 13, "Same here.")] }),
+    );
+    const read = await t.service.issue("octo/widgets#7");
+    expect(read).toMatchObject({
+      key: "octo/widgets#7",
+      url: "https://github.com/octo/widgets/issues/7",
+      title: "Widget falls over",
+      state: "open",
+      closed_as: null,
+      labels: [
+        { name: "bug", color: "ededed" },
+        { name: "help wanted", color: "ededed" },
+      ],
+      updated_at: "2026-12-01T10:00:00.000Z",
+      assignees: [],
+      messages_cut: false,
+    });
+    expect(read.messages.map(({ by, body }) => [by, body])).toEqual([
+      ["ann", "It <b>falls</b>."],
+      ["bob", "Same here."],
+    ]);
+    await t.service.issue("Octo/Widgets#7");
+    expect(t.fetchFn).toHaveBeenCalledTimes(2);
+    // An old answer is better than none while GitHub is away.
+    t.answers[path] = new Error("offline");
+    t.advance(61_000);
+    await expect(t.service.issue("octo/widgets#7")).resolves.toBe(read);
+    expect(t.fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it("reads the reason, assignees, labels and reactions GitHub knows about", async () => {
+    const t = follower(
+      github({
+        [path]: {
+          ...issue,
+          state: "closed",
+          state_reason: "not_planned",
+          updated_at: "2026-12-02T08:00:00-02:00",
+          assignees: [{ login: "ann", id: 45 }, null, by("a/b"), { login: "bob", id: -1 }],
+          user: { login: "ann", id: 45 },
+          author_association: "FIRST_TIME_CONTRIBUTOR",
+          labels: [
+            { name: "bug", color: "D73A4A" },
+            { name: "css", color: "#ffff00" },
+            ...Array(22).fill("a"),
+          ],
+          reactions: { eyes: 4, heart: 0, rocket: -1, "+1": 2, extra: 5 },
+        },
+        [`${path}/comments`]: [
+          { ...comment(3, "bob", 12), author_association: "OWNER", reactions: { laugh: 1 } },
+        ],
+      }),
+    );
+    const read = await t.service.issue("octo/widgets#7");
+    expect(read).toMatchObject({
+      closed_as: "not_planned",
+      updated_at: "2026-12-02T10:00:00.000Z",
+      assignees: [
+        { login: "ann", avatar: 45 },
+        { login: "bob", avatar: null },
+      ],
+      messages: [
+        {
+          avatar: 45,
+          role: "first_timer",
+          reactions: [
+            { kind: "+1", count: 2 },
+            { kind: "eyes", count: 4 },
+          ],
+        },
+        { role: "owner", reactions: [{ kind: "laugh", count: 1 }] },
+      ],
+    });
+    expect(read.labels).toHaveLength(20);
+    expect(read.labels.slice(0, 2)).toEqual([
+      { name: "bug", color: "d73a4a" },
+      { name: "css", color: "ededed" },
+    ]);
+  });
+
+  it("says so when there is none", async () => {
+    const t = follower();
+    await expect(t.service.issue("octo/widgets#8")).rejects.toThrow("no such issue");
+  });
+});
+
 describe("reading GitHub", () => {
   it("sends the token to api.github.com only and follows no redirect", async () => {
     const t = await followed();
@@ -151,6 +250,119 @@ describe("reading GitHub", () => {
       expect(init.redirect).toBe("manual");
       expect(init.method).toBe("GET");
     }
+  });
+
+  it("keeps the opening description and review summary out of the conversation handed to a chat", async () => {
+    const reviews = [
+      ["ann", "APPROVED"],
+      ["ANN", "COMMENTED"],
+      ["bob", "APPROVED"],
+      ["bob", "CHANGES_REQUESTED"],
+      ["bob", "COMMENTED"],
+      ["cam", "APPROVED"],
+      ["cam", "DISMISSED"],
+      ["dee", "APPROVED"],
+      ["Me", "COMMENTED"],
+      ["ev", "COMMENTED"],
+      ["bad!", "APPROVED"],
+    ].map(([login, state], i) => ({
+      id: i + 1,
+      user: { login, id: 10 + i },
+      state,
+      submitted_at: `2026-12-${10 + i}T00:00:00Z`,
+      body: "",
+      author_association: "MEMBER",
+    }));
+    const t = await followed(
+      github(
+        { "/repos/octo/widgets/pulls/12/reviews": reviews },
+        {
+          body: "Only in the description",
+          user: { login: "me", id: 11 },
+          author_association: "CONTRIBUTOR",
+          created_at: "2026-12-02T00:00:00Z",
+          updated_at: "2026-12-21T01:00:00Z",
+          reactions: { rocket: 3 },
+          labels: [{ name: "fix", color: "AB12EF" }],
+          requested_reviewers: [{ login: "DEE", id: 17 }, by("me"), by("fox"), null],
+          commits: 3,
+          changed_files: 2,
+          additions: 12,
+          deletions: 1,
+        },
+      ),
+    );
+    expect(t.fetchFn).toHaveBeenCalledTimes(7);
+    const detail = pullDetailResponseSchema.parse(await t.service.detail(KEY));
+    expect(detail.about).toMatchObject({
+      description: {
+        id: "description",
+        url: LINK,
+        by: "me",
+        who: "you",
+        avatar: 11,
+        at: "2026-12-02T00:00:00.000Z",
+        body: "Only in the description",
+        role: "contributor",
+        reactions: [{ kind: "rocket", count: 3 }],
+      },
+      base: "main",
+      head: "me:fix/widget",
+      draft: false,
+      updated_at: "2026-12-21T01:00:00.000Z",
+      commits: 3,
+      changed_files: 2,
+      added: 12,
+      removed: 1,
+      labels: [{ name: "fix", color: "ab12ef" }],
+      reviewers: [
+        { login: "ann", state: "approved", avatar: 10 },
+        { login: "bob", state: "changes" },
+        { login: "cam", state: "commented" },
+        { login: "DEE", state: "waiting", avatar: 17 },
+        { login: "ev", state: "commented" },
+        { login: "fox", state: "waiting" },
+      ],
+    });
+    expect(detail.messages[0]).toMatchObject({ role: "member", avatar: 10, reactions: [] });
+    expect(detail.messages.some(({ id }) => id === "description")).toBe(false);
+    expect(detail.chat!.material).not.toContain("Only in the description");
+  });
+
+  it("falls back when optional details are missing or malformed", async () => {
+    const t = await followed(
+      github(
+        {},
+        {
+          user: { login: "me", id: 1.5 },
+          author_association: "__proto__",
+          reactions: { eyes: 1.5, heart: 1e90 },
+          body: 123,
+          labels: false,
+          requested_reviewers: "ann",
+          commits: -1,
+          additions: "2",
+          changed_files: 1.1,
+          created_at: "never",
+          updated_at: 12,
+          head: { ref: "fix", sha: SHA, repo: { full_name: "OCTO/widgets" } },
+        },
+      ),
+    );
+    const detail = pullDetailResponseSchema.parse(await t.service.detail(KEY));
+    expect(detail.about).toMatchObject({
+      head: "fix",
+      labels: [],
+      reviewers: [],
+      commits: 0,
+      changed_files: 0,
+      added: 0,
+      removed: 0,
+      updated_at: new Date(NOW).toISOString(),
+      description: { avatar: null, body: "", role: null, reactions: [] },
+    });
+    expect(detail.pull.turn).toBe("maintainer");
+    expect(detail.messages).toEqual([]);
   });
 
   it("asks again with the ETag and keeps the answer on 304", async () => {
@@ -235,6 +447,8 @@ describe("reading GitHub", () => {
       "/repos/octo/widgets/pulls/12/comments": [
         {
           ...comment(6, "ann", 16),
+          author_association: "COLLABORATOR",
+          reactions: { hooray: 1 },
           path: "widget.js",
           line: 2,
           side: "RIGHT",
@@ -259,6 +473,8 @@ describe("reading GitHub", () => {
     expect(messages[5]).toMatchObject({
       at: "2026-12-18T10:00:00.000Z",
       url: `${LINK}#discussion_r6`,
+      role: "collaborator",
+      reactions: [{ kind: "hooray", count: 1 }],
       code: { path: "widget.js", line: 2, side: "new", thread: "line-6" },
     });
   });
@@ -281,6 +497,48 @@ describe("reading GitHub", () => {
     expect(t.service.list().pulls[0]!.turn).toBe("maintainer");
   });
 
+  it("shows the latest runs with safe links, most urgent first, without changing the turn", async () => {
+    const runs = [
+      { name: "test", conclusion: "timed_out", id: 1 },
+      { name: "test", conclusion: "success", id: 2, html_url: LINK },
+      { name: "gate", conclusion: "action_required", html_url: "https://github.com.evil.example/" },
+      ...["neutral", "skipped", "stale"].map((name) => ({ name, conclusion: name })),
+    ].map((run) => ({ ...run, status: "completed" }));
+    const t = await followed(
+      github({
+        [`/repos/octo/widgets/commits/${SHA}/check-runs`]: { check_runs: runs },
+        [`/repos/octo/widgets/commits/${SHA}/status`]: {
+          statuses: [
+            { context: "build", state: "success", target_url: "https://evil.example/" },
+            { context: "deploy", state: "pending", target_url: LINK },
+          ],
+        },
+      }),
+    );
+    const detail = (await t.service.detail(KEY))!;
+    expect(detail.failing).toEqual([]);
+    expect(detail.pull.turn).toBe("maintainer");
+    expect(detail.about!.checks).toEqual([
+      { name: "gate", state: "failed", url: null },
+      { name: "deploy", state: "running", url: LINK },
+      { name: "test", state: "passed", url: LINK },
+      { name: "build", state: "passed", url: null },
+      ...["neutral", "skipped", "stale"].map((name) => ({ name, state: "skipped", url: null })),
+    ]);
+    runs.push(
+      ...Array.from({ length: 201 }, (_, i) => ({
+        name: String(i),
+        id: 50 + i,
+        conclusion: "success",
+        status: "completed",
+      })),
+    );
+    t.advance(6 * 60_000);
+    const checks = (await t.service.detail(KEY))!.about!.checks;
+    expect(checks).toHaveLength(200);
+    expect(checks[0]?.name).toBe("gate");
+  });
+
   it("names failed checks and commit statuses, and not one that was cancelled or waits for approval", async () => {
     const run = (name: string, conclusion: string | null, status = "completed") => ({
       name,
@@ -301,7 +559,15 @@ describe("reading GitHub", () => {
       },
     });
     const t = await followed(hub);
-    expect((await t.service.detail(KEY))!.failing).toEqual(["lint", "ci/build"]);
+    const detail = (await t.service.detail(KEY))!;
+    expect(detail.failing).toEqual(["lint", "ci/build"]);
+    expect(detail.about!.checks.map(({ name, state }) => [name, state])).toEqual([
+      ["lint", "failed"],
+      ["gate", "failed"],
+      ["ci/build", "failed"],
+      ["slow", "running"],
+      ["old", "skipped"],
+    ]);
     expect(t.service.list().pulls[0]).toMatchObject({ turn: "checks" });
   });
 });
@@ -336,6 +602,7 @@ describe("when GitHub cannot be asked", () => {
       in_flight: [{ kind: "open_pr", repo: "octo/widgets", number: 12, title: "Fix" }],
     });
     expect(await t.service.round()).toBe(true);
+    expect((await t.service.detail(KEY))!.about).toBeNull();
     expect(t.service.list().pulls[0]).toMatchObject({
       turn: "unknown",
       checked_at: null,
@@ -566,6 +833,19 @@ describe("the pull request a push goes to", () => {
     );
   });
 
+  it("allows pushing to a renamed fork owned by the owner", async () => {
+    const hub = github(
+      {},
+      { head: { ref: "fix/widget", sha: SHA, repo: { full_name: "me/widgets-fork" } } },
+    );
+    const t = await followed(hub);
+    t.service.linkChat(KEY, CHAT, context);
+    expect(await t.service.pushTarget(CHAT, "octo/widgets", null, "fix/widget")).toMatchObject({
+      key: KEY,
+      branch: "fix/widget",
+    });
+  });
+
   it("refuses a branch outside the owner's fork, one that is closed, and one it cannot check", async () => {
     const hub = github(
       {},
@@ -606,12 +886,14 @@ describe("the routes", () => {
       github({ "/repos/octo/widgets/issues/12/comments": [comment(1, "ann", 20)] }),
     );
     const logger = createLogger("info", createLogCapture().stream);
+    const imageFetch = vi.fn<FetchLike>();
     const holt = buildApp({
       db: t.db,
       logger,
       signIn: { publicOrigin: ORIGIN, identity: allowEveryone, audit: t.audit },
       scout: {
         dataRepo: "me/data",
+        imageFetch,
         sync: { summary: () => ({ inbox: [] }) },
         runs: {},
         ...(withPulls ? { pulls: t.service } : {}),
@@ -634,8 +916,175 @@ describe("the routes", () => {
         headers: { origin: ORIGIN, cookie, "x-forwarded-for": "100.64.0.2", ...headers },
         ...(payload === undefined ? {} : { payload }),
       } as InjectOptions);
-    return { ...t, ask };
+    const get = (path: string) =>
+      holt.inject({
+        method: "GET",
+        url: `/api/scout/${path}`,
+        headers: { cookie, "x-forwarded-for": "100.64.0.2" },
+      });
+    return { ...t, ask, get, imageFetch };
   }
+
+  const image = (url: string) => `images?url=${encodeURIComponent(url)}`;
+  const raw = "https://raw.githubusercontent.com/octo/widgets/main/a.png";
+  const id = "01234567-89ab-cdef-0123-456789abcdef";
+  const asset = `https://github.com/user-attachments/assets/${id}`;
+  const storage = "https://github-production-user-asset-6210df.s3.amazonaws.com/file";
+  const redirect = (location: string) => new Response(null, { status: 302, headers: { location } });
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+
+  it("fetches only a numbered avatar and sends no browser or GitHub credentials", async () => {
+    const { get, imageFetch } = await app();
+    for (const value of ["0", "-1", "1.1", "1e2", "%2B2", "9007199254740992"]) {
+      expect((await get(`avatars/${value}`)).statusCode).toBe(404);
+    }
+    imageFetch.mockResolvedValueOnce(
+      new Response(png, { headers: { "content-type": "text/html" } }),
+    );
+    const response = await get("avatars/123");
+    expect(response.statusCode).toBe(200);
+    expect(response.rawPayload).toEqual(png);
+    expect(response.headers).toMatchObject({
+      "content-type": "image/png",
+      "x-content-type-options": "nosniff",
+      "content-disposition": "inline",
+      "cache-control": "private, max-age=86400",
+    });
+    expect(imageFetch).toHaveBeenCalledExactlyOnceWith(
+      "https://avatars.githubusercontent.com/u/123?s=80&v=4",
+      {
+        method: "GET",
+        credentials: "omit",
+        redirect: "manual",
+        signal: expect.any(AbortSignal),
+      },
+    );
+  });
+
+  it("rejects foreign origins, ports, credentials, arbitrary GitHub pages and direct storage addresses", async () => {
+    const { get, imageFetch } = await app();
+    for (const value of [
+      "",
+      "bad",
+      "http://raw.githubusercontent.com/a",
+      "https://github.com:444/user-attachments/assets/" + id,
+      "https://user:pass@camo.githubusercontent.com/x",
+      "https://raw.githubusercontent.com.evil.example/a",
+      "https://github.com@evil.example/",
+      "https://127.0.0.1/a",
+      storage,
+      asset + "/extra",
+      "https://github.com/user-attachments/assets/bad",
+      "https://github.com/octo/widgets/issues/1",
+      "https://github.com/octo/widgets/raw/../../settings/profile",
+    ]) {
+      const response = await get(image(value));
+      expect(response.statusCode, value).toBe(404);
+      expect(response.body).toBe("");
+      expect(response.headers["cache-control"]).toBe("no-store");
+    }
+    expect((await get("images?url=x&url=y")).statusCode).toBe(404);
+    expect(imageFetch).not.toHaveBeenCalled();
+  });
+
+  it("checks every redirect, allowing the attachment bucket only after a redirect", async () => {
+    const { get, imageFetch } = await app();
+    imageFetch
+      .mockResolvedValueOnce(redirect(storage))
+      .mockResolvedValueOnce(redirect("/next"))
+      .mockResolvedValueOnce(redirect(raw))
+      .mockResolvedValueOnce(new Response("GIF89a"));
+    expect((await get(image(asset))).headers["content-type"]).toBe("image/gif");
+    expect(imageFetch.mock.calls.map(([url]) => url)).toEqual([
+      asset,
+      storage,
+      new URL("/next", storage).href,
+      raw,
+    ]);
+    for (const [, init] of imageFetch.mock.calls) {
+      expect(init.signal).toBe(imageFetch.mock.calls[0]![1].signal);
+      expect(init.headers).toBeUndefined();
+      expect(init.redirect).toBe("manual");
+      expect(init.credentials).toBe("omit");
+    }
+    imageFetch.mockClear().mockResolvedValueOnce(redirect("//localhost/x"));
+    expect((await get(image(raw))).statusCode).toBe(404);
+    expect(imageFetch).toHaveBeenCalledTimes(1);
+    imageFetch.mockClear().mockImplementation(async () => redirect(raw));
+    expect((await get(image(raw))).statusCode).toBe(404);
+    expect(imageFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("recognises raster bytes on GitHub image hosts and fetches the raw file for a blob", async () => {
+    const { get, imageFetch } = await app();
+    for (const [url, bytes, type] of [
+      [`https://github.com/octo/widgets/assets/1/${id}`, Buffer.from([255, 216, 255]), "jpeg"],
+      ["https://user-images.githubusercontent.com/a", "GIF87a", "gif"],
+      ["https://private-user-images.githubusercontent.com/a", "RIFF1234WEBP", "webp"],
+      ["https://camo.githubusercontent.com/a", png, "png"],
+      ["https://avatars.githubusercontent.com/u/3", png, "png"],
+      ["https://github.com/octo/widgets/blob/main/a.png", png, "png"],
+    ] as const) {
+      imageFetch.mockResolvedValueOnce(new Response(bytes));
+      expect((await get(image(url))).headers["content-type"]).toBe("image/" + type);
+    }
+    expect(imageFetch.mock.lastCall![0]).toBe(raw);
+    for (const bytes of ["<svg/>", "%PDF-", "GIF", Buffer.from([199, 73, 70, 56, 57, 97])]) {
+      imageFetch.mockResolvedValueOnce(
+        new Response(bytes, { headers: { "content-type": "image/png" } }),
+      );
+      expect((await get(image(raw))).statusCode).toBe(404);
+    }
+  });
+
+  it("stops an oversized stream and hides upstream errors", async () => {
+    const { get, imageFetch } = await app();
+    const cancel = vi.fn();
+    imageFetch
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(png);
+              controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+            },
+            cancel,
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(new Response("private", { status: 403 }))
+      .mockRejectedValueOnce(new Error("private"));
+    expect((await get("avatars/1")).statusCode).toBe(404);
+    expect(cancel).toHaveBeenCalled();
+    expect((await get(image(asset))).statusCode).toBe(404);
+    const failure = await get(image(asset));
+    expect(failure.statusCode).toBe(502);
+    expect(failure.body).toBe("");
+  });
+
+  it("shares a limit across both routes and frees slots after failures", async () => {
+    const { get, imageFetch } = await app();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    imageFetch.mockImplementation(async () => {
+      await blocked;
+      throw new Error("offline");
+    });
+    const waiting = Array.from({ length: 8 }, (_, i) =>
+      get("avatars/" + (i + 1)).then((r) => r.statusCode),
+    );
+    await vi.waitFor(() => expect(imageFetch).toHaveBeenCalledTimes(8));
+    try {
+      expect((await get(image(raw))).statusCode).toBe(404);
+    } finally {
+      release();
+    }
+    expect(await Promise.all(waiting)).toEqual(Array(8).fill(502));
+    imageFetch.mockResolvedValueOnce(new Response(png));
+    expect((await get(image(raw))).statusCode).toBe(200);
+  });
 
   it("follow, show, settle, check and unfollow one", async () => {
     const { ask } = await app();

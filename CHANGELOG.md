@@ -1,5 +1,31 @@
 # Holt updates
 
+## Unreleased
+
+- **Helpers** — The agent of a chat can hand a task to another agent on any model of any provider you use, wait for its answer and go on with it. A Claude chat can ask GPT for a review, or a small model for a wide search. A helper only reads unless its task says otherwise, never may do more than the chat that started it, and ends when that chat does. The chat shows a row for each helper, with its model, where it stands and Stop. Claude and Codex chats can start helpers; Gemini can be one. Run `sudo deploy/provision.sh` with the upgrade: chats need the new runner for it. `helpers = false` under `[sessions]` turns it off.
+- **Chats that know of each other** — An agent can look at your other chats in the same project, read what they did and changed, and write to them. You see each message in both chats. A message never gives a permission, never reaches a chat that may do more, and puts no quiet chat to work unless it answers that chat. `project_chats = false` under `[sessions]` turns it off.
+
+## 0.2.2 · 2026-12-29
+
+This release improves startup speed, initial bundle size, static asset serving, demo setup, and landing-page animation loading.
+
+- **Web loading & bundle splitting** — Extracted shared URL and keyboard helpers (`href.ts`, `send-key.ts`, `NeedsYou.tsx`, `DashboardPage.tsx`) so `SafeMarkdown`, `ChatPage`, `DashboardPage`, `PicksList`, `PullLists`, `ProjectPage`, and `WorkBriefing` stay out of the initial entry bundle (~42% smaller entry JS and Service Worker precache), and added `<link rel="preload">` for the primary Latin webfont.
+- **Web runtime** — Shared the loaded chat model catalog across `NewChatPage`, `App`, and `ChatPage` to avoid redundant `/api/chat/models` requests, and skipped redundant `:root` CSS variable writes on mobile `visualViewport` scroll frames.
+- **Server static startup** — Switched `createWebStaticHandler` to lazy, deduplicated async Brotli/Gzip compression cached on first request, cutting static preload time at server startup from ~563 ms to ~21 ms while keeping zero synchronous filesystem I/O on requests.
+- **Local demo setup** — Eliminated artificial 300 ms document delays during initial demo seeding, parallelized live chat settling, removed redundant database migration on startup, and batched usage/history inserts into SQLite transactions (~2–3× faster `pnpm demo` startup).
+- **Landing page & demo animation** — Added a lossless animated WebP demo tour (`docs/site/tour.webp`, ~31% smaller than GIF) with `<picture>` fallback and hover/focus prefetching on **Watch demo**, plus font/hero preloads and image fetch prioritization.
+
+## 0.2.1 · 2026-12-28
+
+This release refines 0.2 with bug fixes, workflow improvements, and broad server, database, and UI performance optimizations across every app.
+
+- **Gemini & chat** — Hardened Gemini permission enforcement, guard hook, and ACP session lifecycle (`#175`); fixed chat queue clearing/preview, approval `waiting` status, attachment/provider switching on continue, draft persistence, and code-block copy buttons (`#179`).
+- **Arena** — Fixed usage polling, Gemini sandbox/logging/credentials, failure accounting, and custom provider setups (`#176`); added setup management, versioning (`PUT /api/arena/recipes/:id`), skill files, helper agents, and failure retry actions (`#186`).
+- **Projects, Changes & Publish** — Fixed destructive cleanup/removal ordering and `PublishSheet` open-PR draft handling (`#177`); improved Changes with scope-keyed Read marks, Unread filter, file jump, Quote in chat, PR base diffs, and `git status` fast-path snapshots (`#182`, `#186`).
+- **Applier, Inbox & OSS Scout** — Preserved `?next=`/`#save=` redirects through pairing, improved LaTeX editing, soft-delete roles, Tracker sorting/search, and Inbox triage (`#180`); fixed PR polling on closed PRs, clock-skew settling, renamed forks, check deduplication, and incremental evaluation outcomes (`#181`).
+- **Usage, Limits & core** — Fixed Codex-to-Gemini limit attribution, forward clock-skew push clamping, Gemini search pricing, notification links, and upgrade backup ordering (`#178`).
+- **Performance** — Added Brotli/Gzip response compression, preloaded static caching with ETags, and route-level code splitting (`#183`); switched chat streaming to O(1) sliding-window deltas and visibility-aware polling (`#184`); added SQLite PRAGMAs/indexes, indexed price lookup, SQL usage aggregation, streaming CSV export, idle-poll short-circuiting, batched queries, Owner Shell audit reuse, inline Arena contenders, and local offline benchmarks (`#185`, `#186`).
+
 ## 0.2.0 · 2026-12-26
 
 This release adds Gemini (Antigravity) alongside Claude Code and Codex, plus unattended work, Applier link reading and highlighted edits, Scout PR tracking, and all 0.1.1 interface improvements.

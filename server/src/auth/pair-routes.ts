@@ -88,7 +88,11 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
     }).then(function (response) {
       if (response.ok) {
         status.textContent = "Paired. This browser is signed in.";
-        window.location.assign(${JSON.stringify(redirectTarget)});
+        var next = new URLSearchParams(window.location.search).get("next");
+        var dest = (next && next.charAt(0) === "/" && next.charAt(1) !== "/" && next.charAt(1) !== "\\\\" && !/[\\r\\n\\0]/.test(next) && next.indexOf("/pair") !== 0)
+          ? next
+          : ${JSON.stringify(redirectTarget)};
+        window.location.assign(dest + (window.location.hash || ""));
       } else if (response.status === 429) {
         status.textContent = "Too many failed attempts. Wait 10 minutes, then run holt-admin pair for a new code.";
       } else {
@@ -248,7 +252,10 @@ export function registerPairApi(api: FastifyInstance, deps: PairingRouteDependen
       // body is read, parsed or measured, so a malformed or oversized body is
       // refused as 429, not 400 or 413, while locked out.
       preParsing: async (request, reply) => {
-        refuseWhileLocked(request, reply);
+        if (refuseWhileLocked(request, reply)) {
+          return reply;
+        }
+        return undefined;
       },
     },
     async (request, reply) => {

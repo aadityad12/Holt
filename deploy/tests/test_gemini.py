@@ -87,8 +87,9 @@ class GeminiGuardTest(unittest.TestCase):
         self.assertEqual(ok.returncode, 0)
         self.assertEqual(json.loads(ok.stdout), {"decision": "allow"})
 
-        # With HOLT_GEMINI_FORCE_ASK=1, non-read tools return force_ask so agy
-        # always sends session/request_permission to Holt; read tools stay allow.
+        # With HOLT_GEMINI_FORCE_ASK=1, all tools (including read/search tools) return
+        # force_ask so agy sends session/request_permission to chat-gemini.mjs, which
+        # enforces secret-path checks before auto-allowing safe reads.
         forced = self.run_guard(
             json.dumps({
                 "hookEventName": "PreToolUse",
@@ -100,7 +101,7 @@ class GeminiGuardTest(unittest.TestCase):
         self.assertEqual(forced.returncode, 0)
         self.assertEqual(json.loads(forced.stdout)["decision"], "force_ask")
 
-        read_ok = self.run_guard(
+        read_forced = self.run_guard(
             json.dumps({
                 "hookEventName": "PreToolUse",
                 "toolCall": {"name": "read_file", "args": {"Path": "/tmp/a.txt"}},
@@ -108,8 +109,31 @@ class GeminiGuardTest(unittest.TestCase):
             }),
             extra_env={"HOLT_GEMINI_FORCE_ASK": "1"},
         )
-        self.assertEqual(read_ok.returncode, 0)
-        self.assertEqual(json.loads(read_ok.stdout), {"decision": "allow"})
+        self.assertEqual(read_forced.returncode, 0)
+        self.assertEqual(json.loads(read_forced.stdout)["decision"], "force_ask")
+
+        # DirectoryPath and SearchPath are extracted and checked by guard.py.
+        blocked_dir = self.run_guard(
+            json.dumps({
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "list_dir", "args": {"DirectoryPath": "/secret"}},
+                "workspacePaths": ["/tmp"],
+            }),
+            extra_env={"HOLT_GEMINI_FORCE_ASK": "1"},
+        )
+        self.assertEqual(blocked_dir.returncode, 0)
+        self.assertEqual(json.loads(blocked_dir.stdout)["decision"], "deny")
+
+        blocked_search = self.run_guard(
+            json.dumps({
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "grep_search", "args": {"SearchPath": "/secret"}},
+                "workspacePaths": ["/tmp"],
+            }),
+            extra_env={"HOLT_GEMINI_FORCE_ASK": "1"},
+        )
+        self.assertEqual(blocked_search.returncode, 0)
+        self.assertEqual(json.loads(blocked_search.stdout)["decision"], "deny")
 
         # Antigravity user PreToolUse hooks must exit 0 with decision=deny (non-zero fails open).
         blocked = self.run_guard(

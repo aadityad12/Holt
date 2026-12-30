@@ -110,7 +110,11 @@ export class InboxStore {
     const rows = (
       status === undefined
         ? this.db
-            .prepare("SELECT * FROM inbox_items ORDER BY created_at DESC, rowid DESC LIMIT ?")
+            .prepare(
+              "SELECT * FROM inbox_items " +
+                "ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'kept' THEN 1 ELSE 2 END, " +
+                "created_at DESC, rowid DESC LIMIT ?",
+            )
             .all(MAX_LIST_ITEMS)
         : this.db
             .prepare(

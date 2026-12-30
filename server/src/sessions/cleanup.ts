@@ -93,6 +93,7 @@ interface SessionRow {
   task_kind: string | null;
   project_id: string | null;
   project_repo: string | null;
+  parent_id: string | null;
 }
 
 type CleanupRow =
@@ -143,6 +144,7 @@ export interface SessionCleanupOptions {
   audit: AuditFn;
   archiveDir: string;
   taskKinds?: readonly string[];
+  onCleaned?: (sessionId: string) => void;
   /** Whether a chat left something running. Its folder may not go while it runs. */
   hasWork?: (id: string) => boolean;
   /** Optional. Issue #18 sets this so cleanup revokes the session's hook token. */
@@ -262,6 +264,14 @@ export class SessionCleanup {
     if (row === undefined) {
       return { ok: false, status: 404, error: "no such session" };
     }
+    if (row.parent_id !== null)
+      return this.refuse(
+        row,
+        context,
+        409,
+        "a helper is cleaned up with the chat that started it",
+        request.force === true,
+      );
     if (this.cleaning.has(id))
       return this.refuse(
         row,
@@ -513,9 +523,7 @@ ${event.text}`,
               ? "Chat archived"
               : "Chat archived; its separate copy was kept, with the work in it",
         });
-        this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
-        this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
-        this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
+        forgetChat(this.options.db, row.id);
         return entry;
       })();
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
@@ -667,6 +675,34 @@ ${event.text}`,
 
     let committed = false;
     try {
+      // Check unconfirmed attachment deletion BEFORE any irreversible work (copy removal,
+      // briefing discard, hook revocation, or GitHub `unpair`).
+      let attachmentsChecked = false;
+      if (
+        row.kind === "chat" &&
+        !(options.deleteFiles || force) &&
+        this.options.agentctl.deleteAttachments !== undefined
+      ) {
+        try {
+          const attResult = await this.options.agentctl.deleteAttachments(row.id, false);
+          if (attResult === "has_files") {
+            return this.refuse(
+              row,
+              context,
+              409,
+              "confirm deletion of the attached files for this chat",
+              force,
+            );
+          }
+          if (attResult === "busy") {
+            return this.refuse(row, context, 409, "the chat runner is still shutting down");
+          }
+          attachmentsChecked = true;
+        } catch (error) {
+          return this.refuse(row, context, 502, messageOf(error));
+        }
+      }
+
       let switched = false;
       const copyId = copyIdOf(row.dir);
       let copyDeleted = false;
@@ -749,8 +785,12 @@ ${event.text}`,
         }
       }
 
-      // Clean up any chat attachments through the broker before committing history.
-      if (row.kind === "chat" && this.options.agentctl.deleteAttachments !== undefined) {
+      // Clean up any confirmed/forced chat attachments through the broker before committing history.
+      if (
+        !attachmentsChecked &&
+        row.kind === "chat" &&
+        this.options.agentctl.deleteAttachments !== undefined
+      ) {
         try {
           const attResult = await this.options.agentctl.deleteAttachments(
             row.id,
@@ -803,9 +843,7 @@ ${event.text}`,
       } satisfies HistoryInsert);
       committed = true;
       // The chat events of the session (already cleaned of credentials) go with its clone.
-      this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
-      this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
-      this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
+      forgetChat(this.options.db, row.id);
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
       this.options.db.prepare("DELETE FROM chat_attachments WHERE session_id = ?").run(row.id);
       if (!keepRaw && row.kind !== "chat") {
@@ -832,6 +870,7 @@ ${event.text}`,
       if (entry === undefined) {
         return this.refuse(row, context, 500, "the history row was not written", force);
       }
+      this.options.onCleaned?.(row.id);
       return { ok: true, history: entry };
     } finally {
       if (!committed && archived !== null)
@@ -886,11 +925,20 @@ ${event.text}`,
       .prepare(
         "SELECT s.id, s.key, s.slug, s.repo, s.mode, s.provider, s.kind, s.status, s.dir, " +
           "s.started_at, s.ended_at, s.exit_code, s.initial_workspace_status, s.task_kind, " +
-          "s.title, s.project_id, p.repo AS project_repo " +
+          "s.title, s.project_id, s.parent_id, p.repo AS project_repo " +
           "FROM agent_sessions s LEFT JOIN projects p ON p.id = s.project_id WHERE s.id = ?",
       )
       .get(id) as CleanupRow | undefined;
   }
+}
+
+/** What was said in a chat and in the chats of its helpers. */
+function forgetChat(db: Db, id: string): void {
+  for (const table of ["chat_events", "approvals", "chat_queue"])
+    db.prepare(
+      `DELETE FROM ${table} WHERE session_id = @id ` +
+        "OR session_id IN (SELECT id FROM agent_sessions WHERE parent_id = @id)",
+    ).run({ id });
 }
 
 function outcomeNote(

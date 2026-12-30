@@ -85,7 +85,10 @@ const button = (name: string) => screen.getByRole("button", { name }) as HTMLBut
 const settle = () => act(() => vi.advanceTimersByTimeAsync(400));
 
 async function open(
-  over: Partial<ReturnType<typeof props>> & { onState?: (s: string) => void } = {},
+  over: Partial<ReturnType<typeof props>> & {
+    onState?: (s: string) => void;
+    onPublished?: () => void;
+  } = {},
 ) {
   const p = { ...props(), ...over };
   render(<PublishSheet {...p} />);
@@ -494,5 +497,56 @@ describe("publish sheet: an open pull request", () => {
     serve({ preview: () => answer(200, preview({ ...open9, ready: false, blockers: ["No."] })) });
     await open();
     expect(button("Review and push").disabled).toBe(true);
+  });
+
+  it("ignores stale sessionStorage drafts when a pull request is already open", async () => {
+    sessionStorage.setItem(
+      `holt:publish:${ID}`,
+      JSON.stringify({ written: { title: "", body: "" }, title: "Old draft", body: "Old body" }),
+    );
+    const onPublished = vi.fn();
+    const server = serve({ preview: () => answer(200, preview(open9)) });
+    await open({ onPublished });
+    expect(server.checks).toEqual([]);
+    fireEvent.click(button("Review and push"));
+    fireEvent.click(button("Push now"));
+    expect(await screen.findByText("The commits are on the pull request.")).toBeTruthy();
+    expect(server.publishes).toEqual([{ session_id: ID, title: "", body: "", head: HEAD }]);
+    expect(onPublished).toHaveBeenCalledOnce();
+  });
+
+  it("offers Reload preview after a 409 stale-head conflict and submits the refreshed head", async () => {
+    const newHead = "b".repeat(40);
+    let previewCalls = 0;
+    let publishCalls = 0;
+    const server = serve({
+      preview: () => {
+        previewCalls += 1;
+        return answer(200, preview({ ...open9, head: previewCalls === 1 ? HEAD : newHead }));
+      },
+      publish: () => {
+        publishCalls += 1;
+        if (publishCalls === 1) {
+          return answer(409, { error: "The branch moved since you reviewed it." });
+        }
+        return answer(200, {
+          ok: true,
+          pr_url: "https://github.com/o/r/pull/9",
+          branch: "fix/list",
+          base: "main",
+          key: "o/r#7",
+        });
+      },
+    });
+    await open();
+    fireEvent.click(button("Review and push"));
+    fireEvent.click(button("Push now"));
+    fireEvent.click(await screen.findByRole("button", { name: "Reload preview" }));
+    await screen.findByRole("heading", { name: "Branch" });
+    await settle();
+    fireEvent.click(button("Review and push"));
+    fireEvent.click(button("Push now"));
+    expect(await screen.findByText("The commits are on the pull request.")).toBeTruthy();
+    expect(server.publishes.map((p) => p.head)).toEqual([HEAD, newHead]);
   });
 });

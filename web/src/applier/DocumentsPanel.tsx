@@ -251,10 +251,17 @@ export function DocumentsPanel({
       : { version: latest.version, key: String(latest.version), isPicked: false, drafts: {} };
   const shown = keptVersion !== undefined && open === kept ? keptVersion : latest;
 
+  const slug = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40);
+  const namePrefix = [slug(role.company), slug(role.role)].filter(Boolean).join("-");
   const pdfOf = (version: number, key: ApplierPart, pages: number): StoredPdf => ({
     path: `${partApi(role.id, version, key)}/pdf`,
     pages,
-    fileName: `${FILE_NAMES[key]}-v${version}.pdf`,
+    fileName: `${namePrefix === "" ? "" : `${namePrefix}-`}${FILE_NAMES[key]}-v${version}.pdf`,
   });
   const edited = (key: ApplierPart, source: string): void => {
     setNote("");
@@ -314,7 +321,10 @@ export function DocumentsPanel({
         const pdf = await loadPdf(pdfOf(version, key, pages ?? 1), onUnauthorized, signal);
         return { ok: true, ...pdf };
       } catch {
-        return failed("Holt made the PDF, but it could not be loaded. Reload the page to see it.");
+        // Version and PDF were already saved on the server; show a non-destructive notice
+        // instead of nudging the user to save a duplicate PDF-less version.
+        setError("Saved, but the PDF preview could not be loaded. Reload the page to see it.");
+        return failed("Saved, but the PDF preview could not be loaded.");
       }
     } catch (failure) {
       if (failure instanceof ApiResponseError) return failed(errorText(failure));

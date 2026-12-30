@@ -112,3 +112,10 @@ it("drops the search once an item is saved", async () => {
   expect(screen.queryByRole("searchbox")).toBeNull();
   expect(tab(/^Inbox/).textContent).toBe("Inbox 2");
 });
+
+it("offers Open in Applier and inline note editing on expanded items", async () => {
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "alpha" }));
+  expect(screen.getByRole("link", { name: "Open in Applier" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Edit note" })).toBeTruthy();
+});

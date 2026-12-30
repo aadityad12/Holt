@@ -27,7 +27,7 @@ const answerSchema = z.discriminatedUnion("ok", [
     ok: z.literal(false),
     code: z.enum(["sandbox", "request", "tex", "timeout", "limit"]),
     message: z.string().min(1).max(500),
-    line: z.number().int().positive().nullable(),
+    line: z.number().int().nonnegative().nullable(),
   }),
 ]);
 
@@ -79,10 +79,28 @@ export function createLatexCompiler(
         return failed("busy", "Other documents are being compiled. Try again in a moment.");
       }
       waiting += 1;
-      const turn = last.then(() => {
+      const waitTurn = async (): Promise<LatexResult> => {
+        const previous = last;
+        if (signal !== undefined) {
+          await new Promise<void>((resolve, reject) => {
+            if (signal.aborted) {
+              reject(signal.reason as Error);
+              return;
+            }
+            const onAbort = () => reject(signal.reason as Error);
+            signal.addEventListener("abort", onAbort, { once: true });
+            void previous.finally(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            });
+          });
+        } else {
+          await previous;
+        }
         signal?.throwIfAborted();
         return ask(socketPath, data, synctex, timeoutMs, signal);
-      });
+      };
+      const turn = waitTurn();
       last = turn.catch(() => undefined);
       try {
         return await turn;
@@ -151,7 +169,7 @@ function ask(
       if (!answer.ok) {
         if (answer.code === "sandbox") return finish(failed("unavailable", answer.message));
         const code = answer.code === "request" ? "unavailable" : answer.code;
-        return finish(failed(code, answer.message, answer.line));
+        return finish(failed(code, answer.message, answer.line === 0 ? null : answer.line));
       }
       const total = end + answer.pdf_bytes + answer.synctex_bytes;
       if (received < total) return;

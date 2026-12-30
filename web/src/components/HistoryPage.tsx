@@ -11,6 +11,8 @@ export interface HistoryPageProps {
   transcript?: string | null;
   error?: string;
   onView: (id: number) => void;
+  /** Called when the owner hides an open transcript. */
+  onHide?: () => void;
   /** Asks for the list again after a failure. */
   onRetry: () => void;
 }
@@ -46,6 +48,7 @@ export function HistoryPage({
   transcript = null,
   error = "",
   onView,
+  onHide,
   onRetry,
 }: HistoryPageProps) {
   const [openId, setOpenId] = useState<number | null>(null);
@@ -160,6 +163,7 @@ export function HistoryPage({
                         onClick={() => {
                           if (open) {
                             setOpenId(null);
+                            onHide?.();
                             return;
                           }
                           setOpenId(entry.id);

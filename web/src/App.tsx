@@ -1,11 +1,11 @@
 import {
   currentLogo,
   isActiveSessionStatus,
-  type ActionDispatchResponse,
   isSessionId,
   type ChatModelChoice,
   type ChatModelsResponse,
   type HistoryEntryDto,
+  type ProjectDto,
   type PendingResponse,
   type RunAgainResponse,
   type RunsResponse,
@@ -15,7 +15,16 @@ import {
   type StatusResponse,
   type UsageResponse,
 } from "@holt/shared";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   BrowserRouter,
   Link,
@@ -25,13 +34,13 @@ import {
   Route,
   Routes,
   useLocation,
-  useNavigate,
   useParams,
 } from "react-router-dom";
 import {
   fetchChatModels,
   fetchHistory,
   fetchPending,
+  fetchProjects,
   fetchRuns,
   fetchScout,
   fetchSessions,
@@ -39,50 +48,94 @@ import {
   fetchTranscript,
   postAction,
   postRunAgain,
-  postSession,
   putChatPreferences,
-  ApiResponseError,
   UnauthorizedError,
   type UsageFilterParams,
 } from "./api.js";
-import { ActivityFeed, ActivityLog } from "./components/ActivityFeed.js";
-import { ChatPage } from "./components/ChatPage.js";
-import { EvaluationsPage } from "./components/EvaluationsPage.js";
-import { HistoryPage } from "./components/HistoryPage.js";
-import { InboxPage } from "./components/InboxPage.js";
 import { LoadError } from "./components/LoadError.js";
-import { ApplierPage } from "./applier/ApplierPage.js";
-import { ArenaPage } from "./arena/ArenaPage.js";
-import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PrimaryNav, type NavSession } from "./components/PrimaryNav.js";
 import {
   activeSessionsFirstWaiting,
+  inRail,
   isUnderWay,
   needsOwner,
-  SessionRow,
 } from "./components/SessionRow.js";
-import { PicksList, STAGE_PATHS, type PickStage } from "./components/PicksList.js";
-import { LimitsPage } from "./components/LimitsPage.js";
-import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
-import { UsagePage } from "./components/UsagePage.js";
 import { NewChatPage } from "./components/NewChatPage.js";
-import { ScoutNotConnected } from "./components/ScoutNotConnected.js";
-import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
-import { ProjectPage } from "./components/ProjectPage.js";
-import { WorkView } from "./components/WorkView.js";
-import {
-  activeSessionForKey,
-  canonicalItemKey,
-  headlinesByKey,
-  sessionWorkPath,
-} from "./pick-helpers.js";
-import { refusedAvailability, useAvailability } from "./use-availability.js";
+import type { ProjectPage } from "./components/ProjectPage.js";
+import { canonicalItemKey, headlinesByKey, sessionWorkPath } from "./pick-helpers.js";
+import { useAvailability } from "./use-availability.js";
 import { useProjects } from "./use-projects.js";
-import { NeedsYou, PullLists } from "./pulls/PullLists.js";
-import { PullPage } from "./pulls/PullPage.js";
+import { NeedsYou } from "./pulls/NeedsYou.js";
 import { pullOfChat, usePulls, type PullsState } from "./pulls/use-pulls.js";
+import { parseFlag, useKept } from "./scout/layout.js";
+import { isScoutChat, pullsOfSession } from "./scout/repos.js";
+import { ScoutHome } from "./scout/ScoutHome.js";
+import { Replies } from "./scout/Replies.js";
+import { CHATS_PATH, REPLIES_PATH, ScoutBar } from "./scout/ScoutBar.js";
+import { ScoutChats, ScoutRail, ScoutTop } from "./scout/ScoutRail.js";
 import { useTheme, type ThemePreference } from "./theme.js";
+import { useMediaQuery } from "./use-media-query.js";
+import { startVisibilityInterval } from "./use-visibility-poll.js";
+
+const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
+  "queued",
+  "in_progress",
+  "waiting",
+  "requested",
+  "pending",
+]);
+
+const ApplierPage = lazy(() =>
+  import("./applier/ApplierPage.js").then((module) => ({ default: module.ApplierPage })),
+);
+const ArenaPage = lazy(() =>
+  import("./arena/ArenaPage.js").then((module) => ({ default: module.ArenaPage })),
+);
+const ChatPage = lazy(() =>
+  import("./components/ChatPage.js").then((module) => ({ default: module.ChatPage })),
+);
+const DashboardPage = lazy(() =>
+  import("./components/DashboardPage.js").then((module) => ({ default: module.DashboardPage })),
+);
+const EvaluationsPage = lazy(() =>
+  import("./components/EvaluationsPage.js").then((module) => ({ default: module.EvaluationsPage })),
+);
+const HistoryPage = lazy(() =>
+  import("./components/HistoryPage.js").then((module) => ({ default: module.HistoryPage })),
+);
+const InboxPage = lazy(() =>
+  import("./components/InboxPage.js").then((module) => ({ default: module.InboxPage })),
+);
+const LimitsPage = lazy(() =>
+  import("./components/LimitsPage.js").then((module) => ({ default: module.LimitsPage })),
+);
+const PicksList = lazy(() =>
+  import("./components/PicksList.js").then((module) => ({ default: module.PicksList })),
+);
+const ProjectPageLazy = lazy(() =>
+  import("./components/ProjectPage.js").then((module) => ({ default: module.ProjectPage })),
+);
+const PullLists = lazy(() =>
+  import("./pulls/PullLists.js").then((module) => ({ default: module.PullLists })),
+);
+const PullPage = lazy(() =>
+  import("./pulls/PullPage.js").then((module) => ({ default: module.PullPage })),
+);
+const UsageDevicesPage = lazy(() =>
+  import("./components/UsageDevicesPage.js").then((module) => ({
+    default: module.UsageDevicesPage,
+  })),
+);
+const UsagePage = lazy(() =>
+  import("./components/UsagePage.js").then((module) => ({ default: module.UsagePage })),
+);
+const WorkBriefing = lazy(() =>
+  import("./components/WorkBriefing.js").then((module) => ({ default: module.WorkBriefing })),
+);
+const WorkView = lazy(() =>
+  import("./components/WorkView.js").then((module) => ({ default: module.WorkView })),
+);
 
 export type SyncState = "syncing" | "synced" | "error";
 
@@ -109,20 +162,13 @@ const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
   { value: "system", label: "System" },
 ];
 
-function formatUptime(seconds: number): string {
-  if (seconds < 60) {
-    return `${seconds}s`;
-  }
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
-}
-
 const DASHBOARD_PATH = "/dashboard";
-const CHAT_PATH = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/;
+const CHAT_PATH = /^\/work\/(holt-[0-9a-f]{8})\/chat\/?$/;
+const SCOUT_NEW_CHAT = "/picks/new";
+/** From this width Scout has a sidebar and shows a chat, its code and its issue side by side. */
+const SCOUT_WIDE = "(min-width: 900px)";
+/** From this width there is room for the chats beside a conversation and the code. */
+const RAIL_BESIDE = "(min-width: 1200px)";
 const ACTIVE_POLL_INTERVAL_MS = 15_000;
 const IDLE_POLL_INTERVAL_MS = 60_000;
 const RAIL_ENDED_CHATS = 12;
@@ -151,9 +197,10 @@ function hasActivePendingActions(pending: PendingResponse | null): boolean {
 
 /** The chats of the rail: the active ones, those waiting for the owner first, then the newest ended. */
 function navSessionsOf(
-  sessions: readonly SessionDto[],
+  all: readonly SessionDto[],
   titles: ReadonlyMap<string, string>,
 ): NavSession[] {
+  const sessions = all.filter(inRail);
   const hasWork = (session: SessionDto): boolean => (session.work?.length ?? 0) > 0;
   const endedWithWork = sessions.filter((session) => !isUnderWay(session) && hasWork(session));
   const ended = sessions
@@ -183,319 +230,55 @@ function linkedController(parent: AbortSignal): AbortController {
   return child;
 }
 
-function DashboardPage({
-  status,
-  syncState,
-  scout,
-  scoutError,
-  runs,
-  onRunAgain,
-  hash,
-  pendingKeys,
-  sessions,
-  sessionsError,
-  retrySessions,
-  titles,
-  onUnauthorized,
-  onDispatched,
-  onRetry,
-}: {
-  status: StatusResponse | null;
-  syncState: SyncState;
-  scout: ScoutSummaryResponse | null;
-  scoutError: boolean;
-  runs: RunsResponse | null;
-  onRunAgain: () => Promise<void>;
-  hash: string;
-  pendingKeys?: ReadonlySet<string> | undefined;
-  sessions: SessionsResponse | null;
-  sessionsError: boolean;
-  retrySessions: () => void;
-  titles: ReadonlyMap<string, string>;
-  onUnauthorized: () => void;
-  onDispatched: () => Promise<void>;
-  onRetry: () => void;
-}) {
-  const navigate = useNavigate();
-  const [workError, setWorkError] = useState<string | null>(null);
-  const chatProvider = sessions?.providers.find(
-    (provider) => provider.chat === true && provider.problems.length === 0,
-  );
-  const workProvider =
-    chatProvider ?? sessions?.providers.find((provider) => provider.problems.length === 0);
-  const working = activeSessionsFirstWaiting(sessions?.sessions ?? []);
-  const [workingOpen, setWorkingOpen] = useState(true);
-  // A session waiting for the owner stays in sight when the list is collapsed.
-  const waiting = working.filter(needsOwner);
-  const shownWorking = workingOpen ? working : waiting;
-  const startKind = chatProvider !== undefined ? "chat" : undefined;
-  const notConnected = scout?.not_connected;
-  // Without Scout there is no feed: a page about it would say nothing.
-  const noFeed = notConnected !== undefined && scout?.generated_at === null;
-  const newPicks = scout?.inbox.find((group) => group.id === "briefings")?.items.length ?? 0;
-  const send = async (
-    body: Parameters<typeof postAction>[0],
-    signal: AbortSignal,
-  ): Promise<ActionDispatchResponse> => {
-    const outcome = await postAction(body, { signal, onUnauthorized });
-    if (outcome.ok) {
-      await onDispatched().catch(() => undefined);
-    }
-    return outcome;
-  };
-  return (
-    <section aria-labelledby="dashboard-heading">
-      <h1 id="dashboard-heading" className="page-title">
-        Dashboard
-      </h1>
-      {working.length > 0 ? (
-        <section className="feed-section working-now" aria-labelledby="working-heading">
-          <div className="feed-section-head working-now-head">
-            <h2 id="working-heading" className="feed-section-title">
-              {waiting.length === working.length ? (
-                <>
-                  Working now <span className="feed-section-count">{working.length}</span>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="working-now-toggle"
-                  aria-expanded={workingOpen}
-                  aria-controls="working-list"
-                  onClick={() => setWorkingOpen((open) => !open)}
-                >
-                  <svg className="working-now-chevron" viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M6 4l4 4-4 4" />
-                  </svg>
-                  Working now <span className="feed-section-count">{working.length}</span>
-                </button>
-              )}
-            </h2>
-            {waiting.length > 0 ? (
-              <span className="feed-section-count">{waiting.length} waiting for you</span>
-            ) : null}
-            <Link to="/work" className="working-now-link">
-              Open Work
-            </Link>
-          </div>
-          <div id="working-list" className="row-list" hidden={shownWorking.length === 0}>
-            {shownWorking.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                title={session.key === null ? undefined : titles.get(canonicalItemKey(session.key))}
-              />
-            ))}
-          </div>
-        </section>
-      ) : null}
+const RouteFallback = (
+  <div className="card">
+    <p className="page-lead" role="status">
+      Loading…
+    </p>
+  </div>
+);
 
-      {notConnected?.had_data === true ? <ScoutNotConnected {...notConnected} /> : null}
-
-      {sessionsError && sessions === null ? (
-        <LoadError message="Unable to load sessions." onRetry={retrySessions} />
-      ) : null}
-      {noFeed ? (
-        working.length === 0 && !(sessionsError && sessions === null) ? (
-          <div className="card">
-            <p className="feed-empty-text">
-              {sessions === null ? (
-                "Checking what's running…"
-              ) : (
-                <>
-                  Nothing is running. Start a <Link to="/new">new chat</Link>.
-                </>
-              )}
-            </p>
-          </div>
-        ) : null
-      ) : scout !== null ? (
-        <>
-          {scoutError ? (
-            <div className="feed-notice" role="status">
-              <p>Couldn&apos;t refresh activity feed.</p>
-            </div>
-          ) : null}
-          <ActivityFeed
-            scout={scout}
-            hash={hash}
-            onUnauthorized={onUnauthorized}
-            onSend={send}
-            {...(pendingKeys !== undefined ? { pendingKeys } : {})}
-            {...(workProvider !== undefined
-              ? {
-                  onStartWork: (key: string) => {
-                    setWorkError(null);
-                    const existing =
-                      sessions === null
-                        ? undefined
-                        : activeSessionForKey(key, "", sessions.sessions);
-                    if (existing !== undefined) {
-                      navigate(sessionWorkPath(existing));
-                      return;
-                    }
-                    void postSession(
-                      startKind === "chat"
-                        ? { key, provider: workProvider.name, kind: "chat" }
-                        : { key, provider: workProvider.name },
-                      { onUnauthorized },
-                    )
-                      .then((outcome) => {
-                        navigate(sessionWorkPath(outcome.session));
-                      })
-                      .catch(async (error: unknown) => {
-                        if (error instanceof UnauthorizedError) {
-                          onUnauthorized();
-                          return;
-                        }
-                        const refused = refusedAvailability(error);
-                        if (refused !== undefined) {
-                          setWorkError(`${refused.reason} You can start it anyway from Picks.`);
-                          return;
-                        }
-                        if (error instanceof ApiResponseError && error.status === 409) {
-                          try {
-                            const latest = await fetchSessions({ onUnauthorized });
-                            const found = activeSessionForKey(key, "", latest.sessions);
-                            if (found !== undefined) {
-                              navigate(sessionWorkPath(found));
-                              return;
-                            }
-                          } catch {
-                            // Fall through to show the 409 error.
-                          }
-                        }
-                        setWorkError(
-                          error instanceof ApiResponseError
-                            ? (error.detail ?? error.message)
-                            : "Could not start session.",
-                        );
-                      });
-                  },
-                }
-              : {})}
-          />
-          {workError !== null ? (
-            <p className="error-text" role="alert">
-              {workError}
-            </p>
-          ) : null}
-          {newPicks > 0 ? (
-            <Link to="/picks" className="card new-picks">
-              <strong>
-                {newPicks === 1 ? "1 new pick to look at" : `${newPicks} new picks to look at`}
-              </strong>
-              <span>Review picks</span>
-            </Link>
-          ) : null}
-        </>
-      ) : scoutError ? (
-        <div className="card">
-          <LoadError message="Unable to load activity feed." onRetry={onRetry} />
-        </div>
-      ) : (
-        <div className="card">
-          <p className="page-lead">Loading activity feed…</p>
-        </div>
-      )}
-
-      {notConnected === undefined ? (
-        <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
-      ) : null}
-
-      {scout !== null ? (
-        <ActivityLog
-          scout={scout}
-          onSend={send}
-          onUnauthorized={onUnauthorized}
-          {...(pendingKeys !== undefined ? { pendingKeys } : {})}
-        />
-      ) : null}
-
-      <details className="card disclosure">
-        <summary>
-          <h2 className="feed-section-title">System</h2>
-        </summary>
-        {status !== null ? (
-          <dl className="status-grid">
-            <div className="status-item">
-              <dt>Version</dt>
-              <dd>{status.version}</dd>
-            </div>
-            <div className="status-item">
-              <dt>Uptime</dt>
-              <dd>{formatUptime(status.uptime_seconds)}</dd>
-            </div>
-            <div className="status-item">
-              <dt>Database</dt>
-              <dd>
-                {status.database.state === "ok"
-                  ? `ok (v${status.database.schema_version})`
-                  : "error"}
-              </dd>
-            </div>
-          </dl>
-        ) : syncState === "error" ? (
-          <p className="error-text">Unable to reach Holt API.</p>
-        ) : (
-          <p className="page-lead">Checking server status…</p>
-        )}
-      </details>
-    </section>
-  );
-}
-
-/** Scout's four steps: found, worked on, sent, merged. */
-function PicksPage({ pulls, children }: { pulls: PullsState; children: ReactNode }) {
+/** The pull requests Scout follows, open or done. */
+function PullsPage({ pulls, children }: { pulls: PullsState; children: ReactNode }) {
   const mine = pulls.failed
     ? 0
     : (pulls.data?.pulls.filter(({ turn }) => turn === "you").length ?? 0);
   return (
     <section className="picks-page" aria-labelledby="picks-heading">
       <h1 id="picks-heading" className="page-title">
-        Picks
+        Pull requests
       </h1>
-      <nav className="page-tabs" aria-label="Picks">
-        <NavLink to={STAGE_PATHS.find} end className="page-tab">
-          Find
-        </NavLink>
-        <NavLink to={STAGE_PATHS.work} className="page-tab">
-          Work
-        </NavLink>
+      <nav className="page-tabs" aria-label="Pull requests">
         <NavLink to="/picks/sent" className="page-tab">
-          Sent {mine === 0 ? null : <span className="tab-count">{mine} for you</span>}
+          Open {mine === 0 ? null : <span className="tab-count">{mine} for you</span>}
         </NavLink>
         <NavLink to="/picks/merged" className="page-tab">
           Merged
         </NavLink>
       </nav>
-      {children}
+      <Suspense fallback={RouteFallback}>{children}</Suspense>
     </section>
   );
 }
 
 function PicksRoute({
-  stage,
   scout,
   scoutError,
   pending,
   sessions,
   sessionsError,
   chatModels,
-  onChangeChatPreference,
   onRefreshScout,
   onRefreshPending,
   onRefreshSessions,
   onUnauthorized,
 }: {
-  stage: PickStage;
   scout: ScoutSummaryResponse | null;
   scoutError: boolean;
   pending: PendingResponse | null;
   sessions: SessionsResponse | null;
   sessionsError: boolean;
   chatModels: ChatModelsResponse | null;
-  onChangeChatPreference: (choice: ChatModelChoice) => void;
   onRefreshScout: () => Promise<void>;
   onRefreshPending: () => Promise<void>;
   onRefreshSessions: () => Promise<void>;
@@ -511,20 +294,20 @@ function PicksRoute({
           <p>Couldn&apos;t refresh picks.</p>
         </div>
       ) : null}
-      <PicksList
-        stage={stage}
-        scout={scout}
-        pending={pending?.pending ?? []}
-        sessions={sessions}
-        sessionsError={sessionsError}
-        chatModels={chatModels}
-        availability={availability}
-        onChangeChatPreference={onChangeChatPreference}
-        onUnauthorized={onUnauthorized}
-        onRefreshScout={() => onRefreshScout()}
-        onRefreshPending={() => onRefreshPending()}
-        onRefreshSessions={() => onRefreshSessions()}
-      />
+      <Suspense fallback={RouteFallback}>
+        <PicksList
+          scout={scout}
+          pending={pending?.pending ?? []}
+          sessions={sessions}
+          sessionsError={sessionsError}
+          chatModels={chatModels}
+          availability={availability}
+          onUnauthorized={onUnauthorized}
+          onRefreshScout={() => onRefreshScout()}
+          onRefreshPending={() => onRefreshPending()}
+          onRefreshSessions={() => onRefreshSessions()}
+        />
+      </Suspense>
     </>
   ) : scoutError ? (
     <div className="card">
@@ -550,7 +333,7 @@ function WorkSessionsRoute({
 function ProjectRoute(props: Omit<Parameters<typeof ProjectPage>[0], "projectId">) {
   const { id = "" } = useParams<{ id: string }>();
   // A page of its own for each project: nothing carries over.
-  return <ProjectPage key={id} projectId={id} {...props} />;
+  return <ProjectPageLazy key={id} projectId={id} {...props} />;
 }
 
 function WorkPage({
@@ -560,9 +343,13 @@ function WorkPage({
   handleUnauthorized,
   ownerShellEnabled,
   onSessionsChanged,
+  onPullsChanged,
   picks = true,
   chat = false,
   pulls = null,
+  workspace = false,
+  compact = false,
+  chatModels = null,
 }: {
   sessions: SessionsResponse | null;
   sessionsError: boolean;
@@ -570,23 +357,37 @@ function WorkPage({
   handleUnauthorized: () => void;
   ownerShellEnabled?: boolean | undefined;
   onSessionsChanged?: () => Promise<void>;
+  onPullsChanged?: () => void;
   picks?: boolean;
   /** `/work/:id/chat`: renders the full-height chat page. */
   chat?: boolean;
   pulls?: PullsState["data"];
+  /** In Scout: the code and the issue belong to the chat. */
+  workspace?: boolean | "waiting";
+  /** On a narrow screen, where one of them is shown at a time. */
+  compact?: boolean;
+  chatModels?: ChatModelsResponse | null;
 }) {
   const { id } = useParams<{ id?: string }>();
   const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
   if (chat && sessionId !== undefined) {
+    const session = sessions?.sessions.find((known) => known.id === sessionId);
+    const related =
+      workspace && session !== undefined ? pullsOfSession(session, pulls?.pulls ?? []) : [];
     return (
       <ChatPage
         key={sessionId}
         sessionId={sessionId}
+        initialCatalog={chatModels}
         onUnauthorized={handleUnauthorized}
         ownerShellEnabled={ownerShellEnabled}
         pull={pullOfChat(pulls, sessionId)}
+        workspace={workspace}
+        compact={compact}
+        relatedPull={related.find(({ state }) => state === "open") ?? related[0]}
         onDrop={(key) => postAction({ key, action: "unpair" })}
         {...(onSessionsChanged === undefined ? {} : { onSessionsChanged })}
+        {...(onPullsChanged === undefined ? {} : { onPullsChanged })}
       />
     );
   }
@@ -596,23 +397,30 @@ function WorkPage({
         {id === undefined ? "Work" : sessionId === undefined ? "Session not found" : `Work · ${id}`}
       </h1>
       {sessionId !== undefined ? (
-        <WorkView
-          // A view of its own for each session: nothing carries over.
-          key={sessionId}
-          sessionId={sessionId}
-          onUnauthorized={handleUnauthorized}
-          ownerShellEnabled={ownerShellEnabled}
-          onDrop={(key) => postAction({ key, action: "unpair" })}
-          renderPanel={(session) =>
-            session.slug === null ? null : (
-              <WorkBriefing
-                slug={session.slug}
-                mode={session.mode}
-                onUnauthorized={handleUnauthorized}
-              />
-            )
-          }
-        />
+        <Suspense fallback={RouteFallback}>
+          <WorkView
+            // A view of its own for each session: nothing carries over.
+            key={sessionId}
+            sessionId={sessionId}
+            onUnauthorized={handleUnauthorized}
+            ownerShellEnabled={ownerShellEnabled}
+            onDrop={(key) => postAction({ key, action: "unpair" })}
+            {...(onSessionsChanged === undefined
+              ? {}
+              : { onSessionsChanged: () => void onSessionsChanged() })}
+            renderPanel={(session) =>
+              session.slug === null ? null : (
+                <Suspense fallback={null}>
+                  <WorkBriefing
+                    slug={session.slug}
+                    mode={session.mode}
+                    onUnauthorized={handleUnauthorized}
+                  />
+                </Suspense>
+              )
+            }
+          />
+        </Suspense>
       ) : id !== undefined ? (
         <>
           <p className="page-lead">Holt has no session “{id}”. The link may be incomplete.</p>
@@ -674,6 +482,12 @@ function HistoryRoute({
       entries={entries}
       transcript={transcript}
       error={error}
+      onHide={() => {
+        transcriptController.current?.abort();
+        transcriptController.current = null;
+        setTranscript(null);
+        setError("");
+      }}
       onRetry={() => {
         setError("");
         setAttempt((value) => value + 1);
@@ -761,6 +575,7 @@ function AppShell({
   const [sessions, setSessions] = useState<SessionsResponse | null>(null);
   const [sessionsError, setSessionsError] = useState(false);
   const [chatModels, setChatModels] = useState<ChatModelsResponse | null>(null);
+  const [projects, setProjects] = useState<readonly ProjectDto[]>([]);
   const [inboxCount, setInboxCount] = useState<number | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   // Terminal for this shell: a sibling request that settles later must not bring it back.
@@ -769,9 +584,10 @@ function AppShell({
   // Aborted on unmount and on a 401; every request's signal follows it.
   const lifetimeRef = useRef(new AbortController());
   const scoutLoadedRef = useRef(false);
-  const isChatRoute = CHAT_PATH.test(pathname);
+  const chatId = CHAT_PATH.exec(pathname)?.[1];
+  const isChatRoute = chatId !== undefined;
   /** The two lists of picks, and all that is shown under Picks. */
-  const onPicks = pathname === STAGE_PATHS.find || pathname === STAGE_PATHS.work;
+  const onPicks = pathname === "/picks";
   const underPicks = pathname === "/picks" || pathname.startsWith("/picks/");
   const requestController = useCallback(() => linkedController(lifetimeRef.current.signal), []);
 
@@ -799,6 +615,18 @@ function AppShell({
     setSyncState("error");
   }, []);
 
+  const wide = useMediaQuery(SCOUT_WIDE);
+  const roomy = useMediaQuery(RAIL_BESIDE);
+  /** Whether the owner closed it. */
+  const [railChoice, setRailChoice] = useKept("holt:scout:rail", parseFlag);
+  /** On a chat without room for them, the chats come over the page and are closed at first. */
+  const railFloats = wide && isChatRoute && !roomy;
+  const [railOver, setRailOver] = useState({ floats: railFloats, open: false });
+  if (railOver.floats !== railFloats) {
+    // Whoever types in it goes on there.
+    const typing = document.activeElement?.closest(".scout-filter") != null;
+    setRailOver({ floats: railFloats, open: railFloats && typing });
+  }
   const pulls = usePulls(
     !unauthorized && (pathname === "/" || pathname === "/new" || underPicks || isChatRoute),
     handleUnauthorized,
@@ -959,7 +787,7 @@ function AppShell({
     return () => {
       controller.abort();
     };
-  }, [handleUnauthorized, loadStatus, pathname, requestController]);
+  }, [handleUnauthorized, loadStatus, requestController]);
 
   useEffect(() => {
     if (unauthorizedRef.current) {
@@ -997,6 +825,22 @@ function AppShell({
     requestController,
   ]);
 
+  // Scout's repositories, read again with each page: one may have been added on it.
+  useEffect(() => {
+    if (!wide || (!underPicks && !isChatRoute) || unauthorizedRef.current) return undefined;
+    const controller = requestController();
+    void fetchProjects({ signal: controller.signal }).then(
+      (found) => {
+        if (!controller.signal.aborted) setProjects(found);
+      },
+      // Without them the sidebar still has every chat.
+      (error: unknown) => {
+        if (!controller.signal.aborted && error instanceof UnauthorizedError) handleUnauthorized();
+      },
+    );
+    return () => controller.abort();
+  }, [handleUnauthorized, isChatRoute, pathname, requestController, underPicks, wide]);
+
   const nightlyActive = hasActiveNightlyRun(runs);
   const pendingActive = hasActivePendingActions(pending);
   const activeSessionCount = useMemo(
@@ -1033,7 +877,7 @@ function AppShell({
       return undefined;
     }
     const controller = requestController();
-    const timer = window.setInterval(
+    const stopPoll = startVisibilityInterval(
       () => {
         if (pathname === DASHBOARD_PATH) {
           void refreshRuns(controller.signal);
@@ -1048,7 +892,7 @@ function AppShell({
         : IDLE_POLL_INTERVAL_MS,
     );
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [
@@ -1101,26 +945,28 @@ function AppShell({
         current === null ? current : { ...current, last_choice: choice },
       );
       const controller = requestController();
-      void putChatPreferences(choice, { signal: controller.signal }).then(
-        (updated) => {
-          if (!controller.signal.aborted && !unauthorizedRef.current) {
-            setChatModels(updated);
-          }
-        },
-        (error: unknown) => {
-          if (error instanceof UnauthorizedError) {
-            handleUnauthorized();
-            return;
-          }
-          // Not saved: show what the server still has.
-          void fetchChatModels({ signal: controller.signal }).then(
-            (catalog) => {
-              if (!controller.signal.aborted) setChatModels(catalog);
-            },
-            () => undefined,
-          );
-        },
-      );
+      void putChatPreferences(choice, { signal: controller.signal })
+        .then(
+          (updated) => {
+            if (!controller.signal.aborted && !unauthorizedRef.current) {
+              setChatModels(updated);
+            }
+          },
+          (error: unknown) => {
+            if (error instanceof UnauthorizedError) {
+              handleUnauthorized();
+              return;
+            }
+            // Not saved: show what the server still has.
+            return fetchChatModels({ signal: controller.signal }).then(
+              (catalog) => {
+                if (!controller.signal.aborted) setChatModels(catalog);
+              },
+              () => undefined,
+            );
+          },
+        )
+        .finally(() => controller.abort());
     },
     [handleUnauthorized, requestController],
   );
@@ -1128,6 +974,15 @@ function AppShell({
   if (unauthorized) {
     return null;
   }
+
+  const chatSession = sessions?.sessions.find(({ id }) => id === chatId);
+  // Until the chats are known, one is taken for Scout's, whose sidebar is empty until then.
+  const inScout =
+    underPicks ||
+    (isChatRoute &&
+      (sessions === null ? !sessionsError : chatSession !== undefined && isScoutChat(chatSession)));
+  const compact = inScout && !wide;
+  const railClosed = railFloats ? !railOver.open : railChoice;
 
   const themeSwitch = (
     <div className="theme-switch" role="group" aria-label="Theme">
@@ -1144,8 +999,10 @@ function AppShell({
       ))}
     </div>
   );
-  const newChat = (
+  const newChat = (scoutOnly: boolean) => (
     <NewChatPage
+      key={scoutOnly ? "scout" : "holt"}
+      repoOnly={scoutOnly}
       catalog={chatModels}
       onCatalogRefresh={setChatModels}
       sessions={sessions?.sessions ?? []}
@@ -1156,54 +1013,71 @@ function AppShell({
       }}
       onUnauthorized={handleUnauthorized}
     >
-      <NeedsYou pulls={pulls} />
+      {scoutOnly ? null : <NeedsYou pulls={pulls} />}
     </NewChatPage>
   );
-  const pickList = (stage: PickStage) => (
-    <PicksPage pulls={pulls}>
+  const picksPage = (
+    <ScoutHome
+      scout={scout}
+      sessions={sessions}
+      projects={projects}
+      models={chatModels}
+      pulls={pulls}
+      compact={compact}
+      onModel={handleChangeChatPreference}
+      onStarted={refreshSessionsForPicks}
+      onUnauthorized={handleUnauthorized}
+    >
       <PicksRoute
-        // A list of its own for each: nothing carries over.
-        key={stage}
-        stage={stage}
         scout={scout}
         scoutError={scoutError}
         pending={pending}
         sessions={sessions}
         sessionsError={sessionsError}
         chatModels={chatModels}
-        onChangeChatPreference={handleChangeChatPreference}
         onRefreshScout={refreshScoutForPicks}
         onRefreshPending={refreshPendingForPicks}
         onRefreshSessions={refreshSessionsForPicks}
         onUnauthorized={handleUnauthorized}
       />
-    </PicksPage>
+    </ScoutHome>
   );
   const pullLists = (view: "sent" | "merged") => (
-    <PicksPage pulls={pulls}>
+    <PullsPage pulls={pulls}>
       <PullLists view={view} pulls={pulls} scout={scout} onUnauthorized={handleUnauthorized} />
-    </PicksPage>
+    </PullsPage>
   );
   // Picks an earlier setup synced are still worth a look.
   const picks = scout?.not_connected === undefined || scout.not_connected.had_data;
 
   return (
-    <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
+    <div
+      className={`app-shell${isChatRoute ? " app-shell--chat" : ""}${inScout ? " app-shell--scout" : ""}${compact ? " app-shell--compact" : ""}`}
+      data-rail={inScout && wide ? (railClosed || railFloats ? "closed" : "open") : undefined}
+    >
       {banner}
       <header className="topbar">
-        <Link to="/" className="topbar-brand" aria-label="Holt">
-          <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
-            <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
-            <path
-              fill="currentColor"
-              transform="translate(136 0) skewX(-8)"
-              d={currentLogo.lettering}
-            />
-          </svg>
-        </Link>
-        <div className="topbar-controls">
-          <SyncBadge syncState={syncState} />
-        </div>
+        {inScout ? (
+          <ScoutTop closed={wide && (railClosed || railFloats)} />
+        ) : (
+          <Link to="/" className="topbar-brand" aria-label="Holt">
+            <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
+              <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
+              <path
+                fill="currentColor"
+                transform="translate(136 0) skewX(-8)"
+                d={currentLogo.lettering}
+              />
+            </svg>
+          </Link>
+        )}
+        {compact && syncState !== "error" ? (
+          <span className="scout-name">OSS Scout</span>
+        ) : inScout && (syncState === "synced" || (wide && (railClosed || railFloats))) ? null : (
+          <div className="topbar-controls">
+            <SyncBadge syncState={syncState} />
+          </div>
+        )}
       </header>
 
       {updateAvailable ? (
@@ -1216,13 +1090,32 @@ function AppShell({
       ) : null}
 
       <div className="shell-body">
-        <PrimaryNav
-          apps={status?.apps ?? []}
-          sessions={navSessions}
-          inboxCount={inboxCount ?? status?.inbox_unhandled ?? 0}
-          picks={picks}
-          themeSwitch={themeSwitch}
-        />
+        {compact ? (
+          // In a chat its own views are there.
+          isChatRoute ? null : (
+            <ScoutBar sessions={sessions?.sessions ?? []} pulls={pulls.data} />
+          )
+        ) : inScout ? (
+          <ScoutRail
+            sessions={sessions?.sessions ?? null}
+            projects={projects}
+            pulls={pulls.data}
+            titles={titles}
+            closed={railClosed}
+            floats={railFloats}
+            onClosed={(closed) =>
+              railFloats ? setRailOver({ floats: true, open: !closed }) : setRailChoice(closed)
+            }
+          />
+        ) : (
+          <PrimaryNav
+            apps={status?.apps ?? []}
+            sessions={navSessions}
+            inboxCount={inboxCount ?? status?.inbox_unhandled ?? 0}
+            picks={picks}
+            themeSwitch={themeSwitch}
+          />
+        )}
 
         <main
           className={
@@ -1233,138 +1126,192 @@ function AppShell({
                 : "main-content"
           }
         >
-          <Routes>
-            <Route path="/" element={<HomeRoute hash={hash}>{newChat}</HomeRoute>} />
-            <Route path="/new" element={newChat} />
-            <Route
-              path={DASHBOARD_PATH}
-              element={
-                <DashboardPage
-                  status={status}
-                  syncState={syncState}
-                  scout={scout}
-                  scoutError={scoutError}
-                  runs={runs}
-                  onRunAgain={handleRunAgain}
-                  hash={hash}
-                  pendingKeys={effectivePendingKeys}
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  retrySessions={() => void refreshSessionsForPicks()}
-                  titles={titles}
-                  onUnauthorized={handleUnauthorized}
-                  onDispatched={refreshAfterDispatch}
-                  onRetry={() => void refreshScoutForPicks()}
-                />
-              }
-            />
-            <Route path={STAGE_PATHS.find} element={pickList("find")} />
-            <Route path={STAGE_PATHS.work} element={pickList("work")} />
-            <Route path="/picks/sent" element={pullLists("sent")} />
-            <Route path="/picks/merged" element={pullLists("merged")} />
-            <Route
-              path="/picks/pull/:owner/:repo/:number"
-              element={<PullPage onChanged={refreshPulls} onUnauthorized={handleUnauthorized} />}
-            />
-            <Route
-              path="/inbox"
-              element={
-                <InboxPage
-                  applierEnabled={status?.apps?.includes("applier") ?? true}
-                  onUnauthorized={handleUnauthorized}
-                  onCountChange={setInboxCount}
-                />
-              }
-            />
-            <Route
-              path="/work"
-              element={
-                <WorkPage
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  titles={titles}
-                  handleUnauthorized={handleUnauthorized}
-                  picks={picks}
-                  ownerShellEnabled={status?.owner_shell_enabled}
-                  onSessionsChanged={refreshSessionsForPicks}
-                />
-              }
-            />
-            <Route
-              path="/work/:id"
-              element={
-                <WorkPage
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  titles={titles}
-                  handleUnauthorized={handleUnauthorized}
-                  ownerShellEnabled={status?.owner_shell_enabled}
-                />
-              }
-            />
-            <Route
-              path="/work/:id/chat"
-              element={
-                <WorkPage
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  titles={titles}
-                  handleUnauthorized={handleUnauthorized}
-                  ownerShellEnabled={status?.owner_shell_enabled}
-                  onSessionsChanged={refreshSessionsForPicks}
-                  pulls={pulls.data}
-                  chat
-                />
-              }
-            />
-            <Route
-              path="/projects/:id"
-              element={
-                <ProjectRoute
-                  sessions={sessions}
-                  titles={titles}
-                  onUnauthorized={handleUnauthorized}
-                />
-              }
-            />
-            <Route
-              path="/history"
-              element={
-                <HistoryRoute
-                  handleUnauthorized={handleUnauthorized}
-                  {...(loadHistory === undefined ? {} : { loadHistory })}
-                  {...(loadTranscript === undefined ? {} : { loadTranscript })}
-                />
-              }
-            />
-            <Route
-              path="/applier/*"
-              element={<ApplierPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route path="/arena/*" element={<ArenaPage onUnauthorized={handleUnauthorized} />} />
-            <Route
-              path="/usage"
-              element={
-                <UsagePage
-                  onUnauthorized={handleUnauthorized}
-                  {...(loadUsage === undefined ? {} : { loadUsage })}
-                />
-              }
-            />
-            <Route
-              path="/usage/limits"
-              element={<LimitsPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route
-              path="/usage/devices"
-              element={<UsageDevicesPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route
-              path="/evaluations"
-              element={<EvaluationsPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route path="*" element={<NotFoundPage />} />
-          </Routes>
+          <Suspense fallback={RouteFallback}>
+            <Routes>
+              <Route path="/" element={<HomeRoute hash={hash}>{newChat(false)}</HomeRoute>} />
+              <Route path="/new" element={newChat(false)} />
+              <Route path={SCOUT_NEW_CHAT} element={newChat(true)} />
+              <Route
+                path={DASHBOARD_PATH}
+                element={
+                  <section aria-labelledby="dashboard-heading">
+                    <h1 id="dashboard-heading" className="page-title">
+                      Dashboard
+                    </h1>
+                    <Suspense fallback={RouteFallback}>
+                      <DashboardPage
+                        status={status}
+                        syncState={syncState}
+                        scout={scout}
+                        scoutError={scoutError}
+                        runs={runs}
+                        onRunAgain={handleRunAgain}
+                        hash={hash}
+                        pendingKeys={effectivePendingKeys}
+                        sessions={sessions}
+                        sessionsError={sessionsError}
+                        retrySessions={() => void refreshSessionsForPicks()}
+                        chatModels={chatModels}
+                        titles={titles}
+                        onUnauthorized={handleUnauthorized}
+                        onDispatched={refreshAfterDispatch}
+                        onRetry={() => void refreshScoutForPicks()}
+                      />
+                    </Suspense>
+                  </section>
+                }
+              />
+              <Route path="/picks" element={picksPage} />
+              {/* Its address before the picks were one list. */}
+              <Route path="/picks/work" element={<Navigate replace to={`/picks${hash}`} />} />
+              {/* Pages of a phone. A wide screen has both beside the picks. */}
+              <Route
+                path={REPLIES_PATH}
+                element={
+                  compact ? (
+                    <Replies pulls={pulls} sessions={sessions?.sessions ?? []} heading="h1" />
+                  ) : (
+                    <Navigate replace to="/picks" />
+                  )
+                }
+              />
+              <Route
+                path={CHATS_PATH}
+                element={
+                  compact ? (
+                    <section className="scout-chats" aria-labelledby="scout-chats-heading">
+                      <h1 id="scout-chats-heading" className="page-title">
+                        Chats
+                      </h1>
+                      <ScoutChats
+                        sessions={sessions?.sessions ?? null}
+                        projects={projects}
+                        pulls={pulls.data}
+                        titles={titles}
+                      />
+                    </section>
+                  ) : (
+                    <Navigate replace to="/picks" />
+                  )
+                }
+              />
+              <Route path="/picks/sent" element={pullLists("sent")} />
+              <Route path="/picks/merged" element={pullLists("merged")} />
+              <Route
+                path="/picks/pull/:owner/:repo/:number"
+                element={
+                  <PullPage
+                    sessions={sessions?.sessions ?? []}
+                    onChanged={refreshPulls}
+                    onUnauthorized={handleUnauthorized}
+                  />
+                }
+              />
+              <Route
+                path="/inbox"
+                element={
+                  <InboxPage
+                    applierEnabled={status?.apps?.includes("applier") ?? true}
+                    onUnauthorized={handleUnauthorized}
+                    onCountChange={setInboxCount}
+                  />
+                }
+              />
+              <Route
+                path="/work"
+                element={
+                  <WorkPage
+                    sessions={sessions}
+                    sessionsError={sessionsError}
+                    titles={titles}
+                    handleUnauthorized={handleUnauthorized}
+                    picks={picks}
+                    ownerShellEnabled={status?.owner_shell_enabled}
+                    onSessionsChanged={refreshSessionsForPicks}
+                  />
+                }
+              />
+              <Route
+                path="/work/:id"
+                element={
+                  <WorkPage
+                    sessions={sessions}
+                    sessionsError={sessionsError}
+                    titles={titles}
+                    handleUnauthorized={handleUnauthorized}
+                    ownerShellEnabled={status?.owner_shell_enabled}
+                    onSessionsChanged={refreshSessionsForPicks}
+                  />
+                }
+              />
+              <Route
+                path="/work/:id/chat"
+                element={
+                  <WorkPage
+                    sessions={sessions}
+                    sessionsError={sessionsError}
+                    titles={titles}
+                    handleUnauthorized={handleUnauthorized}
+                    ownerShellEnabled={status?.owner_shell_enabled}
+                    onSessionsChanged={refreshSessionsForPicks}
+                    onPullsChanged={pulls.refresh}
+                    pulls={pulls.data}
+                    chatModels={chatModels}
+                    chat
+                    workspace={inScout && sessions === null ? "waiting" : inScout}
+                    compact={compact}
+                  />
+                }
+              />
+              <Route
+                path="/projects/:id"
+                element={
+                  <ProjectRoute
+                    sessions={sessions}
+                    titles={titles}
+                    onUnauthorized={handleUnauthorized}
+                  />
+                }
+              />
+              <Route
+                path="/history"
+                element={
+                  <HistoryRoute
+                    handleUnauthorized={handleUnauthorized}
+                    {...(loadHistory === undefined ? {} : { loadHistory })}
+                    {...(loadTranscript === undefined ? {} : { loadTranscript })}
+                  />
+                }
+              />
+              <Route
+                path="/applier/*"
+                element={<ApplierPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route path="/arena/*" element={<ArenaPage onUnauthorized={handleUnauthorized} />} />
+              <Route
+                path="/usage"
+                element={
+                  <UsagePage
+                    onUnauthorized={handleUnauthorized}
+                    {...(loadUsage === undefined ? {} : { loadUsage })}
+                  />
+                }
+              />
+              <Route
+                path="/usage/limits"
+                element={<LimitsPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route
+                path="/usage/devices"
+                element={<UsageDevicesPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route
+                path="/evaluations"
+                element={<EvaluationsPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route path="*" element={<NotFoundPage />} />
+            </Routes>
+          </Suspense>
         </main>
       </div>
     </div>

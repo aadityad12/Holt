@@ -119,15 +119,19 @@ export async function writeDocuments(
       if (!isModelFailure(error) || resume === undefined || cover_letter === undefined) throw error;
       return { documents: { resume, cover_letter }, choices };
     }
-    choices = draft.choices;
+    let acceptedAny = false;
     corrections = {};
     for (const part of wanted) {
       const attempt = await tryContent(part, draft[part] ?? "", posting, profile, compile);
       const { finished, problems, source } = attempt;
       if (finished !== undefined && finished.rank <= (best[part]?.rank ?? finished.rank)) {
         best[part] = finished;
+        acceptedAny = true;
       }
       if (problems.length > 0) corrections[part] = { source, problems };
+    }
+    if (acceptedAny && (wanted.length === PARTS.length || draft.choices.length > 0)) {
+      choices = draft.choices;
     }
     if (Object.keys(corrections).length > 0 && repairs < REPAIRS) continue;
     const { resume, cover_letter } = best;

@@ -8,17 +8,21 @@ import {
   type ApplierSelection,
 } from "@holt/shared";
 import {
+  useEffect,
   useRef,
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { z } from "zod";
+import { apiRequest } from "../api.js";
 import { usePhone } from "../phone.js";
 import {
   API,
   daysSince,
+  errorText,
   formatDay,
   isActive,
   roleApi,
@@ -41,6 +45,9 @@ import {
   type RoleActions,
 } from "./parts.js";
 import { QuestionsPanel } from "./QuestionsPanel.js";
+import { useUnsavedGuard } from "./unsaved.js";
+
+const okSchema = z.object({ ok: z.literal(true) });
 
 const TABS = { documents: "Documents", fit: "Fit", posting: "Posting", chat: "Chat" };
 type Tab = keyof typeof TABS;
@@ -66,6 +73,8 @@ function DetailsForm({
   actions: RoleActions;
   onClose: () => void;
 }) {
+  const [dirty, setDirty] = useState(false);
+  useUnsavedGuard(dirty);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -78,12 +87,16 @@ function DetailsForm({
       location: text("location"),
       deadline: text("deadline") || null,
     });
-    if (isSaved) onClose();
+    if (isSaved) {
+      setDirty(false);
+      onClose();
+    }
   }
   return (
     <form
       className="applier-panel applier-stack"
       aria-label="Details"
+      onChange={() => setDirty(true)}
       onSubmit={(event) => void save(event)}
     >
       <div className="applier-field-grid">
@@ -132,6 +145,7 @@ function PostingPanel({
   const [edited, setDraft] = useState<string>();
   const draft = edited ?? (role.needs_posting ? "" : undefined);
   const [error, setError] = useState("");
+  useUnsavedGuard(edited !== undefined && edited !== role.posting);
   if (draft === undefined) {
     return (
       <div className="applier-stack">
@@ -281,12 +295,20 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
   const tracker = useApplierData(API, applierIndexSchema, onUnauthorized);
   const narrow = useNarrow();
   const phone = usePhone();
+  const navigate = useNavigate();
   const [chosen, setPicked] = useState<Tab>();
   const [isEditing, setIsEditing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   /** What the next question is about. */
   const [selection, setSelection] = useState<ApplierSelection>();
   const choice = tracker.data?.choice ?? null;
   const role = page.data;
+  const latestVersion = role?.latest_version;
+  useEffect(() => {
+    setSelection(undefined);
+  }, [latestVersion]);
   const actions = useRoleActions(role, choice, page.setData, onUnauthorized);
   // Each has its own errors, shown where the owner is looking.
   const postingActions = useRoleActions(role, choice, page.setData, onUnauthorized);
@@ -334,6 +356,23 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
     );
   };
 
+  const handleDelete = async () => {
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await apiRequest(roleApi(role.id), {
+        method: "DELETE",
+        json: {},
+        schema: okSchema,
+        onUnauthorized,
+      });
+      void navigate("/applier");
+    } catch (failure) {
+      setDeleteError(errorText(failure));
+      setDeleting(false);
+    }
+  };
+
   const links = (
     <div className="applier-actions applier-role-links">
       {role.link !== null && (
@@ -344,6 +383,35 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
       {!isEditing && (
         <button type="button" className="btn-quiet" onClick={() => setIsEditing(true)}>
           Edit details
+        </button>
+      )}
+      {confirmDelete ? (
+        <>
+          <button
+            type="button"
+            className="btn-secondary applier-danger"
+            disabled={deleting}
+            onClick={() => void handleDelete()}
+          >
+            {deleting ? "Deleting…" : "Confirm delete"}
+          </button>
+          <button
+            type="button"
+            className="btn-quiet"
+            disabled={deleting}
+            onClick={() => setConfirmDelete(false)}
+          >
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="btn-quiet applier-danger"
+          disabled={deleting}
+          onClick={() => setConfirmDelete(true)}
+        >
+          Delete role
         </button>
       )}
     </div>
@@ -390,9 +458,9 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
         </div>
       </header>
       {hasRoleNotes(role, actions) && <RoleNotes role={role} actions={actions} />}
-      {(page.error || tracker.error) && (
+      {(page.error || tracker.error || deleteError) && (
         <p className="applier-error" role="alert">
-          {page.error || tracker.error}
+          {deleteError || page.error || tracker.error}
         </p>
       )}
       {!phone && details}

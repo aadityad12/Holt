@@ -15,7 +15,8 @@ import {
 import { ExperimentsSection } from "./ExperimentsSection.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
-import { formatCostUsd, formatTokensShort, providerName } from "./UsagePage.js";
+import { formatCostUsd, formatTokensShort, providerName } from "./usage-format.js";
+import "../styles/usage.css";
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat("en-US", { style: "percent" });

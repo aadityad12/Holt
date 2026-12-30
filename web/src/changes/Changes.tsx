@@ -46,6 +46,7 @@ export function useChanges(
   eligible: boolean,
   status: string | undefined,
   onUnauthorized: () => void,
+  options: { deferUntilOpen?: boolean } = {},
 ) {
   const { pathname, search, hash } = useLocation();
   const query = new URLSearchParams(search);
@@ -61,16 +62,30 @@ export function useChanges(
   const previous = useRef(status);
   const auth = useRef(onUnauthorized);
   auth.current = onUnauthorized;
-  const enabled = eligible || open;
+  const enabled = options.deferUntilOpen ? eligible && open : eligible || open;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
     const before = previous.current;
     previous.current = status;
-    if (before !== undefined && before !== status) setRefresh((value) => value + 1);
+    if (before !== undefined && before !== status) {
+      if (enabledRef.current) setRefresh((value) => value + 1);
+      else dirtyRef.current = true;
+    }
   }, [status]);
 
   useEffect(() => {
+    if (enabled && dirtyRef.current) {
+      dirtyRef.current = false;
+      setRefresh((value) => value + 1);
+    }
+  }, [enabled]);
+
+  useEffect(() => {
     if (!enabled) return undefined;
+    dirtyRef.current = false;
     const controller = new AbortController();
     setLoading(true);
     setError("");
@@ -111,7 +126,10 @@ export function useChanges(
       setFiles(null);
       setScope(value);
     },
-    reload: () => setRefresh((value) => value + 1),
+    reload: () => {
+      if (enabledRef.current) setRefresh((value) => value + 1);
+      else dirtyRef.current = true;
+    },
   };
 }
 
@@ -130,7 +148,9 @@ function readMarks(key: string): Record<string, string> {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
       return Object.fromEntries(
         Object.entries(value).filter(
-          ([id, version]) => /^[a-f0-9]{64}$/.test(id) && typeof version === "string",
+          ([id, version]) =>
+            /^(?:(?:everything|uncommitted):)?[a-f0-9]{64}$/.test(id) &&
+            typeof version === "string",
         ),
       );
     }
@@ -228,6 +248,7 @@ function FileReader({
   expanded,
   toggle,
   scroller,
+  onQuote,
   onUnauthorized,
 }: {
   id: string;
@@ -238,6 +259,7 @@ function FileReader({
   expanded: boolean;
   toggle: (value: boolean) => void;
   scroller: RefObject<HTMLDivElement | null>;
+  onQuote?: (snippet: string) => void;
   onUnauthorized: () => void;
 }) {
   const [whole, setWhole] = useState(false);
@@ -346,6 +368,29 @@ function FileReader({
               >
                 {whole ? "Diff" : "Whole file"}
               </button>
+              {onQuote === undefined ? null : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sel = window.getSelection?.();
+                    const picked =
+                      sel !== null &&
+                      sel !== undefined &&
+                      item.current !== null &&
+                      sel.rangeCount > 0 &&
+                      item.current.contains(sel.anchorNode)
+                        ? sel.toString().trim()
+                        : "";
+                    const snippet =
+                      picked !== ""
+                        ? `In \`${file.path}\`:\n\`\`\`\n${picked.slice(0, 1500)}\n\`\`\``
+                        : `Regarding \`${file.path}\`: `;
+                    onQuote(snippet);
+                  }}
+                >
+                  Quote in chat
+                </button>
+              )}
               <label>
                 <input
                   type="checkbox"
@@ -401,10 +446,19 @@ function FileReader({
 export function ChangesPanel({
   id,
   changes,
+  visible = true,
+  backLabel = "Back to chat",
+  showBack = true,
+  onQuote,
   onUnauthorized,
 }: {
   id: string;
   changes: ReturnType<typeof useChanges>;
+  /** False when kept mounted in the background so hotkeys and focus stay inactive. */
+  visible?: boolean;
+  backLabel?: string;
+  showBack?: boolean;
+  onQuote?: (snippet: string) => void;
   onUnauthorized: () => void;
 }) {
   const storageKey = `holt:changes:read:${id}`;
@@ -415,6 +469,11 @@ export function ChangesPanel({
   const back = useRef<HTMLAnchorElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<ReadonlySet<string> | null>(null);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const markKey = (fileId: string) => `${scope}:${fileId}`;
+  const isRead = (file: ChangeFile) =>
+    marks[markKey(file.id)] === file.version ||
+    (scope === "everything" && marks[file.id] === file.version);
   // Chosen once for each list: a refresh leaves open files open and closed ones closed.
   if (files === null) {
     if (open !== null) setOpen(null);
@@ -451,6 +510,15 @@ export function ChangesPanel({
     box.scrollTop += item.getBoundingClientRect().top - box.getBoundingClientRect().top;
   }
 
+  function jumpToFile(fileId: string) {
+    if (fileId === "") return;
+    const item = fileItems().find((el) => el.dataset["id"] === fileId);
+    if (item === undefined) return;
+    flushSync(() => toggle(fileId, true));
+    showAtTop(item);
+    item.querySelector("summary")?.focus({ preventScroll: true });
+  }
+
   function step(by: 1 | -1) {
     const items = fileItems();
     const item = items[Math.min(items.length - 1, Math.max(0, currentFile(items) + by))];
@@ -463,6 +531,7 @@ export function ChangesPanel({
   stepRef.current = step;
 
   useEffect(() => {
+    if (!visible) return undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
       if (event.key !== "j" && event.key !== "k") return;
@@ -477,7 +546,7 @@ export function ChangesPanel({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  }, [visible]);
 
   function setAll(value: boolean) {
     const items = fileItems();
@@ -487,21 +556,30 @@ export function ChangesPanel({
   }
   // Before the panel is drawn: later, it could take the focus from a file the owner has moved to.
   useLayoutEffect(() => {
-    back.current?.focus({ preventScroll: true });
-  }, []);
+    if (visible && showBack) back.current?.focus({ preventScroll: true });
+  }, [visible, showBack]);
 
   useEffect(() => {
     if (files === null) return;
     setMarks((previous) => {
-      const stale = files.filter(
-        (file) => previous[file.id] !== undefined && previous[file.id] !== file.version,
-      );
+      const stale = files.filter((file) => {
+        const key = `${scope}:${file.id}`;
+        return (
+          (previous[key] !== undefined && previous[key] !== file.version) ||
+          (scope === "everything" &&
+            previous[file.id] !== undefined &&
+            previous[file.id] !== file.version)
+        );
+      });
       if (stale.length === 0) return previous;
       const next = { ...previous };
-      for (const file of stale) delete next[file.id];
+      for (const file of stale) {
+        delete next[`${scope}:${file.id}`];
+        if (scope === "everything") delete next[file.id];
+      }
       return next;
     });
-  }, [files]);
+  }, [files, scope]);
 
   useEffect(() => {
     try {
@@ -510,6 +588,11 @@ export function ChangesPanel({
       // Storage is optional.
     }
   }, [marks, storageKey]);
+
+  const displayedFiles =
+    files === null ? null : unreadOnly ? files.filter((file) => !isRead(file)) : files;
+  const readCount = files === null ? 0 : files.filter((file) => isRead(file)).length;
+  const unreadCount = files === null ? 0 : files.length - readCount;
 
   const compare = (
     <select
@@ -525,31 +608,55 @@ export function ChangesPanel({
   );
   const toolbar = (
     <div className="changes-toolbar">
-      {phone ? null : compare}
+      {/* On a phone it is in the header, where there is one. */}
+      {phone && showBack ? null : compare}
       <button type="button" onClick={reload} disabled={loading}>
         Refresh
       </button>
       {files === null || files.length === 0 ? null : (
-        <div className="changes-steps">
-          {phone && open?.size !== 0 ? null : (
-            <button type="button" onClick={() => setAll(true)}>
-              Expand all
-            </button>
-          )}
-          {phone && open?.size === 0 ? null : (
-            <button type="button" onClick={() => setAll(false)}>
-              Collapse all
-            </button>
-          )}
-          <button type="button" onClick={() => step(-1)} title="Previous file (k)">
-            <span aria-hidden="true">↑</span>
-            <span className="changes-sr"> Previous file</span>
+        <>
+          <button
+            type="button"
+            aria-pressed={unreadOnly}
+            onClick={() => setUnreadOnly((value) => !value)}
+          >
+            Unread ({unreadCount})
           </button>
-          <button type="button" onClick={() => step(1)} title="Next file (j)">
-            <span aria-hidden="true">↓</span>
-            <span className="changes-sr"> Next file</span>
-          </button>
-        </div>
+          {displayedFiles !== null && displayedFiles.length > 1 ? (
+            <select
+              aria-label="Jump to file"
+              value=""
+              onChange={(event) => jumpToFile(event.target.value)}
+            >
+              <option value="">Jump to file…</option>
+              {displayedFiles.map((file) => (
+                <option key={file.id} value={file.id}>
+                  {file.path}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <div className="changes-steps">
+            {phone && open?.size !== 0 ? null : (
+              <button type="button" onClick={() => setAll(true)}>
+                Expand all
+              </button>
+            )}
+            {phone && open?.size === 0 ? null : (
+              <button type="button" onClick={() => setAll(false)}>
+                Collapse all
+              </button>
+            )}
+            <button type="button" onClick={() => step(-1)} title="Previous file (k)">
+              <span aria-hidden="true">↑</span>
+              <span className="changes-sr"> Previous file</span>
+            </button>
+            <button type="button" onClick={() => step(1)} title="Next file (j)">
+              <span aria-hidden="true">↓</span>
+              <span className="changes-sr"> Next file</span>
+            </button>
+          </div>
+        </>
       )}
     </div>
   );
@@ -567,22 +674,24 @@ export function ChangesPanel({
             <span className="changes-removed">
               −{files.reduce((total, file) => total + file.removed, 0)}
             </span>{" "}
-            · {files.filter((file) => marks[file.id] === file.version).length} read
+            · {readCount} read
           </p>
         )}
-        <Link
-          to={changes.to}
-          ref={back}
-          onClick={(event) => {
-            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
-            event.preventDefault();
-            leave();
-          }}
-          aria-label="Back to chat"
-        >
-          {phone ? <BackIcon /> : "Back to chat"}
-        </Link>
-        {phone ? compare : null}
+        {showBack ? (
+          <Link
+            to={changes.to}
+            ref={back}
+            onClick={(event) => {
+              if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+              event.preventDefault();
+              leave();
+            }}
+            aria-label={backLabel}
+          >
+            {phone ? <BackIcon /> : backLabel}
+          </Link>
+        ) : null}
+        {phone && showBack ? compare : null}
       </header>
       {phone ? null : toolbar}
       <div className="changes-scroll" ref={scroller} aria-busy={loading}>
@@ -591,7 +700,7 @@ export function ChangesPanel({
             {error}
           </p>
         )}
-        {files === null ? (
+        {displayedFiles === null ? (
           error === "" && (
             <p className="changes-message" role="status">
               Loading changes…
@@ -599,11 +708,15 @@ export function ChangesPanel({
           )
         ) : (
           <>
-            {files.length === 0 ? (
-              <p className="changes-message">No changed files.</p>
+            {displayedFiles.length === 0 ? (
+              <p className="changes-message">
+                {files !== null && files.length > 0 && unreadOnly
+                  ? "All files are marked read."
+                  : "No changed files."}
+              </p>
             ) : (
               <ul className="changes-files" aria-label="Changed files">
-                {files.map((file) => (
+                {displayedFiles.map((file) => (
                   <FileReader
                     key={file.id}
                     id={id}
@@ -612,15 +725,20 @@ export function ChangesPanel({
                     expanded={open?.has(file.id) ?? false}
                     toggle={(value) => toggle(file.id, value)}
                     scroller={scroller}
-                    read={marks[file.id] === file.version}
+                    read={isRead(file)}
                     mark={(value) =>
                       setMarks((previous) => {
                         const next = { ...previous };
-                        if (value) next[file.id] = file.version;
-                        else delete next[file.id];
+                        const key = markKey(file.id);
+                        if (value) next[key] = file.version;
+                        else {
+                          delete next[key];
+                          if (scope === "everything") delete next[file.id];
+                        }
                         return next;
                       })
                     }
+                    {...(onQuote === undefined ? {} : { onQuote })}
                     onUnauthorized={onUnauthorized}
                   />
                 ))}

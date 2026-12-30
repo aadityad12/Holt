@@ -5,6 +5,7 @@
  */
 import {
   followPullRequestSchema,
+  issueResponseSchema,
   pullChatRequestSchema,
   pullDetailResponseSchema,
   pullKeyParts,
@@ -16,12 +17,16 @@ import {
 } from "@holt/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../../auth/rules.js";
+import type { FetchLike } from "../../credentials.js";
 import { isAgentSocketRequest } from "../../sessions/channel.js";
+import { registerImages } from "./images.js";
+import { GithubProblem } from "./reader.js";
 import type { PullContext, PullFollower, PullOutcome } from "./service.js";
 
 export interface PullsApiDependencies {
   /** Absent without Scout. */
   pulls: PullFollower | undefined;
+  imageFetch?: FetchLike | undefined;
   publicOrigin?: string | undefined;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
@@ -53,6 +58,7 @@ export function registerPullsApi(api: FastifyInstance, deps: PullsApiDependencie
     pullsResponseSchema.parse(pulls?.list() ?? { available: false, pulls: [] }),
   );
   if (pulls === undefined) return;
+  registerImages(api, read, deps.imageFetch);
 
   api.get<{ Params: { owner: string; repo: string; number: string } }>(
     "/scout/pulls/:owner/:repo/:number",
@@ -64,6 +70,23 @@ export function registerPullsApi(api: FastifyInstance, deps: PullsApiDependencie
       return found === undefined
         ? reply.code(404).send({ error: "Holt does not follow this pull request." })
         : pullDetailResponseSchema.parse(found);
+    },
+  );
+
+  api.get<{ Params: { owner: string; repo: string; number: string } }>(
+    "/scout/issues/:owner/:repo/:number",
+    read,
+    async (request, reply) => {
+      const { owner, repo, number } = request.params;
+      const key = `${owner}/${repo}#${number}`;
+      if (pullKeyParts(key) === undefined) return reply.code(400).send({ error: "bad request" });
+      try {
+        return issueResponseSchema.parse(await pulls.issue(key));
+      } catch (error) {
+        if (!(error instanceof GithubProblem)) throw error;
+        const status = { missing: 404, moved: 404, limited: 429, failed: 502 }[error.kind];
+        return reply.code(status).send({ error: error.message });
+      }
     },
   );
 

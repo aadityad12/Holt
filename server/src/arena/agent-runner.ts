@@ -61,8 +61,10 @@ function recipeProblem(providers: Providers, recipe: StoredRecipe): string | nul
     return "Arena needs one provider name per installed CLI login";
   }
   if (recipe.model === "default") return "Arena recipes must identify a model";
-  if (recipe.helper_agents.length > 0 && tool === "codex") {
-    return "Holt's managed Codex policy disables helper agents";
+  if (recipe.helper_agents.length > 0 && tool !== "claude") {
+    return tool === "codex"
+      ? "Holt's managed Codex policy disables helper agents"
+      : "Arena helper agents are only supported for Claude Code setups";
   }
   for (const helper of recipe.helper_agents) {
     if (
@@ -296,8 +298,9 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
           try {
             await rm(stage, { recursive: true, force: true });
           } catch {
-            result.outcome = "failed";
-            result.failure = "cleanup_failed";
+            if (result.outcome === "failed") {
+              result.failure = "cleanup_failed";
+            }
           }
         }
         result.endedAt = new Date().toISOString();

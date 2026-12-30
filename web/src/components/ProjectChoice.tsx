@@ -15,7 +15,10 @@ const NEW = "new";
 export function repoFromText(text: string): string | null {
   const repo = text
     .trim()
-    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, "")
+    .replace(
+      /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)/i,
+      "",
+    )
     .replace(/[?#].*$/, "")
     .split("/")
     .slice(0, 2)
@@ -26,10 +29,12 @@ export function repoFromText(text: string): string | null {
 
 /** Adds a project, in the place where one is chosen. */
 function NewProject({
+  repoOnly,
   onAdded,
   onCancel,
   onUnauthorized,
 }: {
+  repoOnly: boolean;
   onAdded: (project: ProjectDto) => void;
   onCancel: () => void;
   onUnauthorized: () => void;
@@ -72,29 +77,31 @@ function NewProject({
   return (
     // Its own form would sit inside the one of the message.
     <div className="card new-project" role="group" aria-labelledby={`${ids}-title`}>
-      <h2 id={`${ids}-title`}>New project</h2>
-      <div className="new-project-kinds">
-        {(
-          [
-            [false, "GitHub repository"],
-            [true, "Empty folder"],
-          ] as const
-        ).map(([value, label]) => (
-          <label key={label}>
-            <input
-              type="radio"
-              name={`${ids}-kind`}
-              checked={empty === value}
-              disabled={busy}
-              onChange={() => {
-                setEmpty(value);
-                setError("");
-              }}
-            />
-            {label}
-          </label>
-        ))}
-      </div>
+      <h2 id={`${ids}-title`}>{repoOnly ? "Clone a repository" : "New project"}</h2>
+      {repoOnly ? null : (
+        <div className="new-project-kinds">
+          {(
+            [
+              [false, "GitHub repository"],
+              [true, "Empty folder"],
+            ] as const
+          ).map(([value, label]) => (
+            <label key={label}>
+              <input
+                type="radio"
+                name={`${ids}-kind`}
+                checked={empty === value}
+                disabled={busy}
+                onChange={() => {
+                  setEmpty(value);
+                  setError("");
+                }}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      )}
       <label htmlFor={`${ids}-text`}>{empty ? "Name" : "Repository"}</label>
       <input
         id={`${ids}-text`}
@@ -141,7 +148,7 @@ function NewProject({
           disabled={busy || text.trim() === ""}
           onClick={add}
         >
-          {busy ? "Adding…" : "Add project"}
+          {busy ? "Adding…" : repoOnly ? "Clone" : "Add project"}
         </button>
         <button type="button" className="btn-quiet" disabled={busy} onClick={onCancel}>
           Cancel
@@ -151,13 +158,15 @@ function NewProject({
   );
 }
 
-/** Which project a new chat works in, with "New project" in the same place. */
+/** Which project a new chat works in, with "New project" in the same place. In Scout
+ * (`repoOnly`) it is always a repository. */
 export function ProjectChoice({
   projects,
   chosen,
   sessions,
   disabled,
   adding,
+  repoOnly = false,
   onAdding,
   onChoose,
   onAdded,
@@ -168,6 +177,7 @@ export function ProjectChoice({
   sessions: readonly SessionDto[];
   disabled: boolean;
   adding: boolean;
+  repoOnly?: boolean;
   onAdding: (adding: boolean) => void;
   onChoose: (id: string | null) => void;
   onAdded: (project: ProjectDto) => void;
@@ -186,7 +196,7 @@ export function ProjectChoice({
   return (
     <div className="project-choice">
       <div className="project-choice-line">
-        <label htmlFor={id}>Project</label>
+        <label htmlFor={id}>{repoOnly ? "Repository" : "Project"}</label>
         <select
           id={id}
           ref={select}
@@ -203,19 +213,20 @@ export function ProjectChoice({
             <option value="">Loading…</option>
           ) : (
             <>
-              <option value="">No project</option>
+              <option value="">{repoOnly ? "Choose a repository" : "No project"}</option>
               {projects.map((project) => (
                 <option key={project.id} value={project.id}>
-                  {project.name}
+                  {repoOnly ? project.repo : project.name}
                 </option>
               ))}
-              <option value={NEW}>New project…</option>
+              <option value={NEW}>{repoOnly ? "Clone a repository…" : "New project…"}</option>
             </>
           )}
         </select>
       </div>
       {adding ? (
         <NewProject
+          repoOnly={repoOnly}
           onAdded={onAdded}
           onCancel={() => {
             onAdding(false);

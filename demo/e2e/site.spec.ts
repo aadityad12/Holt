@@ -11,7 +11,7 @@ for (const width of [320, 390, 768, 1440]) {
     for (const image of await page.locator("header img, figure img, footer img").all()) {
       await image.evaluate((el: HTMLImageElement) => el.decode());
     }
-    await page.getByRole("button", { name: "Watch demo" }).click();
+    await page.getByRole("button", { name: "Watch tour" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await dialog.locator("img").evaluate((el: HTMLImageElement) => el.decode());
@@ -74,10 +74,59 @@ test("social cards use the published URL and the shipped image dimensions", asyn
   expect(dimensions).toEqual([1200, 630]);
 });
 
+test("resizing a live page keeps controls clear of the headline and previews", async ({ page }) => {
+  await page.goto(site);
+  await page.evaluate(() => document.fonts.ready);
+  await page.getByRole("button", { name: "OSS Scout" }).click();
+
+  // Shrink a desktop window into a side pane, rotate a phone, then expand it again.
+  for (const width of [
+    1920, 1092, 951, 950, 761, 760, 601, 600, 371, 370, 320, 280, 844, 390, 1440,
+  ]) {
+    await page.setViewportSize({ width, height: width === 844 ? 390 : 850 });
+    const collisions = await page.evaluate(() => {
+      const items = document.querySelectorAll<HTMLElement>(
+        "header img, nav a, h1, .hero p, .actions > *, .examples button, figure a, figcaption, #demo h2, #demo p, .terminal, .more h2, .more p, .more a, footer img, footer a",
+      );
+      const visible = [...items].filter((item) => item.getClientRects().length);
+      const problems: string[] = [];
+      const label = (item: HTMLElement) => item.innerText.trim() || item.tagName;
+      for (const [index, item] of visible.entries()) {
+        const a = item.getBoundingClientRect();
+        if (a.left < 0 || a.right > innerWidth || item.scrollWidth > item.clientWidth + 1) {
+          problems.push(label(item) + " overflows");
+        }
+        for (const other of visible.slice(index + 1)) {
+          const b = other.getBoundingClientRect();
+          if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) {
+            problems.push(label(item) + " overlaps " + label(other));
+          }
+        }
+      }
+      return problems;
+    });
+    expect(collisions, `at ${width}px`).toEqual([]);
+    await expect(page.locator("#picks img:visible")).toHaveCount(1);
+    await expect(page.locator("#picks img:visible")).toHaveAttribute(
+      "src",
+      width <= 600 ? "site/picks-mobile.webp" : "screenshots/picks-light.png",
+    );
+  }
+});
+
+test("Try the demo opens the standalone Scout workspace", async ({ page }) => {
+  await page.goto(site);
+  await page.getByRole("link", { name: "Try the demo" }).click();
+  await expect(
+    page.getByRole("heading", { name: "World view cuts off the map", level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run checks" })).toBeVisible();
+});
+
 test("keyboard visitors can switch previews without losing focus", async ({ page }) => {
   await page.goto(site);
   const previews = page.getByRole("group", { name: "Preview Holt apps" });
-  await page.getByRole("button", { name: "Watch demo" }).focus();
+  await page.getByRole("link", { name: "Try it locally" }).focus();
   for (const [name, key, caption] of [
     ["Chat", "Enter", "laptop"],
     ["OSS Scout", "Space", "pull request"],

@@ -132,9 +132,15 @@ function CopyRow({
           </>
         )}
       </p>
+      {copy.dir === undefined ? null : (
+        <p className="field-hint">
+          Folder: <code>{copy.dir}</code>
+        </p>
+      )}
       {chat === undefined ? null : (
-        <p>
+        <p className="cleanup-actions">
           <Link to={chat.to}>Open its chat</Link>
+          <Link to={`${chat.to}?changes=`}>View changes</Link>
         </p>
       )}
       {copy.in_use ? (
@@ -412,9 +418,10 @@ export function ProjectPage({
               Separate copies
             </h2>
             {copiesFailed ? (
-              <p className="error-text" role="alert">
-                Unable to check the separate copies.
-              </p>
+              <LoadError
+                message="Unable to check the separate copies."
+                onRetry={() => loadCopies()}
+              />
             ) : copies === null ? (
               <p className="field-hint" role="status">
                 Checking for separate copies…
@@ -467,7 +474,7 @@ export function ProjectPage({
           <h3>Remove project</h3>
           <RemoveProject
             project={project}
-            running={active.length > 0}
+            running={active.some((session) => session.paused == null)}
             onUnauthorized={onUnauthorized}
           />
         </details>

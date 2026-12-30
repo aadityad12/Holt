@@ -1,0 +1,131 @@
+# Files of the clones that no chat has changed. The editor of a chat shows them
+# beside the changed ones, which are in chats.toml.
+
+[[file]]
+repo = "otterpoint/tidecal"
+path = "README.md"
+text = """
+# tidecal
+
+Syncs calendars between CalDAV servers and plain ICS files.
+
+```sh
+npm install
+npm test
+```
+"""
+
+[[file]]
+repo = "otterpoint/tidecal"
+path = "package.json"
+text = """
+{
+  "name": "tidecal",
+  "version": "2.4.1",
+  "type": "module",
+  "scripts": {
+    "test": "jest",
+    "lint": "eslint ."
+  }
+}
+"""
+
+[[file]]
+repo = "otterpoint/tidecal"
+path = "src/ics/format.ts"
+text = """
+const pad = (value: number): string => String(value).padStart(2, "0");
+
+/** `20270114`, for a DATE value. */
+export function formatDate(at: Date): string {
+  return `${at.getUTCFullYear()}${pad(at.getUTCMonth() + 1)}${pad(at.getUTCDate())}`;
+}
+
+/** `20270114T093000Z`, for a DATE-TIME value in UTC. */
+export function formatDateTime(at: Date): string {
+  const time = `${pad(at.getUTCHours())}${pad(at.getUTCMinutes())}${pad(at.getUTCSeconds())}`;
+  return `${formatDate(at)}T${time}Z`;
+}
+"""
+
+[[file]]
+repo = "otterpoint/tidecal"
+path = "src/ics/read.ts"
+text = """
+import type { Calendar } from "../calendar";
+import { unfold } from "./lines";
+
+/** Reads a calendar from the text of an ICS file. */
+export function readIcs(text: string): Calendar {
+  const calendar: Calendar = { events: [] };
+  for (const line of unfold(text)) {
+    if (line === "BEGIN:VEVENT") calendar.events.push({ uid: "", allDay: false });
+  }
+  return calendar;
+}
+"""
+
+[[file]]
+repo = "otterpoint/tidecal"
+path = "src/calendar.ts"
+text = """
+export interface CalendarEvent {
+  uid: string;
+  summary?: string;
+  start: Date;
+  /** Exclusive, as in RFC 5545. */
+  end: Date;
+  allDay: boolean;
+}
+
+export interface Calendar {
+  events: CalendarEvent[];
+}
+"""
+
+[[file]]
+repo = "otterpoint/tidecal"
+path = "src/caldav/client.ts"
+text = """
+export interface CalDavOptions {
+  url: URL;
+  user: string;
+}
+
+export class CalDavClient {
+  constructor(private readonly options: CalDavOptions) {}
+
+  get address(): string {
+    return this.options.url.href;
+  }
+}
+"""
+
+[[file]]
+repo = "lumenfield/tilecraft"
+path = "src/server/etag.ts"
+text = """
+import { createHash } from "node:crypto";
+import type { Tile } from "../tile";
+
+/** The tag a browser sends back to ask whether its tile is still good. */
+export function etagOf(tile: Tile): string {
+  const hash = createHash("sha256");
+  hash.update(tile.mtime.toString(36));
+  hash.update(tile.bytes);
+  const tag = hash.digest("base64url").slice(0, 27);
+  return `"${tag}"`;
+}
+"""
+
+[[file]]
+repo = "lumenfield/tilecraft"
+path = "package.json"
+text = """
+{
+  "name": "tilecraft",
+  "version": "4.2.0",
+  "type": "module",
+  "scripts": { "test": "vitest run" }
+}
+"""

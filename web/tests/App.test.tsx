@@ -148,16 +148,13 @@ describe("App shell layout, routing, and styles", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "Picks" }));
     expect(screen.getByRole("heading", { name: "Picks" })).toBeTruthy();
-    await waitFor(() => {
-      expect(loadSpy).toHaveBeenCalledTimes(2);
-    });
+    expect(loadSpy).toHaveBeenCalledTimes(1);
 
-    // Picks has a tab of that name too; the page of all sessions is in the main navigation.
+    // Scout has its own navigation, and a way back to Holt's.
+    fireEvent.click(screen.getByRole("link", { name: "Back to Holt" }));
     fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
-    await waitFor(() => {
-      expect(loadSpy).toHaveBeenCalledTimes(3);
-    });
+    expect(loadSpy).toHaveBeenCalledTimes(1);
 
     cleanup();
     render(<App initialEntries={["/work/job-42"]} loadStatus={okStatus} />);
@@ -190,8 +187,10 @@ describe("App shell layout, routing, and styles", () => {
       dispatchEvent: () => false,
     }));
     try {
+      // Never answers, so that the page stays at loading.
+      vi.stubGlobal("fetch", () => new Promise(() => undefined));
       render(<App initialEntries={["/work/holt-0a1b2c3d"]} loadStatus={okStatus} />);
-      expect(screen.getByRole("heading", { name: "Session holt-0a1b2c3d" })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "Session holt-0a1b2c3d" })).toBeTruthy();
       expect(screen.getByText("Loading the session…")).toBeTruthy();
       expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
     } finally {
@@ -209,17 +208,18 @@ describe("App shell layout, routing, and styles", () => {
   });
 
   it("renders null immediately when client-side route navigation hits UnauthorizedError", async () => {
-    const loadSpy = vi
-      .fn<() => ReturnType<typeof okStatus>>()
-      .mockResolvedValueOnce({
-        version: "0.1.0",
-        uptime_seconds: 65,
-        database: { state: "ok", schema_version: 3 },
-      })
+    const sessionsSpy = vi
+      .fn<() => Promise<{ sessions: []; providers: []; max_sessions: number }>>()
+      .mockResolvedValueOnce({ sessions: [], providers: [], max_sessions: 4 })
       .mockRejectedValueOnce(new UnauthorizedError());
 
     const { container } = render(
-      <App initialEntries={["/dashboard"]} loadStatus={loadSpy} loadScout={okScout} />,
+      <App
+        initialEntries={["/dashboard"]}
+        loadStatus={okStatus}
+        loadScout={okScout}
+        loadSessions={sessionsSpy}
+      />,
     );
     await waitFor(() => {
       expect(screen.getByText("0.1.0")).toBeTruthy();
@@ -393,6 +393,7 @@ describe("App shell layout, routing, and styles", () => {
     expect(screen.queryByText("Couldn't refresh activity feed.")).toBeNull();
 
     fireEvent.click(screen.getByRole("link", { name: "Picks" }));
+    fireEvent.click(screen.getByRole("link", { name: "Back to Holt" }));
     fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
     await waitFor(() => {

@@ -45,14 +45,21 @@ export const README_SHOTS: readonly Shot[] = [
     name: "picks",
     path: () => "/picks",
     ready: async (page) => {
-      await page.getByText("Tiles at the antimeridian").first().waitFor();
-      await page.getByText("Tiles at the antimeridian").first().click();
+      await page.getByRole("button", { name: "Tiles at the antimeridian" }).waitFor();
     },
   },
   {
     name: "changes",
     path: (demo) => `/work/${chatId(demo, "Keep hot tiles in the cache")}/chat?changes`,
-    ready: (page) => page.getByText("src/cache/tile-cache.ts").first().waitFor(),
+    ready: (page) => page.locator(".changes-line").first().waitFor(),
+  },
+  {
+    name: "contribution",
+    path: (demo) => `/work/${chatId(demo, "otterpoint/tidecal#84")}/chat`,
+    ready: async (page) => {
+      await page.getByText("writeEvent").first().waitFor();
+      await page.getByText("When I export a calendar").waitFor();
+    },
   },
   {
     name: "usage",

@@ -1,12 +1,12 @@
 {
   "name": "@holt/demo",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "pnpm --filter @holt/shared build && playwright test"
+    "e2e": "pnpm --filter @holt/shared build && pnpm --filter @holt/web build:scout && playwright test"
   },
   "dependencies": {
     "@holt/shared": "workspace:*",

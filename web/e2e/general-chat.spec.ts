@@ -141,7 +141,7 @@ test("starts a general chat safely by keyboard at 390px and keeps the draft on f
   const posted = await mockChat(page, true);
   const hostile = '<img src="/test-image" onerror="window.hostile = true">';
   const message = `  ${hostile}  \n<script>window.hostile = true</script>\n${"x".repeat(400)}`;
-  await page.goto("/picks");
+  await page.goto("/inbox");
   await page.getByRole("link", { name: "New chat" }).click();
   const input = page.getByRole("textbox", { name: "Message" });
   await expect(input).toBeFocused();

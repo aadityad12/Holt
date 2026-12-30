@@ -227,6 +227,8 @@ describe("[sessions] and [providers.*] in the config", () => {
   it("has defaults", () => {
     expect(parseConfig(BASE, {}).sessions).toEqual({
       max_sessions: 3,
+      helpers: true,
+      project_chats: true,
       pending_attach_timeout_seconds: 60,
       approval_timeout_minutes: 30,
       briefings_dir: "/srv/agent/briefings",

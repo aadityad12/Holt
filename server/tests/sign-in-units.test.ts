@@ -613,9 +613,15 @@ describe("auth request classification helpers", () => {
     expect(isBrowserDocumentNavigation(fakeRequest("/", { accept: "text/html;q=0" }))).toBe(false);
   });
 
-  it("builds /pair.js with / or /audit redirect target", () => {
-    expect(buildPairScript()).toContain('window.location.assign("/audit")');
-    expect(buildPairScript("/")).toContain('window.location.assign("/")');
+  it("builds /pair.js with / or /audit fallback redirect target and ?next=/hash preservation", () => {
+    expect(buildPairScript()).toContain(': "/audit";');
+    expect(buildPairScript()).toContain(
+      'window.location.assign(dest + (window.location.hash || ""))',
+    );
+    expect(buildPairScript("/")).toContain(': "/";');
+    expect(buildPairScript("/")).toContain(
+      'window.location.assign(dest + (window.location.hash || ""))',
+    );
   });
 
   it("says where the code comes from, and one thing for a wrong, used or expired code", () => {

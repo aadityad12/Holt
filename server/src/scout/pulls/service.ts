@@ -7,6 +7,7 @@
 import {
   pullKeyOfLink,
   pullKeyParts,
+  type IssueResponse,
   type PullDetailResponse,
   type PullDto,
   type PullsResponse,
@@ -57,6 +58,10 @@ export interface PushTarget {
 }
 
 export type PullRefusal = { ok: false; status: 404 | 409 | 422 | 429 | 502; error: string };
+/** How old an issue may be that is shown again. */
+const ISSUE_MAX_AGE_MS = 60_000;
+const MAX_ISSUES = 30;
+
 export type PullOutcome = { ok: true; pull: PullDto } | PullRefusal;
 
 /** What the scout data has of pull requests. */
@@ -85,10 +90,15 @@ const same = (a: string | null | undefined, b: string): boolean =>
 export class PullFollower {
   private readonly readings = new Map<string, PullReading>();
   private readonly problems = new Map<string, string>();
+  private readonly issues = new Map<string, IssueResponse>();
   /** The code of the pull request that was opened last: it can be large. */
   private code: { key: string; version: string; files: PullFiles } | undefined;
-  /** One reading at a time: a second asker finds the answer of the first. */
-  private queue: Promise<unknown> = Promise.resolve();
+  /** Serialized priority queue: interactive requests jump ahead of background refreshes. */
+  private readonly interactiveQueue: (() => void)[] = [];
+  private readonly backgroundQueue: (() => void)[] = [];
+  private runningTask = false;
+  private idleWaiters: (() => void)[] = [];
+  private adoptedScout: { ref: ScoutPulls; inFlightLen: number; publicPrsLen: number } | undefined;
   private pausedUntil = 0;
   private timer: NodeJS.Timeout | undefined;
   private closed = false;
@@ -103,7 +113,11 @@ export class PullFollower {
     this.closed = true;
     clearTimeout(this.timer);
     this.options.reader.close();
-    await this.queue;
+    if (this.runningTask || this.interactiveQueue.length > 0 || this.backgroundQueue.length > 0) {
+      await new Promise<void>((resolve) => {
+        this.idleWaiters.push(resolve);
+      });
+    }
   }
 
   private async loop(): Promise<void> {
@@ -120,11 +134,11 @@ export class PullFollower {
 
   /** Reads every open one once. True when GitHub could not be asked about one of them. */
   async round(): Promise<boolean> {
-    this.adopt();
+    this.adopt(true);
     let failed = false;
     for (const { key } of this.rows("state = 'open'")) {
       if (this.closed) break;
-      const problem = await this.refresh(key, INTERVAL_MS / 2);
+      const problem = await this.refresh(key, INTERVAL_MS / 2, "background");
       if (problem?.kind === "limited") return true;
       failed ||= problem?.kind === "failed";
     }
@@ -132,10 +146,23 @@ export class PullFollower {
   }
 
   /** Puts what the scout data has on the list. One the owner took off stays off. */
-  private adopt(): void {
-    const { in_flight, public_prs } = this.options.scout();
+  private adopt(force = false): void {
+    const scout = this.options.scout();
+    const inFlightLen = scout.in_flight.length;
+    const publicPrsLen = scout.public_prs?.length ?? 0;
+    if (
+      !force &&
+      this.adoptedScout !== undefined &&
+      this.adoptedScout.ref === scout &&
+      this.adoptedScout.inFlightLen === inFlightLen &&
+      this.adoptedScout.publicPrsLen === publicPrsLen
+    ) {
+      return;
+    }
+    this.adoptedScout = { ref: scout, inFlightLen, publicPrsLen };
+    const { in_flight, public_prs } = scout;
     const insert = this.options.db.prepare(
-      "INSERT INTO scout_pulls (key, item_key, state, title, added_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
+      "INSERT INTO scout_pulls (key, item_key, state, title, added_at, finished_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
     );
     let open = this.rows("state = 'open'").length;
     for (const row of in_flight) {
@@ -144,30 +171,56 @@ export class PullFollower {
       if (pullKeyParts(key) === undefined) continue;
       const item = typeof row["key"] === "string" && !same(row["key"], key) ? row["key"] : null;
       const title = typeof row["title"] === "string" ? row["title"].slice(0, 300) : "";
-      open += insert.run(key, item, "open", title, this.at()).changes;
+      open += insert.run(key, item, "open", title, this.at(), null).changes;
     }
     for (const { key, title, status } of public_prs ?? []) {
       if (status !== "merged" || pullKeyParts(key) === undefined) continue;
-      insert.run(key, null, "merged", title.slice(0, 300), this.at());
+      const nowIso = this.at();
+      insert.run(key, null, "merged", title.slice(0, 300), nowIso, nowIso);
     }
   }
 
   list(): PullsResponse {
     this.adopt();
+    const listed = [
+      ...this.rows("state = 'open' ORDER BY added_at, key"),
+      ...this.rows(
+        `state <> 'open' ORDER BY coalesce(finished_at, '') DESC, added_at DESC, key LIMIT ${MAX_FINISHED_SHOWN}`,
+      ),
+    ];
+    const chatsByKey = this.chatsForKeys(listed.map((row) => row.key));
     return {
       available: true,
-      pulls: [
-        ...this.rows("state = 'open' ORDER BY added_at, key"),
-        ...this.rows(
-          `state <> 'open' ORDER BY coalesce(finished_at, '') DESC, added_at DESC, key LIMIT ${MAX_FINISHED_SHOWN}`,
-        ),
-      ].map((row) => this.dto(row)),
+      pulls: listed.map((row) => this.dto(row, chatsByKey.get(row.key) ?? [])),
     };
   }
 
+  private chatsForKeys(keys: readonly string[]): Map<string, string[]> {
+    const map = new Map<string, string[]>();
+    if (keys.length === 0) return map;
+    const marks = keys.map(() => "?").join(", ");
+    const rows = this.options.db
+      .prepare(
+        `SELECT pull_key, session_id FROM scout_pull_chats WHERE pull_key IN (${marks}) ORDER BY rowid DESC`,
+      )
+      .all(...keys) as { pull_key: string; session_id: string }[];
+    for (const { pull_key, session_id } of rows) {
+      let list = map.get(pull_key);
+      if (list === undefined) {
+        list = [];
+        map.set(pull_key, list);
+      }
+      list.push(session_id);
+    }
+    return map;
+  }
+
   async detail(key: string): Promise<PullDetailResponse | undefined> {
-    if (this.row(key) === undefined) return undefined;
-    await this.refresh(key, OPEN_MAX_AGE_MS);
+    const existing = this.row(key);
+    if (existing === undefined) return undefined;
+    if (existing.state === "open" || !this.readings.has(key.toLowerCase())) {
+      await this.refresh(key, OPEN_MAX_AGE_MS);
+    }
     const row = this.row(key);
     if (row === undefined) return undefined;
     const reading = this.readings.get(key.toLowerCase());
@@ -176,6 +229,7 @@ export class PullFollower {
     const pull = this.dto(row);
     return {
       pull,
+      about: reading?.about ?? null,
       messages: reading?.messages ?? [],
       messages_cut: reading?.messagesCut ?? false,
       files: files?.files ?? null,
@@ -186,6 +240,40 @@ export class PullFollower {
           ? null
           : chatStartOf(row.key, number, reading, this.options.modes(repo), this.isOwn(repo)),
     };
+  }
+
+  /** An issue's text for the owner to read beside the work. Throws a `GithubProblem`. */
+  async issue(key: string): Promise<IssueResponse> {
+    const slot = key.toLowerCase();
+    const kept = this.issues.get(slot);
+    if (kept !== undefined && this.now() - Date.parse(kept.read_at) < ISSUE_MAX_AGE_MS) return kept;
+    if (this.options.reader.issue === undefined) {
+      throw new GithubProblem("failed", "Issues cannot be read here.");
+    }
+    if (this.now() < this.pausedUntil) {
+      if (kept !== undefined) return kept;
+      throw new GithubProblem(
+        "limited",
+        "GitHub asked Holt to wait before it asks again.",
+        this.pausedUntil,
+      );
+    }
+    try {
+      const read = await this.options.reader.issue(key);
+      this.issues.delete(slot);
+      this.issues.set(slot, read);
+      const oldest = this.issues.keys().next();
+      if (this.issues.size > MAX_ISSUES && oldest.done !== true) this.issues.delete(oldest.value);
+      return read;
+    } catch (error) {
+      if (error instanceof GithubProblem && error.until !== null) {
+        this.pausedUntil = Math.max(this.pausedUntil, error.until);
+      }
+      if (kept !== undefined && error instanceof GithubProblem && error.kind !== "missing") {
+        return kept;
+      }
+      throw error;
+    }
   }
 
   /** Follows the pull request behind a link, which has to be the owner's own. */
@@ -258,7 +346,19 @@ export class PullFollower {
   settle(key: string, seenAt: string, context: PullContext): PullOutcome {
     const row = this.row(key);
     if (row === undefined) return this.refuse(404, NOT_FOLLOWED, context);
-    const at = Math.min(Date.parse(seenAt), this.now());
+    const seenMs = Date.parse(seenAt);
+    const reading = this.readings.get(key.toLowerCase());
+    const boundedSeenMs = Math.min(seenMs, this.now());
+    // When settling the exact reading currently shown, include every message in that reading
+    // so slight GitHub/host clock skew or in-flight comments cannot turn Settle into a no-op.
+    const latestInShownReading =
+      reading !== undefined && reading.readAt === seenAt
+        ? reading.messages
+            .map((m) => Date.parse(m.at))
+            .filter((ms) => Number.isFinite(ms))
+            .reduce((best, ms) => (ms > best ? ms : best), -Infinity)
+        : -Infinity;
+    const at = Math.max(boundedSeenMs, latestInShownReading);
     this.options.db
       .prepare("UPDATE scout_pulls SET settled_at = max(coalesce(settled_at, ''), ?) WHERE key = ?")
       .run(new Date(at).toISOString(), key);
@@ -293,6 +393,19 @@ export class PullFollower {
       .prepare("SELECT pull_key FROM scout_pull_chats WHERE session_id = ?")
       .get(sessionId) as { pull_key: string } | undefined;
     return row?.pull_key;
+  }
+
+  /** The base branch of a chat's linked pull request, when known. */
+  async baseOfChat(sessionId: string): Promise<string | null> {
+    const key = this.keyOfChat(sessionId);
+    if (key === undefined || this.row(key) === undefined) return null;
+    const slot = key.toLowerCase();
+    let reading = this.readings.get(slot);
+    if (reading === undefined) {
+      await this.refresh(key, OPEN_MAX_AGE_MS);
+      reading = this.readings.get(slot);
+    }
+    return reading?.base.ref ?? null;
   }
 
   /**
@@ -339,8 +452,14 @@ export class PullFollower {
         }
         continue;
       }
-      const fork = `${this.options.ownerLogin()}/${repo.slice(repo.indexOf("/") + 1)}`;
-      if (!same(reading.head.repo, fork)) {
+      const owner = this.options.ownerLogin();
+      const fork = `${owner}/${repo.slice(repo.indexOf("/") + 1)}`;
+      const headRepo = reading.head.repo;
+      const headOwner =
+        headRepo !== null && headRepo.includes("/")
+          ? headRepo.slice(0, headRepo.indexOf("/"))
+          : null;
+      if (!same(headOwner, owner)) {
         return `The branch of pull request #${number} is not in your fork ${fork}, so Holt cannot push to it.`;
       }
       return {
@@ -402,10 +521,42 @@ export class PullFollower {
       .run(sessionId, key);
   }
 
-  private inTurn<T>(work: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(work);
-    this.queue = result.catch(() => undefined);
-    return result;
+  private inTurn<T>(
+    work: () => Promise<T>,
+    priority: "interactive" | "background" = "interactive",
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const run = () => {
+        this.runningTask = true;
+        Promise.resolve()
+          .then(work)
+          .then(resolve, reject)
+          .finally(() => {
+            this.runningTask = false;
+            this.drainQueue();
+          });
+      };
+      if (!this.runningTask) {
+        run();
+      } else if (priority === "interactive") {
+        this.interactiveQueue.push(run);
+      } else {
+        this.backgroundQueue.push(run);
+      }
+    });
+  }
+
+  private drainQueue(): void {
+    const next = this.interactiveQueue.shift() ?? this.backgroundQueue.shift();
+    if (next !== undefined) {
+      next();
+      return;
+    }
+    if (this.idleWaiters.length > 0) {
+      const waiters = this.idleWaiters;
+      this.idleWaiters = [];
+      for (const wake of waiters) wake();
+    }
   }
 
   private async ask(key: string): Promise<PullReading> {
@@ -425,7 +576,11 @@ export class PullFollower {
   }
 
   /** Reads one again unless its reading is younger than `maxAgeMs`. Returns why it could not. */
-  private refresh(key: string, maxAgeMs: number): Promise<GithubProblem | undefined> {
+  private refresh(
+    key: string,
+    maxAgeMs: number,
+    priority: "interactive" | "background" = "interactive",
+  ): Promise<GithubProblem | undefined> {
     const slot = key.toLowerCase();
     return this.inTurn(async () => {
       const known = this.readings.get(slot);
@@ -446,7 +601,7 @@ export class PullFollower {
         this.problems.set(slot, error.message);
         return error;
       }
-    });
+    }, priority);
   }
 
   private keep(key: string, reading: PullReading): void {
@@ -483,15 +638,17 @@ export class PullFollower {
     }
   }
 
-  private dto(row: Row): PullDto {
+  private dto(row: Row, prefetchedChats?: string[]): PullDto {
     const { repo, number } = pullKeyParts(row.key)!;
     const slot = row.key.toLowerCase();
     const reading = this.readings.get(slot);
     const problem = this.problems.get(slot) ?? null;
-    const chats = this.options.db
-      .prepare("SELECT session_id FROM scout_pull_chats WHERE pull_key = ? ORDER BY rowid DESC")
-      .pluck()
-      .all(row.key) as string[];
+    const chats =
+      prefetchedChats ??
+      (this.options.db
+        .prepare("SELECT session_id FROM scout_pull_chats WHERE pull_key = ? ORDER BY rowid DESC")
+        .pluck()
+        .all(row.key) as string[]);
     const base = {
       key: row.key,
       repo,

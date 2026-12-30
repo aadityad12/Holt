@@ -23,6 +23,7 @@ const FINAL_CLOSE_CODES: ReadonlySet<number> = new Set([
   TERMINAL_CLOSE_SIGNED_OUT,
   TERMINAL_CLOSE_REFUSED,
   4404,
+  4429,
 ]);
 
 export interface ChatConnectionOptions {
@@ -60,6 +61,20 @@ export class ChatConnection {
 
   connect(): void {
     this.stopped = false;
+    if (this.retryTimer !== undefined) {
+      this.timers.clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    const existing = this.socket;
+    this.socket = undefined;
+    if (existing !== undefined) {
+      existing.onopen = existing.onmessage = existing.onclose = existing.onerror = null;
+      try {
+        existing.close(1000, "reconnect");
+      } catch {
+        // Already closed.
+      }
+    }
     this.open();
   }
 

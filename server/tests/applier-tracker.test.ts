@@ -617,6 +617,24 @@ describe("the tracker", () => {
     expect((await index()).applications).toHaveLength(3);
   });
 
+  it("soft-deletes roles (including prepared ones) and excludes them from duplicate checks", async () => {
+    const { add, prepare, runAll, inject, index } = await fixture();
+    const id = await add();
+    await prepare(id);
+    await runAll(id);
+
+    const removed = await inject("DELETE", `/applications/${id}`, {});
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json()).toEqual({ ok: true });
+    expect((await inject("GET", `/applications/${id}`)).statusCode).toBe(404);
+    expect((await inject("DELETE", `/applications/${id}`, {})).statusCode).toBe(404);
+    expect((await index()).applications).toHaveLength(0);
+
+    // Re-adding the same link/posting succeeds without a duplicate warning.
+    const readded = await inject("POST", "/applications", ROLE);
+    expect(readded.statusCode).toBe(201);
+  });
+
   it("needs only a posting, and takes the names from it when the role is prepared", async () => {
     const { add, inject, prepare, runAll } = await fixture();
     for (const link of ["javascript:alert(1)", "https://user:pw@jobs.example", "nonsense"]) {
