@@ -61,6 +61,7 @@ import {
   isUnderWay,
   needsOwner,
 } from "./components/SessionRow.js";
+import { IS_DEMO } from "./components/DemoLabel.js";
 import { NewChatPage } from "./components/NewChatPage.js";
 import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
 import type { ProjectPage } from "./components/ProjectPage.js";
@@ -105,6 +106,9 @@ const ChatPage = lazy(() =>
 const DashboardPage = lazy(() =>
   import("./components/DashboardPage.js").then((module) => ({ default: module.DashboardPage })),
 );
+const DevicesPage = lazy(() =>
+  import("./components/DevicesPage.js").then((module) => ({ default: module.DevicesPage })),
+);
 const EvaluationsPage = lazy(() =>
   import("./components/EvaluationsPage.js").then((module) => ({ default: module.EvaluationsPage })),
 );
@@ -123,16 +127,17 @@ const PicksList = lazy(() =>
 const ProjectPageLazy = lazy(() =>
   import("./components/ProjectPage.js").then((module) => ({ default: module.ProjectPage })),
 );
+const ProvidersPage = lazy(() =>
+  import("./components/ProvidersPage.js").then((module) => ({ default: module.ProvidersPage })),
+);
 const PullLists = lazy(() =>
   import("./pulls/PullLists.js").then((module) => ({ default: module.PullLists })),
 );
 const PullPage = lazy(() =>
   import("./pulls/PullPage.js").then((module) => ({ default: module.PullPage })),
 );
-const UsageDevicesPage = lazy(() =>
-  import("./components/UsageDevicesPage.js").then((module) => ({
-    default: module.UsageDevicesPage,
-  })),
+const SetupChecklist = lazy(() =>
+  import("./components/SetupChecklist.js").then((module) => ({ default: module.SetupChecklist })),
 );
 const UsagePage = lazy(() =>
   import("./components/UsagePage.js").then((module) => ({ default: module.UsagePage })),
@@ -1019,6 +1024,21 @@ function AppShell({
     return keys.size > 0 ? keys : pendingKeys;
   }, [pending, pendingKeys]);
 
+  /** After a provider was checked: which models a chat can use may have changed. */
+  const refreshChatModels = useCallback(() => {
+    const controller = requestController();
+    void fetchChatModels({ signal: controller.signal })
+      .then(
+        (catalog) => {
+          if (!controller.signal.aborted && !unauthorizedRef.current) setChatModels(catalog);
+        },
+        (error: unknown) => {
+          if (error instanceof UnauthorizedError) handleUnauthorized();
+        },
+      )
+      .finally(() => controller.abort());
+  }, [handleUnauthorized, requestController]);
+
   const handleChangeChatPreference = useCallback(
     (choice: ChatModelChoice) => {
       setChatModels((current) =>
@@ -1082,7 +1102,7 @@ function AppShell({
       ))}
     </div>
   );
-  const newChat = (scoutOnly: boolean) => (
+  const newChat = (scoutOnly: boolean, below?: ReactNode) => (
     <NewChatPage
       key={scoutOnly ? "scout" : "holt"}
       repoOnly={scoutOnly}
@@ -1095,7 +1115,19 @@ function AppShell({
         return refreshSessionsForPicks();
       }}
       onUnauthorized={handleUnauthorized}
-    />
+    >
+      {below}
+    </NewChatPage>
+  );
+  // The demo has nothing to sign in to, and no phone to pair.
+  const setupChecklist = IS_DEMO ? null : (
+    <Suspense fallback={null}>
+      <SetupChecklist
+        onProvidersChanged={refreshChatModels}
+        onStarted={refreshSessionsForPicks}
+        onUnauthorized={handleUnauthorized}
+      />
+    </Suspense>
   );
   const picksPage = (
     <ScoutHome
@@ -1229,7 +1261,10 @@ function AppShell({
         ) : null}
         <Suspense fallback={RouteFallback}>
           <Routes>
-            <Route path="/" element={<HomeRoute hash={hash}>{newChat(false)}</HomeRoute>} />
+            <Route
+              path="/"
+              element={<HomeRoute hash={hash}>{newChat(false, setupChecklist)}</HomeRoute>}
+            />
             <Route path="/new" element={newChat(false)} />
             <Route path={SCOUT_NEW_CHAT} element={newChat(true)} />
             <Route
@@ -1403,9 +1438,14 @@ function AppShell({
               path="/usage/limits"
               element={<LimitsPage onUnauthorized={handleUnauthorized} />}
             />
+            {/* Its address before browsers and laptops were on one page. */}
+            <Route path="/usage/devices" element={<Navigate replace to="/devices" />} />
+            <Route path="/devices" element={<DevicesPage onUnauthorized={handleUnauthorized} />} />
             <Route
-              path="/usage/devices"
-              element={<UsageDevicesPage onUnauthorized={handleUnauthorized} />}
+              path="/providers"
+              element={
+                <ProvidersPage onChanged={refreshChatModels} onUnauthorized={handleUnauthorized} />
+              }
             />
             <Route
               path="/evaluations"

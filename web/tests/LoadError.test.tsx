@@ -4,11 +4,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatPage } from "../src/components/ChatPage.js";
+import { DevicesPage } from "../src/components/DevicesPage.js";
 import { EvaluationsPage } from "../src/components/EvaluationsPage.js";
 import { InboxPage } from "../src/components/InboxPage.js";
 import { LimitsPage } from "../src/components/LimitsPage.js";
 import { NewChatPage } from "../src/components/NewChatPage.js";
 import { ProjectPage } from "../src/components/ProjectPage.js";
+import { ProvidersPage } from "../src/components/ProvidersPage.js";
 import { UsageDevicesPage } from "../src/components/UsageDevicesPage.js";
 import { UsagePage } from "../src/components/UsagePage.js";
 import { WorkView } from "../src/components/WorkView.js";
@@ -26,7 +28,9 @@ it.each<[string, string, ReactNode]>([
   ["Limits", "/api/usage/limits", <LimitsPage onUnauthorized={no} />],
   ["Evaluations", "/api/evaluations", <EvaluationsPage onUnauthorized={no} />],
   ["Usage", "/api/usage", <UsagePage onUnauthorized={no} />],
-  ["Devices", "/api/usage/devices", <UsageDevicesPage onUnauthorized={no} />],
+  ["Devices", "/api/devices", <DevicesPage onUnauthorized={no} />],
+  ["Providers", "/api/providers", <ProvidersPage onUnauthorized={no} />],
+  ["Usage devices", "/api/usage/devices", <UsageDevicesPage onUnauthorized={no} />],
   ["Inbox", "/api/inbox", <InboxPage onUnauthorized={no} />],
   [
     "a project",

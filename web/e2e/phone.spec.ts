@@ -520,7 +520,7 @@ test("device setup commands wrap at 320px and keep the dry run separate", async 
     }),
   );
   await page.goto("/usage/devices");
-  await page.getByText("Connect a device", { exact: true }).tap();
+  await page.getByText("Connect a laptop", { exact: true }).tap();
   const commands = page.locator(".usage-connect pre");
   await expect(commands.nth(3)).toHaveText("holt usage push --dry-run");
   await expect(commands.nth(4)).toHaveText("holt usage push");

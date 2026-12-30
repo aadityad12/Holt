@@ -1,0 +1,355 @@
+/* Setting Holt up: Providers, Devices, pairing, and the card below a new chat. */
+
+.setup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.setup-head > :is(h1, h2) {
+  margin: 0;
+}
+
+.setup-page > section + section {
+  margin-top: 2rem;
+}
+
+.setup-page .page-lead {
+  max-width: 44rem;
+}
+
+.setup-page .usage-steps h3 {
+  margin: 0 0 0.375rem;
+  font-size: 1rem;
+}
+
+/* One line to copy. It wraps, so that a phone shows all of it. */
+.copy-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 32rem;
+  padding: 0.125rem 0.25rem 0.125rem 0.75rem;
+  border-radius: var(--radius-s);
+  background: var(--surface-alt);
+}
+
+.copy-line code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.copy-line .btn-quiet {
+  flex: none;
+}
+
+/* A provider or a browser on each row. */
+.provider-list,
+.device-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:is(.provider-list, .device-list).card {
+  padding: 0 1rem;
+}
+
+.provider-row,
+.device-row {
+  padding: 0.75rem 0;
+}
+
+.provider-row + .provider-row,
+.device-row + .device-row {
+  border-top: 1px solid var(--line);
+}
+
+.provider-line,
+.device-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+}
+
+.provider-meta {
+  flex: 1;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.provider-line .btn-secondary {
+  margin-left: auto;
+}
+
+.provider-row p,
+.device-row p {
+  margin: 0;
+}
+
+.provider-detail {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.provider-row :is(.provider-detail, .error-text) {
+  margin-top: 0.375rem;
+}
+
+.provider-sign-in {
+  display: grid;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+  font-size: var(--text-sm);
+}
+
+.device-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.device-name .badge {
+  margin-left: 0.5rem;
+}
+
+.device-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.device-confirm p {
+  flex: 1 1 16rem;
+}
+
+/* Pairing: the steps beside the code, or above it where there is no room. */
+.pair-panel h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.pair-panel p {
+  margin: 0 0 0.5rem;
+}
+
+.pair-panel .pair-done {
+  font-weight: 600;
+}
+
+.pair-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.75rem 1.5rem;
+}
+
+.pair-steps {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.pair-steps li {
+  overflow-wrap: anywhere;
+}
+
+.pair-steps li + li {
+  margin-top: 0.5rem;
+}
+
+.qr-code {
+  display: block;
+  grid-area: 1 / 2 / span 2 / auto;
+  width: 13rem;
+  max-width: 100%;
+  border-radius: var(--radius-s);
+}
+
+.pair-code {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.pair-code .copy-line:first-child code {
+  font-size: var(--text-lg);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+
+.pair-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.pair-time {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.laptop-form,
+.setup-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.laptop-form .text-field,
+.setup-task .text-field {
+  flex: 1 1 10rem;
+  max-width: 18rem;
+}
+
+/* The card below a new chat. */
+.setup-checklist {
+  min-width: 0;
+  margin: 1.5rem 0 1rem;
+}
+
+.setup-checklist h2 {
+  margin: 0;
+}
+
+.setup-count {
+  flex: 1;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.setup-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup-step {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.setup-mark {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: calc(1.5rem - 2px);
+  text-align: center;
+}
+
+.setup-step[data-done="true"] .setup-mark {
+  border-color: transparent;
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.setup-step-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.setup-step-body > h3 {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: 1.5rem;
+}
+
+.setup-step[data-done="true"] h3 {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.setup-step p {
+  margin: 0.25rem 0 0.5rem;
+  font-size: var(--text-sm);
+}
+
+.setup-optional {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.setup-optional p {
+  margin: 0;
+}
+
+/* The step above it says the same. */
+.setup-step .pair-panel > h3 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* With the card below, a new chat starts nearer the top. */
+@media (min-width: 641px) {
+  .new-chat:has(> .setup-checklist) {
+    padding-top: 6vh;
+  }
+}
+
+@media (min-width: 800px) {
+  .new-chat > .setup-checklist {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 640px) {
+  .pair-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .qr-code {
+    grid-area: auto;
+    justify-self: center;
+  }
+
+  .provider-meta {
+    flex-basis: 100%;
+    order: 1;
+  }
+
+  .setup-task > *,
+  .setup-task .text-field {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  /* As tall as a finger. */
+  .setup-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

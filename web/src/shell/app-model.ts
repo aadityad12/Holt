@@ -44,6 +44,8 @@ export function appOf(pathname: string, session?: ChatOwnerSession | null): Holt
   if (isUnder(pathname, "/arena")) return "arena";
   if (
     isUnder(pathname, "/usage") ||
+    isUnder(pathname, "/providers") ||
+    isUnder(pathname, "/devices") ||
     isUnder(pathname, "/evaluations") ||
     isUnder(pathname, "/history") ||
     isUnder(pathname, "/dashboard") ||
@@ -75,7 +77,8 @@ export interface SystemPageEntry {
 export const SYSTEM_PAGES: readonly SystemPageEntry[] = [
   { to: "/usage", label: "Cost" },
   { to: "/usage/limits", label: "Limits" },
-  { to: "/usage/devices", label: "Devices" },
+  { to: "/providers", label: "Providers" },
+  { to: "/devices", label: "Devices" },
   { to: "/evaluations", label: "Evaluations" },
   { to: "/history", label: "History" },
   { to: "/dashboard", label: "Activity" },

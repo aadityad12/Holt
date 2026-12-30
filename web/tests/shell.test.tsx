@@ -27,7 +27,8 @@ const chatPath = "/work/holt-0123abcd/chat";
 const systemPages = [
   ["Cost", "/usage"],
   ["Limits", "/usage/limits"],
-  ["Devices", "/usage/devices"],
+  ["Providers", "/providers"],
+  ["Devices", "/devices"],
   ["Evaluations", "/evaluations"],
   ["History", "/history"],
   ["Activity", "/dashboard"],
@@ -70,7 +71,7 @@ describe("appOf", () => {
     ["inbox", ["/inbox", "/inbox/42"]],
     ["applier", ["/applier", "/applier/context"]],
     ["arena", ["/arena", "/arena/matches"]],
-    ["system", [...systemPages.map(([, path]) => path), "/audit/events"]],
+    ["system", [...systemPages.map(([, path]) => path), "/usage/devices", "/audit/events"]],
   ] as const)("keeps %s routes independent of a previous chat", (app, paths) => {
     for (const path of paths) expect(appOf(path, oss), path).toBe(app);
   });
@@ -84,7 +85,13 @@ describe("appOf", () => {
   });
 
   it("matches complete route segments and valid chat IDs only", () => {
-    for (const path of ["/picksy", "/usage-old", "/work/holt-xyz/chat", `${chatPath}/extra`]) {
+    for (const path of [
+      "/picksy",
+      "/usage-old",
+      "/devices-old",
+      "/work/holt-xyz/chat",
+      `${chatPath}/extra`,
+    ]) {
       expect(appOf(path, oss), path).toBe("chat");
     }
   });
@@ -254,7 +261,7 @@ describe("System navigation", () => {
   it("routes System pages internally except the server-rendered Audit link and exposes the theme switch", () => {
     // A basename distinguishes router links from the plain anchor to the server.
     render(
-      <MemoryRouter basename="/holt" initialEntries={["/holt/usage/devices"]}>
+      <MemoryRouter basename="/holt" initialEntries={["/holt/devices"]}>
         <SystemSidebar themeSwitch={themeSwitch} />
       </MemoryRouter>,
     );

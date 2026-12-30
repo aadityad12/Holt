@@ -2,14 +2,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { UsageDevicesResponse } from "@holt/shared";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../src/App.js";
+import { afterEach, describe, expect, it } from "vitest";
 import { pairingUrl, UsageDevicesPage } from "../src/components/UsageDevicesPage.js";
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
+afterEach(cleanup);
 
 const device = {
   paired: true,
@@ -95,27 +91,5 @@ describe("usage devices page", () => {
     ]) {
       expect(pairingUrl(origin)).toBeNull();
     }
-  });
-
-  it("is a route of the app, behind the devices API", async () => {
-    const fetch = vi.fn(async (path: string) => {
-      if (path === "/api/usage/devices") {
-        return Response.json({ stale_after_hours: 24, devices: [{ ...device, label: "laptop" }] });
-      }
-      return Response.json({ error: "unknown fixture" }, { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetch);
-    render(
-      <App
-        initialEntries={["/usage/devices"]}
-        loadStatus={async () => ({
-          version: "0.1.0",
-          uptime_seconds: 10,
-          database: { state: "ok", schema_version: 18 },
-        })}
-      />,
-    );
-    expect(await screen.findByRole("heading", { name: "Devices" })).toBeTruthy();
-    expect(await screen.findByText("laptop")).toBeTruthy();
   });
 });

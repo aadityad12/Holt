@@ -133,6 +133,18 @@ import {
   type UsageDevicesResponse,
   type UsageResponse,
   type UsageSessionResponse,
+  createdPairingCodeSchema,
+  devicesResponseSchema,
+  providerCheckResultSchema,
+  providersStatusResponseSchema,
+  setupStatusSchema,
+  type CreatedPairingCodeDto,
+  type CreatePairingCodeRequestDto,
+  type DevicesResponseDto,
+  type ProviderCheckResultDto,
+  type ProvidersStatusResponseDto,
+  type SetupStatusDto,
+  type UpdateSetupRequestDto,
   quotaResponseSchema,
   type QuotaResponse,
   type QuotaRule,
@@ -1177,6 +1189,89 @@ export function postInboxSummarize(
     method: "POST",
     json: {},
     schema: inboxEntryResponseSchema,
+    ...options,
+  });
+}
+
+/** Whether each chat provider is signed in. `refresh` asks the box again instead of its cache. */
+export function fetchProviders({
+  refresh = false,
+  ...options
+}: FetchStatusOptions & { refresh?: boolean } = {}): Promise<ProvidersStatusResponseDto> {
+  return apiRequest(`/api/providers${refresh ? "?refresh=1" : ""}`, {
+    schema: providersStatusResponseSchema,
+    ...options,
+  });
+}
+
+/** Asks one provider's CLI now. It sends no prompt. */
+export function postProviderCheck(
+  name: string,
+  options: FetchStatusOptions = {},
+): Promise<ProviderCheckResultDto> {
+  return apiRequest(`/api/providers/${encodeURIComponent(name)}/check`, {
+    method: "POST",
+    json: {},
+    schema: providerCheckResultSchema,
+    ...options,
+  });
+}
+
+/** Everything signed in to this Holt: browsers, and laptops that send usage. */
+export function fetchDevices(options: FetchStatusOptions = {}): Promise<DevicesResponseDto> {
+  return apiRequest("/api/devices", { schema: devicesResponseSchema, ...options });
+}
+
+/** Makes a code that pairs one device. It ends any unused code this browser made before. */
+export function postDevicePairingCode(
+  body: CreatePairingCodeRequestDto,
+  options: FetchStatusOptions = {},
+): Promise<CreatedPairingCodeDto> {
+  return apiRequest("/api/devices/pairing-codes", {
+    method: "POST",
+    json: body,
+    schema: createdPairingCodeSchema,
+    ...options,
+  });
+}
+
+const okSchema = z.object({ ok: z.literal(true) });
+
+export async function deleteDevicePairingCode(
+  id: number,
+  options: FetchStatusOptions = {},
+): Promise<void> {
+  await apiRequest(`/api/devices/pairing-codes/${id}`, {
+    method: "DELETE",
+    json: {},
+    schema: okSchema,
+    ...options,
+  });
+}
+
+/** Signs a device out. */
+export async function deleteDevice(id: number, options: FetchStatusOptions = {}): Promise<void> {
+  await apiRequest(`/api/devices/${id}`, {
+    method: "DELETE",
+    json: {},
+    schema: okSchema,
+    ...options,
+  });
+}
+
+/** How far the owner is with setting Holt up. */
+export function fetchSetup(options: FetchStatusOptions = {}): Promise<SetupStatusDto> {
+  return apiRequest("/api/setup", { schema: setupStatusSchema, ...options });
+}
+
+export function putSetup(
+  body: UpdateSetupRequestDto,
+  options: FetchStatusOptions = {},
+): Promise<SetupStatusDto> {
+  return apiRequest("/api/setup", {
+    method: "PUT",
+    json: body,
+    schema: setupStatusSchema,
     ...options,
   });
 }

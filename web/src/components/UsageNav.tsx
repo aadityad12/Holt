@@ -4,7 +4,7 @@ import { NavLink } from "react-router-dom";
 const PAGES = [
   ["/usage", "Cost"],
   ["/usage/limits", "Limits"],
-  ["/usage/devices", "Devices"],
+  ["/devices", "Devices"],
   ["/evaluations", "Evaluations"],
 ] as const;
 
