@@ -37,20 +37,22 @@ check_session() {
 }
 
 # provision.sh configures notifications before connect.sh handles the web route.
-# Do not replace an existing service on that port, even on older releases.
-check_notifications() {
+# Catch conflicts on either port before installing packages or changing the firewall.
+check_serve_ports() {
   command -v tailscale >/dev/null || return 0
   tailscale serve status --json | /usr/bin/python3 -I -c '
 import json, sys
 status = json.load(sys.stdin)
-tcp = (status.get("TCP") or {}).get("8443")
-web = [v for k, v in (status.get("Web") or {}).items() if k.endswith(":8443")]
 if status.get("AllowFunnel") or status.get("Foreground"):
     sys.exit("Check active Funnel and foreground services before installing Holt.")
-if tcp is not None or web:
-    expected = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:2586"}}}
+for port, target in (("443", "unix:/run/holt/web.sock"), ("8443", "http://127.0.0.1:2586")):
+    tcp = (status.get("TCP") or {}).get(port)
+    web = [v for k, v in (status.get("Web") or {}).items() if k.endswith(":" + port)]
+    if tcp is None and not web:
+        continue
+    expected = {"Handlers": {"/": {"Proxy": target}}}
     if tcp != {"HTTPS": True} or web != [expected]:
-        sys.exit("Another Tailscale service uses port 8443, which Holt needs for ntfy.")
+        sys.exit(f"Another Tailscale service uses port {port}, which Holt needs.")
 ' || die "check tailscale serve status before continuing"
 }
 
@@ -65,7 +67,7 @@ preflight() {
   command -v sudo >/dev/null || die "use a login with sudo access"
   command -v curl >/dev/null || die "install curl first with sudo apt-get install curl"
   check_session
-  check_notifications
+  check_serve_ports
   need_space / 4000 "Installing Holt and its tools"
   need_network
   report "Host checks" ok

@@ -63,7 +63,8 @@ cd Holt
 ```
 
 The launcher prints its plan and checks Ubuntu, systemd, disk space, network
-access and the route back to your SSH client. Use `./deploy/setup.sh --check`
+access and the route back to your SSH client. If Tailscale is installed, it
+also checks for conflicting services on ports 443 and 8443. Use `./deploy/setup.sh --check`
 to stop there. The checks contact download hosts and require no sudo.
 
 After you approve the firewall changes, setup downloads the Linux release
@@ -83,9 +84,11 @@ For a development build, follow [provisioning](../deploy/README.md#steps) and
    to 700. This removes access for other users and services. Decline if you
    need to review what depends on that access.
 3. **Choose Claude or Codex.** Complete the provider's sign-in as prompted.
-   Skip this step if already connected. On a different device signed in to
-   Tailscale as the owner, open the printed pairing URL and enter the private
-   code within five minutes. The host's own tailnet requests are refused.
+   If sign-in fails, retry or switch providers at the same prompt. Skip if
+   already connected or to finish sign-in later with `./deploy/connect.sh`.
+4. **Pair a browser.** On a different device signed in to Tailscale as the
+   owner, open the printed pairing URL and enter the private code within five
+   minutes. The host's own tailnet requests are refused.
 
 ### If setup stops
 

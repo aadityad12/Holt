@@ -106,20 +106,22 @@ esac
 "$here/verify-boundary.sh" || die "Fix the failed checks and rerun deploy/connect.sh before pairing."
 
 echo "Sign in as agent using the provider's own CLI. Skip if already signed in or setting up later."
-read -r -p "Choose Claude (1), Codex with ChatGPT (2) or skip [s]: " choice || die "No choice received."
-case ${choice,,} in
-1 | claude)
-  sudo -u agent -i /opt/holt/agent-cli/bin/claude auth login ||
-    die "Claude sign-in failed. Rerun deploy/connect.sh to try again."
-  ;;
-2 | codex)
-  echo "Enable device code login in ChatGPT security settings if prompted."
-  sudo -u agent -i /opt/holt/agent-cli/bin/codex login --device-auth ||
-    die "Codex sign-in failed. Rerun deploy/connect.sh to try again."
-  ;;
-s | skip | '') ;;
-*) die "Choose 1, 2 or s. Rerun deploy/connect.sh." ;;
-esac
+while true; do
+  read -r -p "Choose Claude (1), Codex with ChatGPT (2) or skip [s]: " choice || die "No choice received."
+  case ${choice,,} in
+  1 | claude)
+    if sudo -u agent -i /opt/holt/agent-cli/bin/claude auth login; then break; fi
+    echo "Claude sign-in failed. Try again, choose Codex or skip for now." >&2
+    ;;
+  2 | codex)
+    echo "Enable device code login in ChatGPT security settings if prompted."
+    if sudo -u agent -i /opt/holt/agent-cli/bin/codex login --device-auth; then break; fi
+    echo "Codex sign-in failed. Try again, choose Claude or skip for now." >&2
+    ;;
+  s | skip | '') break ;;
+  *) echo "Choose 1, 2 or s." >&2 ;;
+  esac
+done
 
 echo "On another device signed in to Tailscale as the owner, open $origin/pair."
 echo "Enter the one-time code within 5 minutes and name the device."

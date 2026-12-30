@@ -54,7 +54,13 @@ esac
 case "$*" in
   '/usr/bin/python3 -I -c '*) echo "$ORIGIN" ;;
   "tailscale serve "*) echo "sudo $*" >> calls; echo "$AFTER" > serve; exit "$ENABLE_RC" ;;
-  '-u agent '*) echo "sudo $*" >> calls; exit "$LOGIN" ;;
+  '-u agent '*) echo "sudo $*" >> calls
+    if [[ $LOGIN == fail_once ]]; then
+      if [[ -e tried ]]; then exit 0; fi
+      : > tried
+      exit 1
+    fi
+    exit "$LOGIN" ;;
   '-u holt holt-admin pair') echo "sudo $*" >> calls; echo test-code; exit "$PAIR_RC" ;;
   *) exit 99 ;;
 esac
@@ -149,6 +155,14 @@ esac
         self.connect("yes\nyes\nskip\n", success=True)
         self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.calls, [ENABLE, "verify", PAIR])
+
+    def test_retry_sign_in_without_restarting_connection(self):
+        self.connect("typo\n1\n1\n", LOGIN="fail_once", success=True)
+        self.assertEqual(self.calls, ["verify", CLAUDE, CLAUDE, PAIR])
+        self.connect("2\ns\n", LOGIN="1", success=True)
+        self.assertEqual(self.calls, ["verify", CODEX, PAIR])
+        self.connect("1\n", LOGIN="1")
+        self.assertEqual(self.calls, ["verify", CLAUDE])
 
     def test_failures_stop_pairing(self):
         self.connect("1\n", VERIFY="1")

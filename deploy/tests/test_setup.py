@@ -99,6 +99,15 @@ esac""")
         self.launch(CONFIG_RC="1")
         self.assertEqual(self.log, ["test -f /etc/holt/install.conf"])
 
+    def test_check_catches_web_conflict_before_install_and_allows_holt(self):
+        serve = ('{"TCP":{"443":{"HTTPS":true}},"Web":{"box.example.ts.net:443":'
+                 '{"Handlers":{"/":{"Proxy":"unix:/run/holt/web.sock"}}}}}')
+        self.launch("--check", SERVE=serve, success=True)
+        self.assertEqual(self.log, [])
+        other = serve.replace("unix:/run/holt/web.sock", "http://127.0.0.1:9000")
+        self.assertIn("port 443", self.launch(SERVE=other))
+        self.assertEqual(self.log, [])
+
     def test_resume_after_login_only_when_needed(self):
         installer = str(self.deploy / "install.sh")
         self.launch(success=True)
