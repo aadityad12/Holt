@@ -86,6 +86,22 @@ export const pullChatRequestSchema = z.strictObject({
 });
 export const pullResponseSchema = z.object({ pull: pullSchema });
 
+/** A GitHub account. `login` is null for one that is gone. `avatar` is its number, for
+ * `GET /api/scout/avatars/:id`. */
+export const githubPersonSchema = z.object({
+  login: z.string().nullable(),
+  avatar: z.number().int().positive().nullable(),
+});
+export const githubLabelSchema = z.object({
+  name: z.string(),
+  /** Six hex digits, without the `#`. */
+  color: z.string().regex(/^[0-9a-f]{6}$/),
+});
+export const githubReactionSchema = z.object({
+  kind: z.enum(["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]),
+  count: z.number().int().positive(),
+});
+
 /** Something somebody wrote on the pull request. `body` is their Markdown. */
 export const pullMessageSchema = z.object({
   id: z.string(),
@@ -93,6 +109,11 @@ export const pullMessageSchema = z.object({
   /** The GitHub name; null for an account that is gone. */
   by: z.string().nullable(),
   who: z.enum(["you", "person", "bot"]),
+  avatar: z.number().int().positive().nullable(),
+  /** What the project says the account is to it, where that says something. */
+  role: z.enum(["owner", "member", "collaborator", "contributor", "first_timer"]).nullable(),
+  /** Only the ones somebody gave. Empty for a review, for which GitHub does not tell. */
+  reactions: z.array(githubReactionSchema),
   at: z.string(),
   body: z.string(),
   /** The end of a very long text was left out. */
@@ -123,9 +144,40 @@ export const pullFileSchema = z.object({
   patch: z.string().nullable(),
 });
 
+export const pullCheckSchema = z.object({
+  name: z.string(),
+  state: z.enum(["passed", "failed", "running", "skipped"]),
+  /** Its page on github.com, when it has one there. */
+  url: z.string().startsWith("https://github.com/").nullable(),
+});
+
+/** What GitHub shows at the top of a pull request. */
+export const pullAboutSchema = z.object({
+  /** What it was opened with, as the first message of the conversation. */
+  description: pullMessageSchema,
+  updated_at: z.string(),
+  draft: z.boolean(),
+  /** Branch names. `head` is `owner:branch` when it comes from a fork. */
+  base: z.string(),
+  head: z.string(),
+  labels: z.array(githubLabelSchema),
+  /** Each once, with the last verdict. `waiting`: asked, and has not answered. */
+  reviewers: z.array(
+    githubPersonSchema.extend({ state: z.enum(["approved", "changes", "commented", "waiting"]) }),
+  ),
+  /** Failed ones first, then running, passed and skipped. */
+  checks: z.array(pullCheckSchema),
+  commits: z.number().int().nonnegative(),
+  changed_files: z.number().int().nonnegative(),
+  added: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+});
+
 /** `GET /api/scout/pulls/:owner/:repo/:number`. */
 export const pullDetailResponseSchema = z.object({
   pull: pullSchema,
+  /** Null when GitHub could not be read since Holt started. */
+  about: pullAboutSchema.nullable(),
   /** Oldest first. Empty when GitHub could not be read since Holt started. */
   messages: z.array(pullMessageSchema),
   /** Older messages were left out. */
@@ -155,3 +207,8 @@ export type PullsResponse = z.infer<typeof pullsResponseSchema>;
 export type PullMessage = z.infer<typeof pullMessageSchema>;
 export type PullFile = z.infer<typeof pullFileSchema>;
 export type PullDetailResponse = z.infer<typeof pullDetailResponseSchema>;
+export type GithubPerson = z.infer<typeof githubPersonSchema>;
+export type GithubLabel = z.infer<typeof githubLabelSchema>;
+export type GithubReaction = z.infer<typeof githubReactionSchema>;
+export type PullCheck = z.infer<typeof pullCheckSchema>;
+export type PullAbout = z.infer<typeof pullAboutSchema>;

@@ -526,6 +526,13 @@ data, each one Publish opens, and any other one of yours that you add by its lin
 (exactly `https://github.com/<owner>/<repo>/pull/<number>`). "Stop following" takes
 one off the list until you add it again. At most 100 open ones are followed.
 
+In a chat, the issue and the pull request are shown much as on GitHub, with **Conversation**,
+**Checks** and **Files changed**:
+
+| Desktop                                                                            | Phone                                                                    |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| ![A pull request beside the chat and the code](screenshots/pull-request-light.png) | ![The same pull request on a phone](screenshots/pull-request-mobile.png) |
+
 Holt reads them with the `github-read` token, through GitHub's REST API. That token
 can already read any public repository, as every fine-grained token can, so it needs
 no new permission, and a pull request in a private repository cannot be followed.
@@ -597,6 +604,9 @@ is open.
 
 | Route                                                 | What it does                                                   |
 | ----------------------------------------------------- | -------------------------------------------------------------- |
+| `GET /api/scout/issues/:owner/:repo/:number`          | one issue and its comments                                     |
+| `GET /api/scout/avatars/:id`                          | a GitHub account picture                                       |
+| `GET /api/scout/images?url=…`                         | an image in an issue or pull request                           |
 | `GET /api/scout/pulls`                                | the list; `available` is false without Scout                   |
 | `GET /api/scout/pulls/:owner/:repo/:number`           | one, with messages and code; read again if older than a minute |
 | `POST /api/scout/pulls` `{"link"}`                    | follows one                                                    |
@@ -607,6 +617,10 @@ is open.
 
 All of them need a signed-in browser and the same Origin, and refuse the agent
 socket.
+
+Holt reads pictures from GitHub without signing in. It shows PNG, JPEG, GIF and
+WebP up to 5 MiB. A picture can be missing if it needs a login, lives elsewhere
+or takes more than 10 seconds to load.
 
 ### Links and a check of the copy
 
@@ -2407,7 +2421,8 @@ Every response, errors and refusals included, carries
 no framing, no plugins). No route can drop or replace the baseline. A route may
 add a stricter policy of its own (`/audit` allows no script and only its own
 style, by hash): both headers are sent, and the browser enforces both. Anything
-under `/api/` also has `Cache-Control: no-store`.
+under `/api/` also has `Cache-Control: no-store`, except for public GitHub images
+that Holt has checked. The browser can keep those for a day.
 
 ### On-box test checklist
 

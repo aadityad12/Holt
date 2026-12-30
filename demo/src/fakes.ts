@@ -15,6 +15,7 @@ import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { crc32, deflateSync } from "node:zlib";
 import { latexText } from "../../server/src/applier/latex/text.js";
 import type { LatexCompiler, LatexResult } from "../../server/src/applier/latex/compiler.js";
 import { renderApplierPdf } from "../../server/src/applier/pdf.js";
@@ -277,6 +278,51 @@ export function demoAvailability(
   };
 }
 
+function person(login: string) {
+  return { login, avatar: crc32(login) + 1 };
+}
+
+function pngChunk(type: string, data: Buffer) {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length);
+  chunk.write(type, 4);
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return chunk;
+}
+
+/** Draw a mirrored five-square pattern with a border, without contacting GitHub. */
+export const demoImageFetch: FetchLike = async (url) => {
+  const match = /^https:\/\/avatars\.githubusercontent\.com\/u\/(\d+)\?s=80&v=4$/.exec(url);
+  if (!match) return new Response(null, { status: 404 });
+  const id = Number(match[1]);
+  const ink = [0x24739c, 0x8447ad, 0xb05236, 0x308369, 0x4659ac][id % 5]!;
+  const header = Buffer.alloc(13);
+  const size = 70;
+  const stride = 1 + 3 * size;
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const rows = Buffer.alloc(size * stride);
+  for (let y = 0; y < size; y++) {
+    const row = Math.floor(y / 10) - 1;
+    for (let x = 0; x < size; x++) {
+      const column = Math.floor(Math.min(x, size - 1 - x) / 10) - 1;
+      const inside = row >= 0 && row < 5 && column >= 0;
+      const filled = inside && (id & (1 << (row * 3 + column))) !== 0;
+      rows.writeUIntBE(filled ? ink : 0xeff2f5, stride * y + 1 + 3 * x, 3);
+    }
+  }
+  const png = Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(rows)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+  return new Response(png);
+};
+
 /** What GitHub says of the followed pull requests, as the seed has them. */
 export function demoPullReader(
   pulls: readonly SeedPull[],
@@ -308,6 +354,48 @@ export function demoPullReader(
         conflict: false,
         head: { ref: pull.branch, sha: "e".repeat(40), repo: `${author}/${repo.split("/")[1]}` },
         base: { ref: "main", sha: "b".repeat(40) },
+        about: {
+          description: {
+            id: "description",
+            kind: "comment",
+            by: author,
+            who: "you",
+            avatar: person(author).avatar,
+            role: "contributor",
+            reactions: pull.reactions,
+            at: clock.iso(pull.committed),
+            body: pull.description.trim(),
+            cut: false,
+            url,
+            verdict: null,
+            code: null,
+          },
+          updated_at: clock.iso(pull.merged ?? pull.message.at(-1)?.at ?? pull.committed),
+          draft: false,
+          base: "main",
+          head: `${author}:${pull.branch}`,
+          labels: pull.labels,
+          reviewers: Object.entries(pull.reviewers).map(([login, state]) => ({
+            ...person(login),
+            state,
+          })),
+          checks: [
+            ...pull.failing.map((name) => ({
+              name,
+              state: "failed" as const,
+              url: `${url}/checks`,
+            })),
+            ...pull.passed.map((name) => ({
+              name,
+              state: "passed" as const,
+              url: `${url}/checks`,
+            })),
+          ],
+          commits: 1,
+          changed_files: pull.file.length,
+          added: pull.file.reduce((sum, file) => sum + file.added, 0),
+          removed: pull.file.reduce((sum, file) => sum + file.removed, 0),
+        },
         messages: pull.message.map((message, index) => {
           const { path, line } = message;
           const place = `${path}:${line}`;
@@ -318,6 +406,9 @@ export function demoPullReader(
             kind:
               path !== undefined ? "line" : message.verdict === undefined ? "comment" : "review",
             by: message.by,
+            avatar: person(message.by).avatar,
+            role: message.role,
+            reactions: message.reactions,
             who: message.bot ? "bot" : "person",
             at: clock.iso(message.at),
             body: message.body.trim(),
@@ -349,11 +440,17 @@ export function demoPullReader(
         url,
         title: pick.issue.title,
         state: "open",
+        closed_as: null,
+        updated_at: clock.iso(pick.issue.message.at(-1)!.at),
+        assignees: pick.issue.assignees.map(person),
         labels: pick.issue.labels,
         messages: pick.issue.message.map((message, index) => ({
-          id: `message-${index}`,
+          id: index === 0 ? "issue" : `comment-${index}`,
           kind: "comment" as const,
           by: message.by,
+          avatar: person(message.by).avatar,
+          role: message.role,
+          reactions: message.reactions,
           who: "person" as const,
           at: clock.iso(message.at),
           body: message.body.trim(),

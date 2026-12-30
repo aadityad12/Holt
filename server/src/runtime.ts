@@ -184,6 +184,8 @@ export interface StartOptions {
   availability?: AvailabilityService;
   /** Replaces what reads the followed pull requests from GitHub. Tests inject one. */
   pullReader?: PullSource;
+  /** Replaces public GitHub image requests for offline use. */
+  imageFetch?: FetchLike;
   /** Replaces the calls to `agentctl` for the clones. Tests inject one. */
   agentctl?: AgentctlRunner;
   /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
@@ -943,6 +945,7 @@ export async function startServer(
         notConnected,
         ...(availability === undefined ? {} : { availability }),
         ...(pulls === undefined ? {} : { pulls }),
+        ...(options.imageFetch === undefined ? {} : { imageFetch: options.imageFetch }),
         ...(config.submit_url === "" ? {} : { submitUrl: config.submit_url }),
         act: {
           snoozeDays: ACT_CONTRACT.snooze_days,

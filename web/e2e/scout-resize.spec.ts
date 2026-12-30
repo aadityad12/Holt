@@ -45,9 +45,12 @@ const SESSION = {
 };
 
 async function open(page: Page, path: string, layout: object = {}) {
-  await page.addInitScript((kept) => {
-    window.localStorage.setItem("holt:scout:bench", JSON.stringify(kept));
-  }, layout);
+  await page.addInitScript(
+    (kept) => {
+      window.localStorage.setItem("holt:scout:bench", JSON.stringify(kept));
+    },
+    { files: true, ...layout },
+  );
   const answers: Record<string, unknown> = {
     "/api/chat/models": { last_choice: CHOICE, providers: PROVIDERS },
     "/api/sessions": { max_sessions: 4, providers: [], sessions: [SESSION] },

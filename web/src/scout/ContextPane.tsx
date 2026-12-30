@@ -8,13 +8,12 @@ import {
   type SessionDto,
 } from "@holt/shared";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
 import { ApiResponseError, fetchIssue, fetchPull, UnauthorizedError } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 import { WorkBriefing } from "../components/WorkBriefing.js";
-import { Message } from "../pulls/Message.js";
-import { turnLabel } from "../pulls/PullLists.js";
-import { pullPath } from "../pulls/use-pulls.js";
+import type { Place } from "../github/Conversation.js";
+import { IssueView } from "../github/IssueView.js";
+import { PullView } from "../github/PullView.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { targetOf } from "./start.js";
 import { TabStrip } from "./TabStrip.js";
@@ -96,33 +95,12 @@ function Issue({
     );
   }
   return (
-    <article className="context-issue">
-      <h3>{issue.title}</h3>
-      <p className="context-meta">
-        <span className="context-state" data-state={issue.state}>
-          {issue.state === "open" ? "Open" : "Closed"}
-        </span>
-        <a href={issue.url} target="_blank" rel="noopener noreferrer nofollow">
-          {issue.key} on GitHub
-        </a>
-        {issue.labels.map((label) => (
-          <span key={label} className="context-label">
-            {label}
-          </span>
-        ))}
-      </p>
+    <>
       {error === "" ? null : (
         <p className="field-hint">This may be old: it could not be read again.</p>
       )}
-      {issue.messages.map((message) => (
-        <Message
-          key={message.id}
-          message={message}
-          onQuote={(said) => onQuote(quoteOf(said, issue.key))}
-        />
-      ))}
-      {issue.messages_cut ? <p className="field-hint">More comments are on GitHub.</p> : null}
-    </article>
+      <IssueView issue={issue} onQuote={(said) => onQuote(quoteOf(said, issue.key))} />
+    </>
   );
 }
 
@@ -170,26 +148,6 @@ function ChooseIssue({ repo, onChoose }: { repo: string | null; onChoose: (key: 
   );
 }
 
-/** A place in the code that a comment is about. */
-export interface Place {
-  path: string;
-  line: number | null;
-}
-
-function CodePlace({ path, line, onGoTo }: Place & { onGoTo: (place: Place) => void }) {
-  return (
-    <button
-      type="button"
-      className="context-place"
-      title="Open it in the editor"
-      onClick={() => onGoTo({ path, line })}
-    >
-      {path}
-      {line === null ? "" : `:${line}`}
-    </button>
-  );
-}
-
 function Pull({
   pull,
   onGoTo,
@@ -206,39 +164,18 @@ function Pull({
   const { value: detail, error, again } = useReading<PullDetailResponse>(read, onUnauthorized);
   const now = detail?.pull ?? pull;
   return (
-    <article className="context-issue">
-      <h3>{now.title === "" ? now.key : now.title}</h3>
-      <p className="context-meta">
-        <a href={now.url} target="_blank" rel="noopener noreferrer nofollow">
-          {now.key} on GitHub
-        </a>
-        <Link to={pullPath(now)}>All details</Link>
-      </p>
-      <div className="pull-turn" data-turn={now.state === "open" ? now.turn : now.state}>
-        <strong>{turnLabel(now)}</strong>
-        {now.state === "open" ? <p>{now.reason}</p> : null}
-        {detail === null || detail.failing.length === 0 ? null : (
-          <p>Failed: {detail.failing.join(", ")}</p>
-        )}
-      </div>
+    <>
       {error === "" ? null : <LoadError message={error} onRetry={again} />}
-      {detail === null ? (
-        error === "" ? (
-          <p className="bench-note">Reading the pull request…</p>
-        ) : null
-      ) : detail.messages.length === 0 ? (
-        <p className="bench-note">Nobody has written anything yet.</p>
-      ) : (
-        detail.messages.map((message) => (
-          <div key={message.id}>
-            {message.code === null ? null : (
-              <CodePlace path={message.code.path} line={message.code.line} onGoTo={onGoTo} />
-            )}
-            <Message message={message} onQuote={(said) => onQuote(quoteOf(said, now.key))} />
-          </div>
-        ))
-      )}
-    </article>
+      <PullView
+        pull={now}
+        detail={detail}
+        onGoTo={onGoTo}
+        onQuote={(said) => onQuote(quoteOf(said, now.key))}
+      />
+      {detail === null && error === "" ? (
+        <p className="bench-note">Reading the pull request…</p>
+      ) : null}
+    </>
   );
 }
 
@@ -319,7 +256,9 @@ export function ContextPane({
           </div>
         ))}
       </TabStrip>
-      <div className="context-body chat-briefing-text">{views[tab]()}</div>
+      <div className={`context-body${tab === "briefing" ? " chat-briefing-text" : ""}`}>
+        {views[tab]()}
+      </div>
     </section>
   );
 }

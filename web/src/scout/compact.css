@@ -537,7 +537,7 @@
 
 .app-shell--compact .code-status button,
 .app-shell--compact .message-quote,
-.app-shell--compact .context-place {
+.app-shell--compact .gh-thread-place button {
   min-width: 2.75rem;
   min-height: 2.75rem;
   font-size: var(--text-sm);
@@ -545,10 +545,6 @@
 
 .app-shell--compact .code-status button {
   padding-inline: 0.5rem;
-}
-
-.app-shell--compact .context-place {
-  margin-block: 0.25rem 0;
 }
 
 .app-shell--compact .code-conflict > button {
@@ -574,9 +570,11 @@
   overscroll-behavior: contain;
 }
 
-.app-shell--compact .context-meta,
-.app-shell--compact .context-place {
-  font-size: var(--text-sm);
+.app-shell--compact :is(.gh-tabs button, .gh-where a, .gh-merge button, .gh-checks a) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2.75rem;
 }
 
 /* An iPhone zooms in on text smaller than this while one types in it. */
