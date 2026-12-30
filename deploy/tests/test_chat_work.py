@@ -350,10 +350,20 @@ class BrokerWorkTest(unittest.TestCase):
     def connect(self, header):
         mine, theirs = socket.socketpair()
         mine.settimeout(10)
+        handler = threading.Thread(target=broker.handle, args=(theirs,), daemon=True)
+        handler.start()
+        # Close both references to the socket, then let the broker reap its runner
+        # before the next test takes its first process snapshot.
+        self.addCleanup(self.assert_handler_stopped, handler)
         self.addCleanup(mine.close)
-        threading.Thread(target=broker.handle, args=(theirs,), daemon=True).start()
+        reader = mine.makefile("rb")
+        self.addCleanup(reader.close)
         mine.sendall(json.dumps(header).encode() + b"\n")
-        return mine, mine.makefile("rb")
+        return mine, reader
+
+    def assert_handler_stopped(self, handler):
+        handler.join(timeout=10)
+        self.assertFalse(handler.is_alive(), "broker handler did not exit")
 
     def test_work_outlives_the_chat_and_is_reported_until_it_ends(self):
         watcher, updates = self.connect({"work": "watch"})
