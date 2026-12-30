@@ -8,7 +8,7 @@ Holt is a self-hosted workspace for the AI subscriptions you already have. Run C
 
 ## Try it in a browser
 
-Open [the interactive walkthrough](docs/site/demo.html) from a checkout or choose **Try the demo** on the website once published. Pick an issue, switch agents and review the patch. The walkthrough uses scripted replies and runs offline without signing in.
+Choose **Try the demo** on the website once published or [build the offline walkthrough](docs/demo.md#interactive-walkthrough). Read a sample issue, edit the code in Scout, run checks and review your diff. No sign-in or agent subscription is required.
 
 ## Try it locally
 

@@ -4,12 +4,12 @@ Holt brings chat, open-source contributions and job applications into one self-h
 
 ## Start here
 
-| Goal                  | What you need                                                    | Guide                                                                     |
-| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Preview Holt          | A browser                                                        | [Interactive walkthrough](site/demo.html) · [Tour](screenshots/tour.gif)  |
-| Explore the interface | Git, Node.js 22.12+ (22.x), pnpm and native build tools on Linux | [Local demo](../README.md#try-it-locally)                                 |
-| Run real tasks        | An Ubuntu 24.04+ x86-64 host, Tailscale and a provider account   | [Guided setup](getting-started.md)                                        |
-| Connect a phone       | A running host and a second device on the same tailnet           | [Pair another browser](getting-started.md#4-pick-it-up-on-another-device) |
+| Goal                  | What you need                                                    | Guide                                                                                     |
+| --------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Preview Holt          | A browser                                                        | [Interactive walkthrough](demo.md#interactive-walkthrough) · [Tour](screenshots/tour.gif) |
+| Explore the interface | Git, Node.js 22.12+ (22.x), pnpm and native build tools on Linux | [Local demo](../README.md#try-it-locally)                                                 |
+| Run real tasks        | An Ubuntu 24.04+ x86-64 host, Tailscale and a provider account   | [Guided setup](getting-started.md)                                                        |
+| Connect a phone       | A running host and a second device on the same tailnet           | [Pair another browser](getting-started.md#4-pick-it-up-on-another-device)                 |
 
 **Before provisioning**, read the [firewall warning](getting-started.md#read-this-before-you-change-the-host). A host install changes system services and can cut off SSH. The [demo](demo.md) runs as your regular user and uses sample data.
 

@@ -5,3 +5,4 @@ pnpm-lock.yaml
 docs/roadmap.md
 # Vendored byte for byte from oss-scout; scripts/check-contract.sh compares it.
 server/src/contract/act-dispatch.json
+docs/site/demo.html

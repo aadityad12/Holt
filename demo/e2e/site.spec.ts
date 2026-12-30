@@ -11,7 +11,7 @@ for (const width of [320, 390, 768, 1440]) {
     for (const image of await page.locator("header img, figure img, footer img").all()) {
       await image.evaluate((el: HTMLImageElement) => el.decode());
     }
-    await page.getByRole("button", { name: "Watch demo" }).click();
+    await page.getByRole("button", { name: "Watch tour" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await dialog.locator("img").evaluate((el: HTMLImageElement) => el.decode());
@@ -112,4 +112,13 @@ test("resizing a live page keeps controls clear of the headline and previews", a
       width <= 600 ? "site/picks-mobile.webp" : "screenshots/picks-light.png",
     );
   }
+});
+
+test("Try the demo opens the standalone Scout workspace", async ({ page }) => {
+  await page.goto(site);
+  await page.getByRole("link", { name: "Try the demo" }).click();
+  await expect(
+    page.getByRole("heading", { name: "World view cuts off the map", level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run checks" })).toBeVisible();
 });

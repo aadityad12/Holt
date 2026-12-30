@@ -2,11 +2,17 @@
 
 ## Interactive walkthrough
 
-Open [the walkthrough](site/demo.html) in a browser from a local checkout. Choose
-one of three sample issues, inspect the change, then choose which agent tests
-it. Open the test output, review both files and mark them reviewed. **Reset demo**
-starts over. This is a scripted example. It needs no server or sign-in and makes
-no API calls.
+Choose **Try the demo** on the published site. The walkthrough runs entirely
+in your browser. You can also save the page as a single HTML file for offline use.
+
+Read the sample issue, edit `src/map.json` in Scout and choose **Run checks**.
+Open **Changes** to review your own diff. On a phone, switch between **Issue**,
+**Code** and **Chat** with the bottom bar. Hints are scripted. Nothing is sent
+to GitHub or a model. Resetting or reloading clears your edits.
+
+To build the same standalone file from a checkout with Node 22 and pnpm, run
+`pnpm install --frozen-lockfile`, `pnpm --filter @holt/shared build` and
+`pnpm --filter @holt/web build:scout`. Open `docs/site/demo.html` directly.
 
 ## Local app
 
