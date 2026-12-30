@@ -2,6 +2,7 @@
 # Set up the Holt mini PC. Run as root on Ubuntu 24.04 or newer:
 #
 #     sudo deploy/provision.sh
+#     sudo deploy/provision.sh --only packages,users,tailscale   # these steps alone
 #
 # Safe to run again: every step checks first and changes only what is missing
 # or wrong. Each step prints "changed", "unchanged" or "skipped". The manual
@@ -139,9 +140,33 @@ skipped() {
   WARNINGS+=("$1")
 }
 
+# The steps, in the order the main part runs them: the names --only takes.
+STEP_NAMES=(packages unattended-upgrades node users folders tailscale firewall bwrap-apparmor
+  agentctl-bridge codex-chat gemini-chat workspaces holt-service local-browser latex guard
+  claude-settings agent-clis tmux owner-shell publish agent-skills ntfy ntfy-serve)
+# Set by choose_steps: the steps to run, or none of them named to run every step.
+ONLY_STEPS=()
+
+# choose_steps CSV: run only these steps. An unknown name stops before anything changes.
+choose_steps() {
+  local name
+  [[ $1 != *, ]] || die "--only: '$1' ends with a comma"
+  IFS=, read -r -a ONLY_STEPS <<<"$1"
+  ((${#ONLY_STEPS[@]})) || die "--only needs at least one step: ${STEP_NAMES[*]}"
+  for name in "${ONLY_STEPS[@]}"; do
+    [[ $name =~ ^[a-z-]+$ && " ${STEP_NAMES[*]} " == *" $name "* ]] ||
+      die "--only: there is no step '$name'. The steps are: ${STEP_NAMES[*]}"
+  done
+}
+
+step_wanted() {
+  ((${#ONLY_STEPS[@]} == 0)) || [[ " ${ONLY_STEPS[*]} " == *" $1 "* ]]
+}
+
 step() {
   local name=$1
   shift
+  step_wanted "$name" || return 0
   STATUS=unchanged
   "$@"
   printf '%-22s %s\n' "$name" "$STATUS"
@@ -677,20 +702,55 @@ step_tailscale() {
   tailscale_running || skipped "Tailscale is not logged in: run 'sudo tailscale up --operator=holt', then run this script again"
 }
 
+# tailnet_or_local ADDRESS: true for loopback and for the addresses Tailscale gives
+# out, 100.64.0.0/10 and fd7a:115c:a1e0::/48.
+tailnet_or_local() {
+  local address=${1,,}
+  address=${address#::ffff:} # an IPv4 peer of an IPv6 socket
+  [[ $address =~ ^127\.[0-9.]+$ || $address == ::1 || $address == fd7a:115c:a1e0:* ||
+    $address =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+$ ]]
+}
+
+# Prints each address, once, that has an SSH connection to this machine from outside
+# the tailnet. It reads the live sockets, as sudo takes $SSH_CONNECTION out of the
+# environment; that variable is only the fallback for a machine where ss does not work.
+# Tailscale SSH has no socket of sshd, and needs none: it comes in over the tailnet.
+ssh_non_tailnet_peers() {
+  local sockets peers peer
+  if sockets=$(ss -Htnp 2>/dev/null); then
+    # State Recv-Q Send-Q Local:Port Peer:Port users:(("sshd",...)). OpenSSH 9.8 and
+    # newer call the process of a session sshd-session.
+    peers=$(awk '$1 == "ESTAB" && /\(\("sshd[^"]*"/ { print $5 }' <<<"$sockets" |
+      sed -E 's/:[0-9]+$//; s/^\[//; s/\]//; s/%.*$//')
+  else
+    peers=${SSH_CONNECTION:-}
+    peers=${peers%% *}
+  fi
+  while IFS= read -r peer; do
+    [[ -z $peer ]] || tailnet_or_local "$peer" || printf '%s\n' "$peer"
+  done <<<"$peers" | sort -u
+}
+
 step_firewall() {
   if ! tailscale_running || ! ip link show tailscale0 >/dev/null 2>&1; then
     skipped "firewall not turned on because Tailscale is not up (it would lock you out)"
     return
   fi
-  if [[ -n ${SSH_CONNECTION:-} ]]; then
-    local ssh_src
-    ssh_src=$(awk '{print $1}' <<<"$SSH_CONNECTION")
-    if [[ ! $ssh_src =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then
-      WARNINGS+=("SSH session is from $ssh_src (not Tailscale); new non-Tailscale connections will be blocked by ufw")
-    fi
-  fi
-  local st
+  local st peers
   st=$(ufw status verbose)
+  # Turning it on blocks every new connection that is not from the tailnet. Whoever is
+  # connected from elsewhere could not come back, so they have to say so first.
+  if ! grep -q '^Status: active' <<<"$st" || ! grep -q 'Default: deny (incoming)' <<<"$st"; then
+    peers=$(ssh_non_tailnet_peers | paste -sd ' ')
+    if [[ -n $peers && ${HOLT_FIREWALL_CONFIRMED:-no} != yes ]]; then
+      local dns
+      dns=$(tailscale_dns_name || true)
+      skipped "firewall not turned on: an SSH connection from $peers does not come through Tailscale, and it could not connect again. Connect with 'ssh ${OWNER:-<user>}@${dns:-<the Tailscale name of this machine>}' and check that it works, then run this again with 'sudo HOLT_FIREWALL_CONFIRMED=yes $0' (or use deploy/setup.sh)"
+      return
+    fi
+    [[ -z $peers ]] ||
+      WARNINGS+=("an SSH connection from $peers does not come through Tailscale: ufw now blocks new connections from there")
+  fi
   if ! grep -q '^Status: active' <<<"$st" ||
     ! grep -q 'Default: deny (incoming)' <<<"$st" ||
     ! grep -qE '^Anywhere on tailscale0 +ALLOW IN +Anywhere' <<<"$st"; then
@@ -1747,11 +1807,36 @@ step_ntfy_serve() {
 
 # --- main ------------------------------------------------------------------
 
+while (($#)); do
+  case $1 in
+  --only)
+    (($# >= 2)) || die "--only takes the steps to run, such as --only packages,users,tailscale"
+    HOLT_ONLY=$2
+    [[ -n $HOLT_ONLY ]] || die "--only needs at least one step: ${STEP_NAMES[*]}"
+    shift 2
+    ;;
+  *) die "unknown option: $1 (the only one is --only <step,step,...>)" ;;
+  esac
+done
+[[ -z ${HOLT_ONLY:-} ]] || choose_steps "$HOLT_ONLY"
+
 [[ $EUID -eq 0 ]] || die "run as root: sudo $0"
 # shellcheck disable=SC1091
 . /etc/os-release
 [[ $ID == ubuntu ]] || die "this script is for Ubuntu, found $ID"
 dpkg --compare-versions "$VERSION_ID" ge 24.04 || die "needs Ubuntu 24.04 or newer, found $VERSION_ID"
+
+# LaTeX is there for Applier's resumes only, so it is kept where it already is and
+# otherwise added when asked for: HOLT_LATEX=yes, --only latex, or install.sh --latex.
+LATEX_LEFT_OUT=0
+if [[ -z ${HOLT_LATEX:-} ]]; then
+  if ((${#ONLY_STEPS[@]})) || [[ -e $LATEX_UNIT_DIR/holt-latex.socket ]]; then
+    HOLT_LATEX=yes
+  else
+    HOLT_LATEX=no
+    LATEX_LEFT_OUT=1
+  fi
+fi
 
 step packages step_packages
 step unattended-upgrades step_unattended_upgrades
@@ -1784,4 +1869,12 @@ if ((${#WARNINGS[@]})); then
   printf '  - %s\n' "${WARNINGS[@]}"
 fi
 echo
+if ((${#ONLY_STEPS[@]})); then
+  echo "Done with these steps only: ${ONLY_STEPS[*]}."
+  exit 0
+fi
+if ((LATEX_LEFT_OUT)); then
+  echo "The LaTeX compiler was left out. Only Applier's resumes need it (about 580 MB):"
+  echo "'sudo $0 --only latex' adds it at any time."
+fi
 echo "Done. Manual steps and checks: deploy/README.md, then run deploy/verify-boundary.sh."

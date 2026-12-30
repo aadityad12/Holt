@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Installs Holt from an unpacked release on Ubuntu 24.04 or newer, x86-64:
 #
-#     sudo ./holt-<version>-linux-x64/deploy/install.sh --tailscale-login <you@example.com>
+#     sudo ./holt-<version>-linux-x64/deploy/install.sh
 #
 # It runs provision.sh (users, tools, firewall, services), puts the app in
 # /opt/holt/app, writes /etc/holt/config.toml, turns on the daily backup, starts
-# Holt and checks it. Safe to run again: each step prints "changed",
+# Holt, puts it on your tailnet and checks it. Safe to run again: each step prints "changed",
 # "unchanged", "skipped" or "needs you". docs/install.md is the guide.
 set -euo pipefail
 umask 022
@@ -21,7 +21,8 @@ usage() {
   cat <<'EOF'
 usage: sudo deploy/install.sh [options]
 
-  --tailscale-login <login>  the login you sign in to Tailscale with (asked when missing)
+  --tailscale-login <login>  the login you sign in to Tailscale with (default: the one this
+                             machine is signed in with; asked when it cannot be told)
   --owner <user>             your own login user on this machine (default: who ran sudo)
   --origin <https://...>     the address you open Holt at (default: this machine's
                              Tailscale name, https://<machine>.<tailnet>.ts.net)
@@ -29,8 +30,9 @@ usage: sudo deploy/install.sh [options]
                              connect OSS Scout: your data repository (owner/name), the
                              branch it writes to, and your copy of oss-scout (owner/name)
   --owner-shell              a terminal of your own login user in the browser
-  --no-latex                 leave out the LaTeX compiler (about 580 MB, for Applier's resumes)
-  --latex                    put it back after --no-latex
+  --latex                    add the LaTeX compiler (about 580 MB). It is optional: only
+                             Applier's resumes need it, and you can add it at any time
+  --no-latex                 leave it out (the default for a new install)
   --adopt                    manage a Holt that was set up by hand before
 EOF
 }
@@ -115,14 +117,43 @@ check_arguments() {
     die "--owner-shell needs your login user: add --owner <user>"
   fi
   LATEX=${LATEX:-$(marker_get latex)}
-  LATEX=${LATEX:-yes}
+  # Only Applier's resumes need it, so a new install leaves it out. A Holt that has it keeps it.
+  if [[ -z $LATEX && -e $UNIT_DIR/holt-latex.socket ]]; then LATEX=yes; fi
+  LATEX=${LATEX:-no}
 }
 
-# The login is the one thing Holt cannot guess: it is who may sign in.
+# Prints the login this machine is signed in to Tailscale with. Fails when there is
+# none to tell, and says why when that is because the machine has a tag.
+tailscale_owner_login() {
+  local login
+  tailscale_running || return 1
+  if [[ $(tailscale_field tagged) == yes ]]; then
+    say "this machine is tagged in Tailscale, so it belongs to no person and does not show who you are." >&2
+    return 1
+  fi
+  login=$(tailscale_field login)
+  valid_login "$login" || return 1
+  printf '%s\n' "$login"
+}
+
+# Who may sign in to Holt: --tailscale-login, or else the login this machine has on
+# Tailscale, or else the answer to a question.
 ask_login() {
   [[ -z $LOGIN && ! -f $CONFIG ]] || return 0
+  local found answer
+  found=$(tailscale_owner_login) || found=''
   if [[ ! -t 0 ]]; then
-    die "add --tailscale-login <the login you sign in to Tailscale with>"
+    [[ -n $found ]] || die "add --tailscale-login <the login you sign in to Tailscale with>"
+    LOGIN=$found
+    say "only $LOGIN may sign in to Holt: the login this machine has on Tailscale (--tailscale-login names another)"
+    return
+  fi
+  if [[ -n $found ]]; then
+    read -r -p "This machine is signed in to Tailscale as $found. Only that login may open Holt. Is it yours? [Y/n] " answer
+    if [[ -z $answer || $answer =~ ^[Yy]([Ee][Ss])?$ ]]; then
+      LOGIN=$found
+      return
+    fi
   fi
   read -r -p "The login you sign in to Tailscale with (such as you@example.com): " LOGIN
   valid_login "$LOGIN" || die "'$LOGIN' does not look like a Tailscale login"
@@ -287,10 +318,9 @@ EOF
 }
 
 tailscale_origin() {
-  local status dns
-  status=$(tailscale status --json 2>/dev/null) || return 1
-  [[ $(jq -r '.BackendState // empty' <<<"$status") == Running ]] || return 1
-  dns=$(jq -r '.Self.DNSName // empty' <<<"$status" | sed 's/\.$//')
+  local dns
+  tailscale_running || return 1
+  dns=$(tailscale_field dns)
   [[ -n $dns ]] && printf 'https://%s\n' "$dns"
 }
 
@@ -431,6 +461,72 @@ step_service() {
   report service "$status"
 }
 
+# What is still to do for Holt to be on the tailnet, as next_steps says it. Empty: nothing.
+SERVE_TODO="Put Holt on your tailnet: sudo tailscale serve --bg --https=443 unix:$WEB_SOCKET"
+
+serve_needs_you() {
+  report tailscale-serve "needs you"
+  say "$1"
+  SERVE_TODO=$2
+}
+
+# Hands https://<this machine>.<tailnet>.ts.net to Holt's socket. What already uses
+# port 443 is never replaced, and Funnel, which is open to the internet, never accepted.
+step_tailscale_serve() {
+  local again="then run this again" dns_page=https://login.tailscale.com/admin/dns help state out
+  if ((CREDENTIALS_MISSING)) || ! systemctl is-active --quiet holt || [[ ! -S $WEB_SOCKET ]]; then
+    report tailscale-serve "skipped (Holt is not running)"
+    return
+  fi
+  if ! tailscale_running; then
+    report tailscale-serve "needs you"
+    SERVE_TODO='' # next_steps asks for the login, and this step runs after it
+    return
+  fi
+  help=$(tailscale serve --help 2>&1 || true)
+  if [[ $help != *unix:* ]]; then
+    serve_needs_you "this Tailscale is too old: its 'tailscale serve' does not take a Unix socket" \
+      "Upgrade Tailscale: sudo tailscale update, $again"
+    return
+  fi
+  state=$(serve_state "$(tailscale_field dns)")
+  case $state in
+  holt)
+    report tailscale-serve unchanged
+    SERVE_TODO=''
+    return
+    ;;
+  funnel)
+    serve_needs_you "port 443 of this machine is open to the whole internet through Tailscale Funnel, and Holt must never be. Nothing was changed." \
+      "Turn Funnel off for port 443 (tailscale funnel status shows what uses it), $again"
+    return
+    ;;
+  other*)
+    serve_needs_you "port 443 of this machine is already in use by Tailscale: ${state#other }. It was left as it is." \
+      "Free port 443, if you no longer need what is on it (tailscale serve status): sudo tailscale serve --https=443 off, $again"
+    return
+    ;;
+  free) ;;
+  *)
+    serve_needs_you "'tailscale serve status --json' could not be read, so nothing was changed" \
+      "Look at 'tailscale serve status', $again"
+    return
+    ;;
+  esac
+  if ! tailscale_has_certs; then
+    serve_needs_you "your tailnet has no HTTPS certificates yet" \
+      "Turn on MagicDNS and HTTPS Certificates at $dns_page, $again"
+    return
+  fi
+  if ! out=$(timeout 60 tailscale serve --bg --https=443 "unix:$WEB_SOCKET" 2>&1 </dev/null); then
+    serve_needs_you "tailscale serve failed: ${out:-it did not finish in 60 seconds}" \
+      "Check MagicDNS and HTTPS Certificates at $dns_page, $again"
+    return
+  fi
+  report tailscale-serve changed
+  SERVE_TODO=''
+}
+
 step_check() {
   ((!CREDENTIALS_MISSING)) || return 0
   local out
@@ -442,8 +538,18 @@ step_check() {
   printf '%s\n' "$out" | sed 's/^/  /'
 }
 
+# Prints the owner's home folder when other users of this machine may look into it.
+open_owner_home() {
+  local home mode
+  [[ -n $OWNER_USER ]] || return 0
+  home=$(getent passwd "$OWNER_USER" | cut -d: -f6)
+  [[ -n $home && -d $home ]] || return 0
+  mode=$(stat -L -c '%a' "$home")
+  if (((8#$mode & 8#077) != 0)); then printf '%s\n' "$home"; fi
+}
+
 next_steps() {
-  local origin n=1
+  local origin home n=1
   origin=$(sed -n 's/^top\.public_origin=//p' <<<"$(config_values)")
   echo
   if ((CREDENTIALS_MISSING)); then
@@ -458,10 +564,20 @@ next_steps() {
   if ! tailscale_origin >/dev/null; then
     echo "  $((n++)). Log in to Tailscale: sudo tailscale up --operator=holt, then run this again"
   fi
-  echo "  $((n++)). Put Holt on your tailnet: sudo tailscale serve --bg --https=443 unix:$WEB_SOCKET"
+  if ! ufw status 2>/dev/null | grep '^Status: active' >/dev/null; then
+    echo "  $((n++)). Turn the firewall on, over a connection through Tailscale: sudo HOLT_FIREWALL_CONFIRMED=yes $APP_DIR/deploy/provision.sh --only firewall"
+  fi
+  [[ -z $SERVE_TODO ]] || echo "  $((n++)). $SERVE_TODO"
+  home=$(open_owner_home)
+  [[ -z $home ]] || echo "  $((n++)). Close your home folder to the other users of this machine: chmod 700 $home"
   echo "  $((n++)). Log the agents in: sudo -u agent -i, run claude and codex once each (and agy if installed), then exit"
   echo "  $((n++)). Sign this browser in: sudo -u holt holt-admin pair, then open $origin/pair"
   echo "  $((n++)). Check the walls between the users: $APP_DIR/deploy/verify-boundary.sh"
+  if [[ $LATEX != yes ]]; then
+    echo
+    echo "Optional: Applier's resumes need the LaTeX compiler (about 580 MB). Run this again"
+    echo "with --latex at any time to add it."
+  fi
 }
 
 trap 'echo; die "stopped. Nothing is left half-done: run the same command again to finish."' INT TERM HUP
@@ -478,5 +594,6 @@ step_owner_tools
 step_credentials
 step_backup_timer
 step_service
+step_tailscale_serve
 step_check
 next_steps

@@ -9032,6 +9032,174 @@ for w in "${{WARNINGS[@]}}"; do printf 'WARN %s\\n' "$w"; done
             self.assertNotIn("SYSTEMCTL restart", res.stdout)
 
 
+
+class FirewallProvisionTest(unittest.TestCase):
+    """step_firewall never blocks the connection its owner is using."""
+
+    OFF = "Status: inactive"
+    ON = (
+        "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n"
+        "Anywhere on tailscale0     ALLOW IN    Anywhere"
+    )
+    LAN = 'ESTAB 0 0 192.168.1.10:22 192.168.1.20:51234 users:(("sshd",pid=1,fd=4))'
+    TAILNET = 'ESTAB 0 0 100.64.0.1:22 100.64.0.2:51234 users:(("sshd-session",pid=2,fd=4))'
+
+    def script(self, sockets: str | None, body: str) -> str:
+        ss = "return 1" if sockets is None else "printf '%s\\n' \"$STUB_SOCKETS\""
+        return (
+            "set -euo pipefail\nSTATUS=unchanged\nWARNINGS=()\nOWNER=sam\n"
+            f"ss() {{ {ss}; }}\n"
+            "tailscale_running() { :; }\nip() { :; }\ntailscale_dns_name() { echo holt.example.ts.net; }\n"
+            "changed() { [[ $STATUS == skipped ]] || STATUS=changed; }\n"
+            'skipped() { STATUS=skipped; WARNINGS+=("$1"); }\n'
+            "exec 3>&1\n"
+            'ufw() { if [[ $1 == status ]]; then echo "$STUB_UFW"; else echo "ufw $*" >&3; fi; }\n'
+            + bash_functions(PROVISION, "tailnet_or_local", "ssh_non_tailnet_peers", "step_firewall")
+            + body
+        )
+
+    def run_bash(self, sockets: str | None, body: str, **env: str) -> list[str]:
+        kept = {k: v for k, v in os.environ.items() if k not in ("SSH_CONNECTION", "HOLT_FIREWALL_CONFIRMED")}
+        result = subprocess.run(
+            ["bash", "-c", self.script(sockets, body)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**kept, "STUB_SOCKETS": sockets or "", **env},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def peers(self, sockets: str | None, **env: str) -> list[str]:
+        return self.run_bash(sockets, "ssh_non_tailnet_peers", **env)
+
+    def firewall(self, sockets: str, ufw: str, **env: str) -> list[str]:
+        body = "step_firewall\necho \"status $STATUS\"\nfor w in \"${WARNINGS[@]}\"; do echo \"warning: $w\"; done\n"
+        return self.run_bash(sockets, body, STUB_UFW=ufw, **env)
+
+    def test_tells_tailnet_and_local_addresses_from_others(self) -> None:
+        for address, local in [
+            ("100.64.0.0", True),
+            ("100.127.255.255", True),
+            ("100.63.255.255", False),
+            ("100.128.0.0", False),
+            ("fd7a:115c:a1e0::2", True),
+            ("fd7a:115c:a1e1::2", False),
+            ("127.0.0.1", True),
+            ("::1", True),
+            ("::ffff:100.64.0.2", True),
+            ("::ffff:192.168.1.20", False),
+            ("192.168.1.20", False),
+            ("2001:db8::1", False),
+            ("fe80::1", False),
+            ("127.evil", False),
+        ]:
+            with self.subTest(address=address):
+                out = self.run_bash("", f"if tailnet_or_local '{address}'; then echo yes; else echo no; fi")
+                self.assertEqual(out, ["yes" if local else "no"])
+
+    def test_reads_the_peers_of_live_sshd_sockets_only(self) -> None:
+        sockets = "\n".join(
+            [
+                self.LAN,
+                self.LAN.replace("51234", "51235"),
+                self.TAILNET,
+                'ESTAB 0 0 [fd7a:115c:a1e0::1]:22 [fd7a:115c:a1e0::2]:5 users:(("sshd-session",pid=3,fd=4))',
+                'ESTAB 0 0 [2001:db8::1]:22 [2001:db8::9]:5 users:(("sshd-session",pid=3,fd=4))',
+                'ESTAB 0 0 [fe80::1%eth0]:22 [fe80::9%eth0]:5 users:(("sshd-session",pid=3,fd=4))',
+                'ESTAB 0 0 127.0.0.1:22 127.0.0.1:5 users:(("sshd",pid=3,fd=4))',
+                'ESTAB 0 0 192.168.1.10:4000 203.0.113.5:443 users:(("node",pid=9,fd=4))',
+                'ESTAB 0 0 192.168.1.10:4000 203.0.113.6:22 users:(("ssh",pid=9,fd=4))',
+                'TIME-WAIT 0 0 192.168.1.10:22 203.0.113.7:5',
+            ]
+        )
+        self.assertEqual(sorted(self.peers(sockets)), sorted(["192.168.1.20", "2001:db8::9", "fe80::9"]))
+        self.assertEqual(self.peers(""), [])
+
+    def test_falls_back_to_ssh_connection_only_without_ss(self) -> None:
+        lan = "192.168.1.20 51234 192.168.1.10 22"
+        self.assertEqual(self.peers(None, SSH_CONNECTION=lan), ["192.168.1.20"])
+        self.assertEqual(self.peers(None, SSH_CONNECTION="100.64.0.2 5 100.64.0.1 22"), [])
+        self.assertEqual(self.peers(None), [])
+        self.assertEqual(self.peers(self.TAILNET, SSH_CONNECTION=lan), [])
+
+    def test_refuses_to_lock_out_a_connection_from_the_lan(self) -> None:
+        for ufw in (self.OFF, "Status: active\nDefault: allow (incoming), allow (outgoing)"):
+            with self.subTest(ufw=ufw):
+                lines = self.firewall(self.LAN, ufw)
+                self.assertFalse([line for line in lines if line.startswith("ufw ")], lines)
+                self.assertEqual(lines[0], "status skipped")
+                self.assertIn("192.168.1.20", lines[1])
+                self.assertIn("ssh sam@holt.example.ts.net", lines[1])
+                self.assertIn("HOLT_FIREWALL_CONFIRMED=yes", lines[1])
+
+    def test_turns_on_when_confirmed_or_when_every_connection_is_from_the_tailnet(self) -> None:
+        confirmed = self.firewall(self.LAN, self.OFF, HOLT_FIREWALL_CONFIRMED="yes")
+        self.assertIn("ufw --force enable", confirmed)
+        self.assertIn("status changed", confirmed)
+        self.assertIn("ufw now blocks new connections from there", confirmed[-1])
+        tailnet = self.firewall(self.TAILNET, self.OFF)
+        self.assertIn("ufw --force enable", tailnet)
+        self.assertEqual(tailnet[-1], "status changed")
+        self.assertIn("status skipped", self.firewall(self.LAN, self.OFF, HOLT_FIREWALL_CONFIRMED="no"))
+
+    def test_a_firewall_that_is_already_on_stays_as_it_is(self) -> None:
+        self.assertEqual(self.firewall(self.LAN, self.ON), ["status unchanged"])
+
+
+class ProvisionOnlyTest(unittest.TestCase):
+    """provision.sh --only: some steps alone."""
+
+    def names(self) -> str:
+        match = re.search(r"^STEP_NAMES=\(.*?\)\n", PROVISION.read_text(), re.MULTILINE | re.DOTALL)
+        assert match is not None
+        return match.group(0)
+
+    def run_steps(self, csv: str | None) -> subprocess.CompletedProcess[str]:
+        script = (
+            "set -euo pipefail\nONLY_STEPS=()\ndie() { echo \"$*\" >&2; exit 1; }\n"
+            + self.names()
+            + bash_functions(PROVISION, "choose_steps", "step_wanted", "step")
+            + ('choose_steps "$1"\n' if csv is not None else "")
+            + 'for name in "${STEP_NAMES[@]}"; do step "$name" true; done\n'
+        )
+        return subprocess.run(["bash", "-c", script, "_", csv or ""], capture_output=True, text=True, check=False)
+
+    def test_the_names_are_the_steps_that_run_in_their_order(self) -> None:
+        source = PROVISION.read_text()
+        main = source[source.index("# --- main -") :]
+        ran = re.findall(r"^step ([a-z-]+) step_", main, re.MULTILINE)
+        self.assertEqual(self.names()[len("STEP_NAMES=(") : -2].split(), ran)
+
+    def test_runs_the_named_steps_or_all(self) -> None:
+        ran = [line.split()[0] for line in self.run_steps("tailscale,packages,users").stdout.splitlines()]
+        self.assertEqual(ran, ["packages", "users", "tailscale"])
+        self.assertEqual(len(self.run_steps(None).stdout.splitlines()), len(self.names().split("(")[1].split()))
+
+    def test_refuses_a_name_it_does_not_know_before_any_step(self) -> None:
+        for csv in ("nope", "users,nope", "users,,node", "users,", ",", "node users", "*"):
+            with self.subTest(csv=csv):
+                result = self.run_steps(csv)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+
+    @unittest.skipIf(os.geteuid() == 0, "as root this would provision the machine")
+    def test_the_script_takes_the_option_and_the_variable(self) -> None:
+        def run(*args: str, **env: str) -> str:
+            result = subprocess.run(
+                [str(PROVISION), *args], capture_output=True, text=True, check=False, env={**os.environ, **env}
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            return result.stderr
+
+        self.assertIn("there is no step 'nope'", run("--only", "nope"))
+        self.assertIn("there is no step 'nope'", run(HOLT_ONLY="nope"))
+        self.assertIn("--only takes the steps", run("--only"))
+        self.assertIn("at least one step", run("--only", ""))
+        self.assertIn("unknown option: --nope", run("--nope"))
+        self.assertIn("run as root", run("--only", "packages,users,tailscale", HOLT_ONLY="nope"))
+
+
 if __name__ == "__main__":
     unittest.main()
-

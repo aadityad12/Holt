@@ -388,20 +388,70 @@ function isPageLoad(request: FastifyRequest): boolean {
   );
 }
 
+/** A refusal as a page. Every part is fixed text: nothing of the request or the config is in it. */
+function refusalPage(title: string, heading: string, body: string): string {
+  return (
+    '<!doctype html><html lang="en"><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    `<meta name="color-scheme" content="light dark"><title>${title}</title>` +
+    '<main style="max-width:36rem;margin:4rem auto;padding:0 1.25rem;font:1rem/1.5 system-ui">' +
+    `<h1>${heading}</h1>${body}</main></html>`
+  );
+}
+
 function ownNodePage(localBrowserEnabled: boolean): string {
   const instructions = localBrowserEnabled
     ? `<p>Open <a href="${LOCAL_BROWSER_ORIGIN}/">${LOCAL_BROWSER_ORIGIN}</a> in your browser on this computer.</p>`
     : "<p>Use another device to open Holt, or turn on local browser access by setting " +
       "<code>[local_browser] enabled = true</code> in Holt’s configuration and following the setup instructions in the operations guide.</p>";
-  return (
-    '<!doctype html><html lang="en"><meta charset="utf-8">' +
-    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<meta name="color-scheme" content="light dark"><title>Open Holt on this computer</title>' +
-    '<main style="max-width:36rem;margin:4rem auto;padding:0 1.25rem;font:1rem/1.5 system-ui">' +
-    "<h1>This is the computer Holt runs on</h1>" +
-    instructions +
-    "</main></html>"
+  return refusalPage(
+    "Open Holt on this computer",
+    "This is the computer Holt runs on",
+    instructions,
   );
+}
+
+/**
+ * The login itself is not named: whoever reads this page may be somebody else on the tailnet.
+ * Only identity/ names the network's product (#33), so these pages say "tailnet".
+ */
+const WRONG_LOGIN_PAGE = refusalPage(
+  "Another tailnet login",
+  "This device uses another tailnet login",
+  "<p>Holt opens only for the login of its owner, and this device is connected to the tailnet " +
+    "with a different one.</p>" +
+    "<p>If Holt is yours, open the app that connects this device to your tailnet, switch to the " +
+    "account you set Holt up with, and load this page again.</p>" +
+    "<p>The login Holt expects is <code>tailscale_login</code> under <code>[owner]</code> in " +
+    "<code>/etc/holt/config.toml</code> on its server. If that one is wrong, correct it there and " +
+    "restart Holt.</p>",
+);
+
+const ROUTING_NODE_PAGE = refusalPage(
+  "Connected through a router",
+  "This connection comes through a subnet router or exit node",
+  "<p>Such a device passes on the traffic of other devices under its own address, so Holt cannot " +
+    "tell who is asking, and refuses.</p>" +
+    "<p>To open Holt, use a device that is on the tailnet itself and is not a router. If this " +
+    "device is the router, stop offering its routes and its exit node, then load this page " +
+    "again.</p>" +
+    "<p>A device that has to stay a router is best tagged in your tailnet’s admin console, for " +
+    "example with <code>tag:router</code>, so it never counts as yours. A tagged device cannot " +
+    "open Holt either.</p>",
+);
+
+/** The page for a person whose browser was refused, where there is something they can do. */
+function identityPage(reason: IdentityRefusal, localBrowserEnabled: boolean): string | undefined {
+  switch (reason) {
+    case "own_node":
+      return ownNodePage(localBrowserEnabled);
+    case "wrong_login":
+      return WRONG_LOGIN_PAGE;
+    case "routing_node":
+      return ROUTING_NODE_PAGE;
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -443,12 +493,15 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
         method,
         route: routeLabel(request),
       });
-      if (verdict.reason === "own_node" && isPageLoad(request)) {
+      const page = isPageLoad(request)
+        ? identityPage(verdict.reason, options.localBrowserEnabled === true)
+        : undefined;
+      if (page !== undefined) {
         await reply
           .code(403)
           .header("cache-control", "no-store")
           .type("text/html; charset=utf-8")
-          .send(ownNodePage(options.localBrowserEnabled === true));
+          .send(page);
       } else {
         await reply.code(403).send({ error: "forbidden" });
       }

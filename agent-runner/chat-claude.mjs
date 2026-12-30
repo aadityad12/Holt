@@ -33,6 +33,25 @@ import {
   validAttachmentsDir,
 } from "./chat-common.mjs";
 
+export const NOT_SIGNED_IN =
+  "Claude is not signed in on this server. Sign in once as the agent user: `sudo -u agent -i`, then `claude auth login`.";
+
+/**
+ * Whether the CLI's own words, from a failed turn or its stderr, say that it has no sign-in it can
+ * use: `Not logged in · Please run /login` and `Invalid API key · …`.
+ */
+export const saysSignedOut = (text) =>
+  /authentication_(?:failed|error)|invalid api key|please run \/login/i.test(plain(text));
+
+/**
+ * Whether the answer to `initialize` says that the CLI has nothing to sign in with. Only the kind
+ * of sign-in is read. An API key or another cloud has no token either, and is one all the same.
+ */
+export const accountSignedOut = (account) =>
+  account?.tokenSource === "none" &&
+  (account.apiKeySource ?? "none") === "none" &&
+  (account.apiProvider ?? "firstParty") === "firstParty";
+
 /** A control request the CLI has not answered by then counts as one it cannot do. */
 const CONTROL_TIMEOUT_MS = 20_000;
 // Flags that decide permissions, session identity or the I/O format: only this file may set them.
@@ -220,10 +239,10 @@ export function parseCliModels(rawModels) {
 
 /**
  * Events for one JSON line of claude's output. `pending` holds permission requests by id.
- * `state` carries the model that is answering, the conversation's id and whether the owner
- * stopped the turn.
+ * `state` carries the model that is answering, the conversation's id, whether the owner
+ * stopped the turn and whether the CLI said in it that it is not signed in.
  * @param {any} msg @param {Map<string, any>} pending
- * @param {{ currentModel?: string; resumeId?: string; interrupted?: boolean }} [state]
+ * @param {{ currentModel?: string; resumeId?: string; interrupted?: boolean; signedOut?: boolean }} [state]
  */
 export function mapLine(msg, pending, state = {}) {
   // A subagent's own words and model are not the answer: only its tool calls are shown.
@@ -240,6 +259,12 @@ export function mapLine(msg, pending, state = {}) {
   }
   const content = msg?.message?.content;
   if (msg?.type === "assistant" && Array.isArray(content)) {
+    // Not the model's words but the CLI's, about a command Holt does not have. The turn's result
+    // says it instead.
+    if (msg.error === "authentication_failed") {
+      state.signedOut = true;
+      return [];
+    }
     let model = state.currentModel;
     if (!sub && MODEL_RE.test(msg.message.model ?? "")) {
       model = msg.message.model;
@@ -280,9 +305,12 @@ export function mapLine(msg, pending, state = {}) {
     // A turn the owner stopped is not a failure.
     const stopped = state.interrupted || String(msg.terminal_reason).startsWith("aborted");
     state.interrupted = false;
+    const why = plain(msg.result ?? msg.subtype);
+    const signedOut = state.signedOut === true || saysSignedOut(why);
+    state.signedOut = false;
     const failed =
       msg.is_error === true && !stopped
-        ? [{ type: "error", message: cap(plain(msg.result ?? msg.subtype)) }]
+        ? [{ type: "error", message: signedOut ? NOT_SIGNED_IN : cap(why) }]
         : [];
     const cost = typeof msg.total_cost_usd === "number" ? { cost: msg.total_cost_usd } : {};
     const model = state.currentModel;
@@ -382,7 +410,7 @@ export function createClaudeDriver(config, host, paths = {}) {
   let level = effectiveLevel(config.permission, config);
   /** Whether the CLI puts every tool call to this driver; undefined until it has said so. */
   let hooked;
-  /** @type {{ currentModel?: string; resumeId?: string; interrupted?: boolean }} */
+  /** @type {{ currentModel?: string; resumeId?: string; interrupted?: boolean; signedOut?: boolean }} */
   const cli = {};
   /** The CLI's control requests still unanswered, by request id. */
   const controls = new Map();
@@ -406,6 +434,8 @@ export function createClaudeDriver(config, host, paths = {}) {
   let stopping = false;
   /** The start of a switch that waits for the CLI to answer. */
   let starting;
+  /** The CLI that is starting has no sign-in, so it is ended again. */
+  let startSignedOut = false;
   const provider = typeof config.provider === "string" ? config.provider : "claude";
   const emit = (event) => host.emit(event);
 
@@ -673,7 +703,8 @@ export function createClaudeDriver(config, host, paths = {}) {
       spawned = true;
       if (starting !== undefined) {
         ask({ subtype: "initialize" }, (ready) => {
-          if (ready.subtype !== "success") return void end(next);
+          startSignedOut = accountSignedOut(ready.response?.account);
+          if (ready.subtype !== "success" || startSignedOut) return void end(next);
           const resumed = run.resume !== undefined;
           starting?.resolve({ resumed });
           starting = undefined;
@@ -784,18 +815,25 @@ export function createClaudeDriver(config, host, paths = {}) {
     next.on("close", (code) => {
       if (child !== next) return;
       const detail = tail();
+      // Then nothing of what it printed is repeated.
+      const signedOut = startSignedOut || (code !== 0 && saysSignedOut(detail));
+      startSignedOut = false;
       if (starting !== undefined) {
         const failed = starting;
         starting = undefined;
         forgetControls();
         return void failed.reject(
-          new Error(`the claude CLI did not start${detail === "" ? "" : `: ${detail}`}`),
+          new Error(
+            signedOut
+              ? NOT_SIGNED_IN
+              : `the claude CLI did not start${detail === "" ? "" : `: ${detail}`}`,
+          ),
         );
       }
       // A restart that did not come up goes back to what worked before, once.
       if (change?.restart === "new" && !stopping) {
         change.restart = "back";
-        change.why = detail;
+        change.why = signedOut ? NOT_SIGNED_IN : detail;
         forgetControls();
         launch(change.previous, true);
         return;
@@ -805,7 +843,9 @@ export function createClaudeDriver(config, host, paths = {}) {
         ...(code === 0 || code === null
           ? {}
           : {
-              message: `the claude CLI exited with status ${code}${detail === "" ? "" : `: ${detail}`}`,
+              message: signedOut
+                ? NOT_SIGNED_IN
+                : `the claude CLI exited with status ${code}${detail === "" ? "" : `: ${detail}`}`,
             }),
       });
     });
@@ -920,7 +960,7 @@ export function createClaudeDriver(config, host, paths = {}) {
       launch(applied);
       return answered.catch((error) => {
         // A conversation that cannot be picked up again starts fresh, and Holt is told.
-        if (run.resume === undefined || stopping) throw error;
+        if (run.resume === undefined || stopping || error.message === NOT_SIGNED_IN) throw error;
         cli.resumeId = undefined;
         const again = new Promise((resolve, reject) => {
           starting = { resolve, reject };

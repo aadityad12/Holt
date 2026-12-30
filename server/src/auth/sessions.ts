@@ -36,7 +36,20 @@ export interface SessionRow {
   created_at: string;
   last_seen_at: string;
   expires_at: string;
+  /**
+   * When the box vouched for this sign-in (a code of holt-admin was redeemed).
+   * A session paired from another browser has that browser's value, so pairing
+   * never makes a sign-in fresher. Freshness checks use this, not created_at.
+   */
+  verified_at: string;
+  /** The session whose browser made the pairing code, or null when paired on the box. */
+  added_by: number | null;
 }
+
+/** The columns of a SessionRow after `id`. A row without verified_at counts from its creation. */
+const SESSION_COLUMNS =
+  "device_label, scope, created_at, last_seen_at, expires_at, " +
+  "coalesce(verified_at, created_at) AS verified_at, added_by";
 
 function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -89,21 +102,40 @@ export function sessionSecretFromCookies(header: string | undefined): string | u
     : undefined;
 }
 
-/** Inserts a session and returns its id and secret. Call inside the pairing transaction. */
+/** Where a session comes from: the values a browser's pairing code hands on. */
+export interface SessionOrigin {
+  verifiedAt: string;
+  addedBy: number | null;
+}
+
+/**
+ * Inserts a session and returns its id and secret. Call inside the pairing
+ * transaction. Without an `origin`, the session was paired on the box just now.
+ */
 export function insertSession(
   db: Db,
   deviceLabel: string,
   nowMs: number,
   scope: SessionScope = "full",
+  origin?: SessionOrigin,
 ): { id: number; secret: string } {
   const secret = newSessionSecret();
   const now = iso(nowMs);
   const result = db
     .prepare(
-      "INSERT INTO sessions (secret_hash, device_label, created_at, last_seen_at, expires_at, scope) " +
-        "VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO sessions (secret_hash, device_label, created_at, last_seen_at, expires_at, scope, " +
+        "verified_at, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .run(sha256Hex(secret), deviceLabel, now, now, iso(nowMs + SESSION_ABSOLUTE_MS), scope);
+    .run(
+      sha256Hex(secret),
+      deviceLabel,
+      now,
+      now,
+      iso(nowMs + SESSION_ABSOLUTE_MS),
+      scope,
+      origin?.verifiedAt ?? now,
+      origin?.addedBy ?? null,
+    );
   return { id: Number(result.lastInsertRowid), secret };
 }
 
@@ -115,7 +147,7 @@ export function findSession(db: Db, secret: string, nowMs: number): SessionRow |
   const hash = sha256Hex(secret);
   const row = db
     .prepare(
-      "SELECT id, secret_hash, device_label, scope, created_at, last_seen_at, expires_at FROM sessions " +
+      `SELECT id, secret_hash, ${SESSION_COLUMNS} FROM sessions ` +
         "WHERE secret_hash = ? AND revoked_at IS NULL",
     )
     .get(hash) as (SessionRow & { secret_hash: string }) | undefined;
@@ -146,29 +178,45 @@ export function findSession(db: Db, secret: string, nowMs: number): SessionRow |
     created_at: row.created_at,
     last_seen_at: row.last_seen_at,
     expires_at: row.expires_at,
+    verified_at: row.verified_at,
+    added_by: row.added_by,
   };
+}
+
+/** The live session with this id, or undefined. Does not touch last_seen_at. */
+export function liveSession(db: Db, id: number, nowMs: number): SessionRow | undefined {
+  const row = db
+    .prepare(`SELECT id, ${SESSION_COLUMNS} FROM sessions WHERE id = ? AND revoked_at IS NULL`)
+    .get(id) as SessionRow | undefined;
+  return row !== undefined && sessionIsLive(row, nowMs) && isSessionScope(row.scope)
+    ? row
+    : undefined;
 }
 
 /** Every session that is not revoked and not past either lifetime, oldest first. */
 export function listLiveSessions(db: Db, nowMs: number): SessionRow[] {
   const rows = db
-    .prepare(
-      "SELECT id, device_label, scope, created_at, last_seen_at, expires_at FROM sessions " +
-        "WHERE revoked_at IS NULL ORDER BY id",
-    )
+    .prepare(`SELECT id, ${SESSION_COLUMNS} FROM sessions WHERE revoked_at IS NULL ORDER BY id`)
     .all() as SessionRow[];
   return rows.filter((row) => sessionIsLive(row, nowMs));
 }
 
-/** Revokes one live session. Returns false when there is no live session with that id. */
+/**
+ * Revokes one live session, and uses up the pairing codes its browser made.
+ * Returns false when there is no live session with that id.
+ */
 export function revokeSession(db: Db, id: number, nowMs: number): boolean {
   return db
     .transaction((): boolean => {
-      const live = listLiveSessions(db, nowMs).some((row) => row.id === id);
-      if (!live) {
+      if (liveSession(db, id, nowMs) === undefined) {
         return false;
       }
-      db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(iso(nowMs), id);
+      const now = iso(nowMs);
+      db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, id);
+      // Marked used, not deleted: it can never be redeemed, and still counts for the hourly limit.
+      db.prepare(
+        "UPDATE pairing_codes SET used_at = ? WHERE created_by_session = ? AND used_at IS NULL",
+      ).run(now, id);
       return true;
     })
     .immediate();
@@ -179,7 +227,13 @@ export function revokeAllSessions(db: Db, nowMs: number): number {
   return db
     .transaction((): number => {
       const live = listLiveSessions(db, nowMs).length;
-      db.prepare("UPDATE sessions SET revoked_at = ? WHERE revoked_at IS NULL").run(iso(nowMs));
+      const now = iso(nowMs);
+      db.prepare("UPDATE sessions SET revoked_at = ? WHERE revoked_at IS NULL").run(now);
+      // Codes printed on the box stay valid: they belong to no session.
+      db.prepare(
+        "UPDATE pairing_codes SET used_at = ? " +
+          "WHERE created_by_session IS NOT NULL AND used_at IS NULL",
+      ).run(now);
       return live;
     })
     .immediate();
@@ -281,7 +335,7 @@ export class SessionConnections {
       const marks = trackedIds.map(() => "?").join(", ");
       const rows = this.db
         .prepare(
-          "SELECT id, device_label, scope, created_at, last_seen_at, expires_at FROM sessions " +
+          `SELECT id, ${SESSION_COLUMNS} FROM sessions ` +
             `WHERE id IN (${marks}) AND revoked_at IS NULL`,
         )
         .all(...trackedIds) as SessionRow[];

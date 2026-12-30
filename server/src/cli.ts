@@ -5,6 +5,7 @@ import { randomInt } from "node:crypto";
 import { userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { encodeQr, qrTerminal } from "@holt/shared";
 import { createAudit, hasAuditTable, verifyAuditChain, type AuditFn } from "./audit.js";
 import { BACKUPS_KEPT, backupDatabase, restoreDatabase } from "./backup.js";
 import {
@@ -72,7 +73,8 @@ export interface CliIo {
   env: NodeJS.ProcessEnv;
   /** The effective user id to check against. Defaults to process.geteuid(); tests set it. */
   euid?: number | undefined;
-  stdout: { write: (text: string) => unknown };
+  /** `isTTY` as process.stdout has it: `pair` then prints a QR code too. */
+  stdout: { write: (text: string) => unknown; isTTY?: boolean };
   stderr: { write: (text: string) => unknown };
   /** Replaces the network for `credentials check` and `dispatch`. Tests set it. */
   fetch?: FetchLike;
@@ -90,7 +92,9 @@ commands:
   audit verify   check the audit log's hash chain, row by row
   backup         copy the database into <data_dir>/backups and keep the newest ${BACKUPS_KEPT}
   restore <file> replace the database with a backup (stop the service first)
-  pair           print a one-time code that signs a browser in (valid 5 minutes)
+  pair [--qr | --no-qr]
+                 print a one-time code that signs a browser in (valid 5 minutes), and
+                 on a terminal, or with --qr, a QR code of the pairing page with it
   pair --scope usage:push --label <name>
                  print a one-time code for a device that may only upload usage counts
   sessions       list the signed-in browsers and devices, with their scope
@@ -721,7 +725,8 @@ interface Requirement {
 }
 
 const SIGN_IN_TABLES: Requirement = {
-  met: (db) => hasSignInTables(db) && hasAuditTable(db),
+  // 39 added the session columns every sign-in command reads.
+  met: (db) => schemaVersion(db) >= 39 && hasSignInTables(db) && hasAuditTable(db),
   missing: "sign-in tables",
 };
 
@@ -776,39 +781,65 @@ function openExisting(
   return { db, config: loaded.config };
 }
 
+interface PairArgs {
+  grant: PairingGrant;
+  /** --qr or --no-qr. Undefined: only on a terminal. */
+  qr: boolean | undefined;
+}
+
 /**
- * The grant of `pair [--scope usage:push --label <name>]`, or undefined when the
- * command line is not right. `--label` goes with `--scope usage:push` only.
+ * The arguments of `pair [--scope usage:push --label <name>] [--qr | --no-qr]`,
+ * or undefined when the command line is not right. `--label` goes with
+ * `--scope usage:push` only, and `--qr` never does: that code is typed into a
+ * command, and a phone that scanned it would become a usage device.
  */
-function parsePairArgs(args: readonly string[]): PairingGrant | undefined {
-  if (args.length === 0) {
-    return FULL_GRANT;
-  }
+function parsePairArgs(args: readonly string[]): PairArgs | undefined {
   let values;
   try {
     ({ values } = parseArgs({
       args: [...args],
-      options: { scope: { type: "string" }, label: { type: "string" } },
+      options: {
+        scope: { type: "string" },
+        label: { type: "string" },
+        qr: { type: "boolean" },
+        "no-qr": { type: "boolean" },
+      },
     }));
   } catch {
     return undefined;
   }
-  if (values.scope === "full" && values.label === undefined) {
-    return FULL_GRANT;
-  }
-  if (values.scope !== "usage:push" || values.label === undefined) {
+  const wanted = values.qr === true;
+  const unwanted = values["no-qr"] === true;
+  if (wanted && unwanted) {
     return undefined;
   }
-  return { scope: "usage:push", deviceLabel: values.label };
+  if ((values.scope ?? "full") === "full" && values.label === undefined) {
+    return { grant: FULL_GRANT, qr: wanted ? true : unwanted ? false : undefined };
+  }
+  if (values.scope !== "usage:push" || values.label === undefined || wanted) {
+    return undefined;
+  }
+  return { grant: { scope: "usage:push", deviceLabel: values.label }, qr: false };
+}
+
+/**
+ * The QR code of `url` for stdout. On a terminal every line sets white on black
+ * from the fixed part of the 256-color palette, so it scans on any theme; in a
+ * file or a pipe it is plain text.
+ */
+function qrText(url: string, isTTY: boolean): string {
+  const text = qrTerminal(encodeQr(url));
+  return isTTY ? text.replace(/^.+$/gm, "\u001b[48;5;16;38;5;231m$&\u001b[0m") : text;
 }
 
 /**
  * Prints a new pairing code once, grouped (7K3M-Q9XD-4HTA), and the pairing
  * URL. Only its digest is stored. Refuses when no owner login is configured,
  * because sign-in would refuse every request anyway, and when the audit row
- * cannot be written (no code is created then).
+ * cannot be written (no code is created then). The QR code opens the pairing
+ * page with the code in its fragment, which browsers do not send.
  */
-function runPair(io: CliIo, grant: PairingGrant): number {
+function runPair(io: CliIo, { grant, qr }: PairArgs): number {
   if (grant.scope === "usage:push" && !isPushDeviceLabel(grant.deviceLabel)) {
     io.stderr.write(
       "holt-admin pair: --label must be 1 to 40 letters, digits, '.', '_' or '-', start with a " +
@@ -850,6 +881,13 @@ function runPair(io: CliIo, grant: PairingGrant): number {
               ? `On this computer, open ${LOCAL_BROWSER_ORIGIN}/pair instead.\n`
               : "")),
     );
+    const isTTY = io.stdout.isTTY === true;
+    if (qr ?? isTTY) {
+      io.stdout.write(
+        "\nOr scan this with the camera of a phone that is on your tailnet:\n\n" +
+          qrText(`${config.public_origin}/pair#code=${code}`, isTTY),
+      );
+    }
     return 0;
   } finally {
     db.close();
@@ -1158,7 +1196,7 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     | SignInCommand;
   let revokeTarget = "";
   let restoreFile = "";
-  let pairGrant: PairingGrant | undefined;
+  let pairArgs: PairArgs | undefined;
   let dispatchArgs: DispatchArgs | undefined;
   let sendTest = false;
   if (
@@ -1169,7 +1207,7 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
   } else if (first === "restore" && rest.length === 1 && rest[0] !== undefined && rest[0] !== "") {
     command = "restore";
     restoreFile = rest[0];
-  } else if (first === "pair" && (pairGrant = parsePairArgs(rest)) !== undefined) {
+  } else if (first === "pair" && (pairArgs = parsePairArgs(rest)) !== undefined) {
     command = "pair";
   } else if (first === "audit" && rest.length === 1 && rest[0] === "verify") {
     command = "audit verify";
@@ -1211,7 +1249,7 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
       case "audit verify":
         return runAuditVerify(io);
       case "pair":
-        return runPair(io, pairGrant!);
+        return runPair(io, pairArgs!);
       case "sessions":
         return runSessions(io);
       case "revoke":

@@ -236,7 +236,7 @@ async function rig(options: RigOptions = {}): Promise<Rig> {
     refused,
     good,
     age: (hours) => {
-      db.prepare("UPDATE sessions SET created_at = ?").run(
+      db.prepare("UPDATE sessions SET verified_at = ?").run(
         new Date(Date.now() - hours * HOUR).toISOString(),
       );
     },
@@ -341,7 +341,7 @@ describe("a fresh sign-in", () => {
     const r = await rig();
     r.age(-1);
     expect((await r.get(PATH)).status).toBe(403);
-    r.db.prepare("UPDATE sessions SET created_at = 'yesterday'").run();
+    r.db.prepare("UPDATE sessions SET verified_at = 'yesterday'").run();
     expect((await r.get(PATH)).status).toBe(403);
   });
 

@@ -126,29 +126,30 @@ export class OwnerShellChecks {
   }
 
   /**
-   * True when a sign-in made at `createdAt` (the sessions table's own column) is
-   * too old to open the shell, or cannot be dated.
+   * True when a sign-in the box vouched for at `verifiedAt` (the session's
+   * `verified_at`, never its `created_at`) is too old to open the shell, or
+   * cannot be dated.
    */
-  stale(createdAt: string): boolean {
-    const age = this.now() - Date.parse(createdAt);
+  stale(verifiedAt: string): boolean {
+    const age = this.now() - Date.parse(verifiedAt);
     const limit = this.options.config.max_session_age_hours * 60 * 60 * 1000;
     return !(age >= -CLOCK_SKEW_MS && age < limit);
   }
 
   async check(
-    createdAt: string,
+    verifiedAt: string,
     target: OwnerShellTarget,
     options: { fresh?: boolean } = {},
   ): Promise<OwnerShellCheck> {
     if (!this.enabled) {
       return refused(404, "disabled", "the owner shell is turned off");
     }
-    if (this.stale(createdAt)) {
+    if (this.stale(verifiedAt)) {
       const hours = this.options.config.max_session_age_hours;
       return refused(
         403,
         "stale_sign_in",
-        `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code to open the owner shell.`,
+        `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code from the box (holt-admin pair) to open the owner shell.`,
       );
     }
     const found = this.targets(target);

@@ -146,7 +146,9 @@ describe("identity", () => {
           url: "/",
           headers: { ...headers, "x-forwarded-for": OTHER },
         });
-        expect(other.json()).toEqual({ error: "forbidden" });
+        expect(other.statusCode).toBe(403);
+        expect(other.headers["content-type"]).toContain("text/html");
+        expect(other.body).toContain("This device uses another tailnet login");
       }, enabled);
     },
   );

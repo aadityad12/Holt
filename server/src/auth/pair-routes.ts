@@ -66,13 +66,63 @@ export function cleanDeviceLabel(value: unknown): string | undefined {
   return label === "" ? DEFAULT_DEVICE_LABEL : label;
 }
 
-/** Builds /pair.js redirecting to `redirectTarget` after successful pairing. */
+/**
+ * Builds /pair.js redirecting to `redirectTarget` after successful pairing.
+ *
+ * A QR code opens /pair#code=XXXX-XXXX-XXXX. The script takes the code out of
+ * the address and the history before anything else, fills the form in, and
+ * waits for the owner to press Pair: a scanner that loads the page to preview
+ * it must not use the code up. Everything else in the fragment is kept.
+ */
 export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): string {
   return `"use strict";
 (function () {
+  // Returns the code in the fragment, or "", and leaves the address without it.
+  function takeCode() {
+    var hash = window.location.hash;
+    var code = "";
+    var found = false;
+    var kept = hash.replace(/^#/, "").split("&").filter(function (part) {
+      var at = part.indexOf("=");
+      if (at === -1 || decode(part.slice(0, at)).toLowerCase() !== "code") return true;
+      found = true;
+      code = code || decode(part.slice(at + 1)).trim();
+      return false;
+    }).join("&");
+    if (found) {
+      history.replaceState(null, "", window.location.pathname + window.location.search + (kept ? "#" + kept : ""));
+    }
+    return code;
+  }
+  function decode(text) {
+    try { return decodeURIComponent(text); } catch (error) { return text; }
+  }
+  function deviceHint() {
+    var agent = navigator.userAgent || "";
+    if (/iPhone/.test(agent)) return "iPhone";
+    // An iPad asks for desktop pages by default and then says it is a Mac.
+    if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return "iPad";
+    if (/Android/.test(agent)) return "Android";
+    if (/Macintosh/.test(agent)) return "Mac";
+    if (/Windows/.test(agent)) return "Windows";
+    if (/Linux/.test(agent)) return "Linux";
+    return "";
+  }
+  var scanned = takeCode();
   var form = document.getElementById("pair");
   var status = document.getElementById("status");
   if (!form || !status) return;
+  var button = form.querySelector("button");
+  // Fills the form in and stops there: only the owner sends it.
+  function fill(code) {
+    if (!code) return;
+    var input = document.getElementById("code");
+    var label = document.getElementById("device_label");
+    if (input) input.value = code;
+    if (label && !label.value) label.value = deviceHint();
+    status.textContent = "";
+    if (button) button.focus();
+  }
   form.addEventListener("submit", function (event) {
     event.preventDefault();
     var data = new FormData(form);
@@ -92,6 +142,7 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
         var dest = (next && next.charAt(0) === "/" && next.charAt(1) !== "/" && next.charAt(1) !== "\\\\" && !/[\\r\\n\\0]/.test(next) && next.indexOf("/pair") !== 0)
           ? next
           : ${JSON.stringify(redirectTarget)};
+        takeCode();
         window.location.assign(dest + (window.location.hash || ""));
       } else if (response.status === 429) {
         status.textContent = "Too many failed attempts. Wait 10 minutes, then run holt-admin pair for a new code.";
@@ -104,8 +155,10 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
   });
   // The button starts disabled, so the form cannot be sent (and the code
   // cannot end up in a GET query string) before this listener is in place.
-  var button = form.querySelector("button");
   if (button) button.disabled = false;
+  fill(scanned);
+  // A second QR code scanned into the open page changes only the fragment.
+  window.addEventListener("hashchange", function () { fill(takeCode()); });
 })();
 `;
 }

@@ -933,7 +933,7 @@ describe("the routes", () => {
       },
       age: (hours: number) => {
         t.db
-          .prepare("UPDATE sessions SET created_at = ?")
+          .prepare("UPDATE sessions SET verified_at = ?")
           .run(new Date(Date.now() - hours * HOUR).toISOString());
       },
     };

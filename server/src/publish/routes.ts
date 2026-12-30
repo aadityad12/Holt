@@ -101,7 +101,7 @@ export function registerPublishApi(api: FastifyInstance, deps: PublishApiDepende
     const outcome = await deps.service.publish(parsed.data, {
       actor: `owner:${session.device_label}`,
       peer: peerOf(request),
-      signedInAt: session.created_at,
+      signedInAt: session.verified_at,
     });
     if (!outcome.ok) return fail(reply, outcome);
     reply.header("cache-control", "no-store");

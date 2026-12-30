@@ -24,6 +24,7 @@ import type { SessionConnections } from "../auth/sessions.js";
 import { isAgentSocketRequest } from "../sessions/channel.js";
 import { IDLE_TIMEOUT_MS, PING_INTERVAL_MS, type Heartbeat } from "../terminal/serve.js";
 import type { ViewerSink } from "../terminal/shared-terminal.js";
+import type { ProviderReadinessService } from "../providers/readiness.js";
 import type { ChatService, ChatViewer } from "./service.js";
 
 /** A viewer that does not read gets this long to take its close frame before the socket is cut. */
@@ -32,6 +33,8 @@ const MAX_BAD_MESSAGES = 20;
 
 export interface ChatServices {
   service: ChatService;
+  /** Live provider readiness for marking unavailable providers in `/api/chat/models`. */
+  providerReadiness?: ProviderReadinessService;
   /** Tests only: shorter intervals than the real ones. */
   heartbeat?: Heartbeat;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
@@ -82,8 +85,12 @@ export function registerChatApi(
   api.get("/chat/models", { onRequest }, async (_request, reply): Promise<ChatModelsResponse> => {
     reply.header("cache-control", "no-store");
     const registry = deps.service.models;
+    const availability =
+      deps.providerReadiness === undefined
+        ? undefined
+        : await deps.providerReadiness.availability();
     return chatModelsResponseSchema.parse({
-      providers: registry?.providers() ?? [],
+      providers: registry?.providers(undefined, availability) ?? [],
       last_choice: registry?.lastChoice() ?? null,
     });
   });

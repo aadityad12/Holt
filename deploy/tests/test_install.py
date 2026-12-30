@@ -8,10 +8,12 @@ Run with: python3 -m unittest discover -s deploy/tests
 """
 
 import grp
+import json
 import os
 import pwd
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -917,6 +919,271 @@ class ProvisionLocalBrowserDeferTest(unittest.TestCase):
             self.assertNotIn("systemctl start holt-local.socket", lines)
             self.assertTrue(local_dir.is_dir())
             self.assertIn("127.0.0.1 holt.internal # added by Holt's provision.sh", hosts.read_text())
+
+
+def tailscale_status(**changes: object) -> dict[str, object]:
+    status: dict[str, object] = {
+        "BackendState": "Running",
+        "Self": {"UserID": 9007199254740993, "Tags": None, "DNSName": "holt.example.ts.net."},
+        # Rounded by jq, this id would name the other user.
+        "User": {
+            "9007199254740992": {"LoginName": "other@example.com"},
+            "9007199254740993": {"LoginName": "sam@example.com"},
+        },
+        "CertDomains": ["holt.example.ts.net"],
+    }
+    status.update(changes)
+    return status
+
+
+TAGGED = {"UserID": 9007199254740993, "Tags": ["tag:server"], "DNSName": "holt.example.ts.net."}
+
+
+class OwnerLoginTest(unittest.TestCase):
+    """install.sh finds out who may sign in from this machine's own Tailscale login."""
+
+    def ask(
+        self, status: dict[str, object] | None, given: str = "", config: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "status").write_text(json.dumps(status))
+            if config:
+                Path(folder, "config.toml").write_text("")
+            stubs = f"CONFIG={folder}/config.toml; LOGIN='{given}'\n" + (
+                "tailscale() { return 1; }\n" if status is None else f"tailscale() {{ cat {folder}/status; }}\n"
+            )
+            names = ("valid_login", "tailscale_owner_login", "ask_login")
+            functions = "".join(function(INSTALL, name) for name in names)
+            return bash(common(stubs) + functions + 'ask_login; echo "LOGIN=$LOGIN"')
+
+    def test_uses_the_login_of_this_machine_and_says_so(self) -> None:
+        result = self.ask(tailscale_status())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("LOGIN=sam@example.com", result.stdout)
+        self.assertIn("only sam@example.com may sign in to Holt", result.stdout)
+
+    def test_the_option_and_an_existing_config_come_first(self) -> None:
+        self.assertEqual(self.ask(tailscale_status(), given="kim@github").stdout, "LOGIN=kim@github\n")
+        self.assertEqual(self.ask(tailscale_status(), config=True).stdout, "LOGIN=\n")
+
+    def test_refuses_a_tagged_machine_and_says_why(self) -> None:
+        result = self.ask(tailscale_status(Self=TAGGED))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("this machine is tagged in Tailscale", result.stderr)
+        self.assertIn("add --tailscale-login", result.stderr)
+        self.assertNotIn("LOGIN=", result.stdout)
+
+    def test_asks_for_the_option_when_there_is_no_login_to_find(self) -> None:
+        for status in (
+            None,
+            {},
+            tailscale_status(BackendState="NeedsLogin"),
+            tailscale_status(User={}),
+            tailscale_status(User={"9007199254740993": {"LoginName": "tagged-devices"}}),
+        ):
+            with self.subTest(status=status):
+                result = self.ask(status)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("add --tailscale-login", result.stderr)
+
+
+class TailscaleServeTest(unittest.TestCase):
+    """install.sh puts Holt on port 443 of the tailnet, and never replaces what is there."""
+
+    HOLT = "unix:/run/holt/web.sock"
+
+    def web(self, proxy: str, path: str = "/", host: str = "holt.example.ts.net") -> dict[str, object]:
+        return {
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {f"{host}:443": {"Handlers": {path: {"Proxy": proxy}}}},
+        }
+
+    def step(
+        self,
+        serve: object,
+        *,
+        status: dict[str, object] | None = None,
+        help_text: str = "unix:/var/run/myservice.sock",
+        active: bool = True,
+        serve_fails: bool = False,
+    ) -> tuple[str, str, list[str]]:
+        """What the step printed, what is left for the owner, and the commands that change something."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "status").write_text(json.dumps(status or tailscale_status()))
+            Path(folder, "serve").write_text(serve if isinstance(serve, str) else json.dumps(serve))
+            web = socket.socket(socket.AF_UNIX)
+            web.bind(f"{folder}/web.sock")
+            self.addCleanup(web.close)
+            todo = re.search(r"^SERVE_TODO=.*\n", INSTALL.read_text(), re.MULTILINE)
+            assert todo is not None
+            stubs = f"""
+CREDENTIALS_MISSING=0
+systemctl() {{ {"true" if active else "false"}; }}
+timeout() {{ shift; "$@"; }}
+tailscale() {{
+  case "$*" in
+    "status --json") cat {folder}/status ;;
+    "serve status --json") cat {folder}/serve ;;
+    "serve --help") echo "{help_text}" >&2 ;;
+    *) echo "tailscale $*" >>{folder}/log; {'echo "boom" >&2; return 1' if serve_fails else "true"} ;;
+  esac
+}}
+"""
+            script = (
+                common(stubs)
+                + todo.group(0)
+                + function(INSTALL, "serve_needs_you")
+                + function(INSTALL, "step_tailscale_serve")
+                # The real path is what Tailscale knows; the stand-in is only looked at here.
+                .replace("! -S $WEB_SOCKET", f"! -S {folder}/web.sock")
+                + 'step_tailscale_serve; echo "TODO=$SERVE_TODO"'
+            )
+            result = bash(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            printed, _, todo_text = result.stdout.partition("TODO=")
+            log = Path(folder, "log")
+            return printed, todo_text.strip(), log.read_text().splitlines() if log.exists() else []
+
+    def test_serves_a_free_port_and_leaves_nothing_to_do(self) -> None:
+        ntfy = {"TCP": {"8443": {"HTTPS": True}}, "Web": {"holt.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:2586"}}}}}
+        for serve in ({}, "null", ntfy, self.web(self.HOLT, host="old-name.example.ts.net")):
+            with self.subTest(serve=serve):
+                printed, todo, calls = self.step(serve)
+                self.assertRegex(printed, r"^tailscale-serve +changed\n$")
+                self.assertEqual(todo, "")
+                self.assertEqual(calls, [f"tailscale serve --bg --https=443 {self.HOLT}"])
+
+    def test_is_unchanged_when_holt_is_already_there(self) -> None:
+        printed, todo, calls = self.step(self.web(self.HOLT))
+        self.assertRegex(printed, r"^tailscale-serve +unchanged\n$")
+        self.assertEqual((todo, calls), ("", []))
+
+    def test_never_replaces_another_handler(self) -> None:
+        for serve, shown in [
+            (self.web("http://127.0.0.1:3000"), "http://127.0.0.1:3000"),
+            (self.web("http://127.0.0.1:3000", path="/app"), "holt.example.ts.net/app"),
+            ({"TCP": {"443": {"TCPForward": "127.0.0.1:22"}}}, "127.0.0.1:22"),
+            ({"Foreground": {"x": self.web("http://127.0.0.1:4000")}}, "http://127.0.0.1:4000"),
+        ]:
+            with self.subTest(serve=serve):
+                printed, todo, calls = self.step(serve)
+                self.assertRegex(printed, r"^tailscale-serve +needs you\n")
+                self.assertIn(shown, printed)
+                self.assertIn("--https=443 off", todo)
+                self.assertEqual(calls, [])
+
+    def test_never_accepts_funnel_also_for_holt_itself(self) -> None:
+        for proxy in (self.HOLT, "http://127.0.0.1:3000"):
+            serve = {**self.web(proxy), "AllowFunnel": {"holt.example.ts.net:443": True}}
+            printed, todo, calls = self.step(serve)
+            self.assertIn("needs you", printed)
+            self.assertIn("Tailscale Funnel", printed)
+            self.assertIn("Turn Funnel off", todo)
+            self.assertEqual(calls, [])
+
+    def test_says_what_is_missing_and_changes_nothing(self) -> None:
+        for given, expected in [
+            ({"serve": {}, "status": tailscale_status(CertDomains=None)}, "https://login.tailscale.com/admin/dns"),
+            ({"serve": {}, "help_text": "serve <port>"}, "Upgrade Tailscale"),
+            ({"serve": "garbage"}, "tailscale serve status"),
+        ]:
+            with self.subTest(expected=expected):
+                printed, todo, calls = self.step(**given)
+                self.assertIn("needs you", printed)
+                self.assertIn(expected, todo)
+                self.assertEqual(calls, [])
+        printed, todo, calls = self.step({}, status=tailscale_status(BackendState="NeedsLogin"))
+        self.assertIn("needs you", printed)
+        self.assertEqual((todo, calls), ("", []))
+        printed, _, calls = self.step({}, active=False)
+        self.assertIn("skipped", printed)
+        self.assertEqual(calls, [])
+
+    def test_a_failed_serve_is_left_to_the_owner(self) -> None:
+        printed, todo, _ = self.step({}, serve_fails=True)
+        self.assertIn("needs you", printed)
+        self.assertIn("boom", printed)
+        self.assertIn("https://login.tailscale.com/admin/dns", todo)
+
+    def test_runs_right_after_the_service(self) -> None:
+        self.assertIn("\nstep_service\nstep_tailscale_serve\nstep_check\n", INSTALL.read_text())
+
+
+class NextStepsTest(unittest.TestCase):
+    def steps(self, todo: str = "", latex: str = "no", mode: int = 0o700, ufw: str = "active") -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder, "home")
+            home.mkdir()
+            home.chmod(mode)
+            stubs = f"""
+CREDENTIALS_MISSING=0; OWNER_USER=sam; LATEX={latex}; SERVE_TODO='{todo}'
+config_values() {{ echo top.public_origin=https://holt.example.ts.net; }}
+release_version() {{ echo 0.1.0; }}
+tailscale_origin() {{ echo https://holt.example.ts.net; }}
+getent() {{ echo "sam:x:1000:1000::{home}:/bin/bash"; }}
+ufw() {{ echo "Status: {ufw}"; }}
+"""
+            result = bash(common(stubs) + function(INSTALL, "open_owner_home") + function(INSTALL, "next_steps") + "next_steps")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+    def test_lists_serve_only_while_it_is_still_to_do(self) -> None:
+        self.assertNotIn("tailscale serve", self.steps())
+        self.assertIn("1. Put Holt on your tailnet: sudo tailscale serve", self.steps("Put Holt on your tailnet: sudo tailscale serve"))
+
+    def test_asks_to_close_a_home_folder_others_may_enter(self) -> None:
+        for mode, listed in [(0o700, False), (0o750, True), (0o755, True), (0o711, True)]:
+            with self.subTest(mode=oct(mode)):
+                self.assertIs("chmod 700 " in self.steps(mode=mode), listed)
+
+    def test_says_how_to_add_latex_when_it_was_left_out(self) -> None:
+        self.assertIn("with --latex at any time", self.steps())
+        self.assertNotIn("--latex", self.steps(latex="yes"))
+
+    def test_says_so_when_the_firewall_is_off(self) -> None:
+        self.assertIn("--only firewall", self.steps(ufw="inactive"))
+        self.assertNotIn("firewall", self.steps())
+
+
+class LatexChoiceTest(unittest.TestCase):
+    """LaTeX is added when asked for, and kept where it already is."""
+
+    def choice(self, given: str = "", marker: str | None = None, installed: bool = False) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            if marker is not None:
+                Path(folder, "install.conf").write_text(marker)
+            if installed:
+                Path(folder, "holt-latex.socket").write_text("")
+            stubs = (
+                f"MARKER={folder}/install.conf; UNIT_DIR={folder}\n"
+                f"LATEX='{given}' LOGIN='' ORIGIN='' SCOUT_DATA='' OWNER_USER='' OWNER_SHELL=0\nunset SUDO_USER\n"
+            )
+            result = bash(common(stubs) + function(INSTALL, "valid_login") + function(INSTALL, "check_arguments") + "check_arguments; echo $LATEX")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+    def test_a_fresh_install_leaves_it_out(self) -> None:
+        self.assertEqual(self.choice(), "no")
+        self.assertEqual(self.choice(given="yes"), "yes")
+
+    def test_a_holt_that_has_it_keeps_it(self) -> None:
+        self.assertEqual(self.choice(installed=True), "yes")
+        self.assertEqual(self.choice(marker="login = sam@example.com\n", installed=True), "yes")
+        self.assertEqual(self.choice(given="no", installed=True), "no")
+
+    def test_the_recorded_choice_stands(self) -> None:
+        self.assertEqual(self.choice(marker="latex = yes\n"), "yes")
+        self.assertEqual(self.choice(marker="latex = no\n", installed=True), "no")
+
+
+class RunProvisionTest(unittest.TestCase):
+    def test_runs_every_step_whatever_the_caller_has_in_its_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder, "provision.sh")
+            script.write_text('#!/bin/sh\necho "$HOLT_LATEX $HOLT_OWNER [$HOLT_ONLY] $HOLT_FIREWALL_CONFIRMED"\n')
+            script.chmod(0o755)
+            result = bash(common("export HOLT_ONLY=packages HOLT_FIREWALL_CONFIRMED=yes") + f"run_provision {folder} no sam")
+            self.assertEqual(result.stdout, "no sam [] yes\n")
 
 
 class ProvisionLatexTest(unittest.TestCase):

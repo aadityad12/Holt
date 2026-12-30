@@ -1,12 +1,24 @@
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import { newPairingCode, normalizePairingCode, PAIRING_CODE_LENGTH, sha256Hex } from "./codes.js";
-import { insertSession, isSessionScope, type SessionScope } from "./sessions.js";
+import {
+  insertSession,
+  isSessionScope,
+  liveSession,
+  type SessionOrigin,
+  type SessionRow,
+  type SessionScope,
+} from "./sessions.js";
 
 /**
- * One-time pairing codes. `holt-admin pair` creates one and prints it once;
- * `POST /api/pair` trades it for a session. The table holds only the code's
- * SHA-256 (of the normalized code, see normalizePairingCode).
+ * One-time pairing codes. `holt-admin pair` creates one and prints it once, and
+ * a signed-in browser can make one for another device; `POST /api/pair` trades
+ * it for a session. The table holds only the code's SHA-256 (of the normalized
+ * code, see normalizePairingCode).
+ *
+ * A code of the box makes a freshly verified session. A code of a browser hands
+ * on that browser's `verified_at`, so it never renews what the owner shell and
+ * Publish ask for, and works only while the browser that made it is signed in.
  */
 
 /** How long a pairing code works after it is printed. */
@@ -16,6 +28,9 @@ export const PAIRING_MAX_FAILURES = 5;
 export const PAIRING_WINDOW_MS = 60 * 1000;
 /** How long every attempt is refused once the limit is reached. */
 export const PAIRING_LOCKOUT_MS = 10 * 60 * 1000;
+/** Codes one browser may make within BROWSER_CODE_WINDOW_MS. */
+export const BROWSER_CODES_PER_WINDOW = 5;
+export const BROWSER_CODE_WINDOW_MS = 60 * 60 * 1000;
 /** Used and expired codes are deleted this long after they expire. */
 const CODE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
@@ -117,6 +132,145 @@ export function createPairingCode(
     .immediate();
 }
 
+export type BrowserCodeError =
+  /** The issuer is signed out, expired, or not a `full` session. */
+  | "issuer_not_allowed"
+  /** A browser that was itself paired by a browser may not add another one. */
+  | "only_direct_session_can_pair"
+  | "invalid_label"
+  | "rate_limited";
+
+export type BrowserCodeResult =
+  | {
+      ok: true;
+      id: number;
+      /** The code, unformatted. Show it once; it is stored nowhere. */
+      code: string;
+      expires_at: string;
+      scope: SessionScope;
+    }
+  | { ok: false; error: BrowserCodeError };
+
+/**
+ * Makes a pairing code for a signed-in browser. Everything is decided and
+ * written in one transaction, on the issuer's row as it is now and not as the
+ * request saw it:
+ *
+ * - the issuer must be a live `full` session, and for a `full` code one that was
+ *   paired on the box, so a stolen paired browser cannot start a chain;
+ * - at most BROWSER_CODES_PER_WINDOW codes per issuer and window;
+ * - an earlier unused code of the issuer stops working.
+ *
+ * Throws, and creates nothing, when the audit row cannot be written.
+ */
+export function createBrowserPairingCode(
+  db: Db,
+  audit: AuditFn,
+  issuerSession: Pick<SessionRow, "id">,
+  nowMs: number,
+  grant: PairingGrant,
+  options: { peer?: string } = {},
+): BrowserCodeResult {
+  if (grant.scope === "usage:push" && !isPushDeviceLabel(grant.deviceLabel)) {
+    return { ok: false, error: "invalid_label" };
+  }
+  const label = grant.scope === "usage:push" ? grant.deviceLabel : null;
+  return db
+    .transaction((): BrowserCodeResult => {
+      const issuer = liveSession(db, issuerSession.id, nowMs);
+      if (issuer === undefined || issuer.scope !== "full") {
+        return { ok: false, error: "issuer_not_allowed" };
+      }
+      if (grant.scope === "full" && issuer.added_by !== null) {
+        return { ok: false, error: "only_direct_session_can_pair" };
+      }
+      const made = db
+        .prepare(
+          "SELECT count(*) FROM pairing_codes WHERE created_by_session = ? AND created_at > ?",
+        )
+        .pluck()
+        .get(issuer.id, iso(nowMs - BROWSER_CODE_WINDOW_MS)) as number;
+      if (made >= BROWSER_CODES_PER_WINDOW) {
+        return { ok: false, error: "rate_limited" };
+      }
+      const now = iso(nowMs);
+      db.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").run(
+        iso(nowMs - CODE_RETENTION_MS),
+      );
+      // Marked used, not deleted, so replaced codes still count for the limit above.
+      db.prepare(
+        "UPDATE pairing_codes SET used_at = ? WHERE created_by_session = ? AND used_at IS NULL",
+      ).run(now, issuer.id);
+      const code = newPairingCode();
+      const expiresAt = iso(nowMs + PAIRING_CODE_TTL_MS);
+      const inserted = db
+        .prepare(
+          "INSERT INTO pairing_codes (code_hash, created_at, expires_at, used_at, scope, " +
+            "device_label, verified_at, created_by_session) VALUES (?, ?, ?, NULL, ?, ?, ?, ?)",
+        )
+        .run(sha256Hex(code), now, expiresAt, grant.scope, label, issuer.verified_at, issuer.id);
+      const written = audit({
+        actor: "owner",
+        action: "pair.create",
+        result: "ok",
+        target: `session:${issuer.id}`,
+        ...(options.peer === undefined ? {} : { peer: options.peer }),
+        detail: {
+          via: "browser",
+          issuer_session_id: issuer.id,
+          expires_at: expiresAt,
+          scope: grant.scope,
+          ...(label === null ? {} : { device_label: label }),
+        },
+      });
+      if (!written.ok) {
+        throw new Error("the audit log entry could not be written, so no code was created");
+      }
+      return {
+        ok: true,
+        id: Number(inserted.lastInsertRowid),
+        code,
+        expires_at: expiresAt,
+        scope: grant.scope,
+      };
+    })
+    .immediate();
+}
+
+/**
+ * Ends an unused code that this session's browser made. Returns false, and
+ * records nothing, when there is no such code. A code of another session, or of
+ * the box, answers the same.
+ */
+export function cancelPairingCode(
+  db: Db,
+  audit: AuditFn,
+  codeId: number,
+  issuerSessionId: number,
+  peer: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const cancelled = db
+    .prepare(
+      "UPDATE pairing_codes SET used_at = ? " +
+        "WHERE id = ? AND created_by_session = ? AND used_at IS NULL",
+    )
+    .run(iso(nowMs), codeId, issuerSessionId);
+  if (cancelled.changes === 0) {
+    return false;
+  }
+  // The code stays cancelled when this row cannot be written, like a revoked session.
+  audit({
+    actor: "owner",
+    action: "pair.cancel",
+    result: "ok",
+    peer,
+    target: `session:${issuerSessionId}`,
+    detail: { issuer_session_id: issuerSessionId },
+  });
+  return true;
+}
+
 export type RedeemResult =
   | { ok: true; sessionId: number; secret: string; scope: SessionScope; deviceLabel: string }
   | { ok: false };
@@ -168,6 +322,9 @@ export function storableDeviceLabel(db: Db, label: string, normalizedCode: strin
  * the laptop command asks for `usage:push`, so a full code typed into it never
  * leaves a full session on the laptop.
  *
+ * A code that a browser made also fails, and is used up, when that browser's
+ * session was revoked or ran out: the caller sees the same refusal.
+ *
  * The session gets the code's scope. A `usage:push` session gets the code's
  * label; the label the device sent is ignored.
  */
@@ -189,19 +346,34 @@ export function redeemPairingCode(
         .prepare(
           "UPDATE pairing_codes SET used_at = ? " +
             "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND scope = coalesce(?, scope) " +
-            "RETURNING scope, device_label",
+            "RETURNING scope, device_label, verified_at, created_by_session",
         )
         .get(now, hash, now, expectedScope ?? null) as
-        { scope: string; device_label: string | null } | undefined;
+        | {
+            scope: string;
+            device_label: string | null;
+            verified_at: string | null;
+            created_by_session: number | null;
+          }
+        | undefined;
       if (used === undefined || normalized === undefined || !isSessionScope(used.scope)) {
         return { ok: false };
+      }
+      let origin: SessionOrigin | undefined;
+      if (used.created_by_session !== null) {
+        const issuer = liveSession(db, used.created_by_session, nowMs);
+        if (issuer === undefined || issuer.scope !== "full") {
+          return { ok: false };
+        }
+        // Never "now": only the box makes a sign-in fresh.
+        origin = { verifiedAt: used.verified_at ?? issuer.verified_at, addedBy: issuer.id };
       }
       const scope = used.scope;
       const storedLabel =
         scope === "usage:push" && used.device_label !== null
           ? used.device_label
           : storableDeviceLabel(db, deviceLabel, normalized);
-      const session = insertSession(db, storedLabel, nowMs, scope);
+      const session = insertSession(db, storedLabel, nowMs, scope, origin);
       if (!record(session.id, storedLabel, scope)) {
         throw new Error("the audit log entry could not be written, so no session was created");
       }

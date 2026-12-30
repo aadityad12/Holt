@@ -33,8 +33,10 @@ import {
   type SignInGate,
 } from "./auth/rules.js";
 import { SessionConnections } from "./auth/sessions.js";
+import type { HoltConfig } from "./config.js";
 import { UNCHECKED_CREDENTIALS, type CredentialSummary } from "./credentials.js";
 import type { Db } from "./db.js";
+import { registerDeviceRoutes } from "./devices/routes.js";
 import { registerApprovalApi, type ApprovalServices } from "./approvals/routes.js";
 import {
   registerActionApi,
@@ -57,10 +59,13 @@ import {
   type OwnerShellServices,
 } from "./owner-shell/routes.js";
 import { registerProjectApi, type ProjectServices } from "./projects/routes.js";
+import type { ProviderReadinessService } from "./providers/readiness.js";
+import { registerProviderRoutes } from "./providers/routes.js";
 import { registerPublishApi, type PublishServices } from "./publish/routes.js";
 import { sanitizeUrlPath } from "./safe-url.js";
 import { registerEvaluationApi, type EvaluationServices } from "./eval/routes.js";
 import { registerScoutApi, type ScoutServices } from "./scout/routes.js";
+import { registerSetupRoutes, type SetupRouteDependencies } from "./setup/routes.js";
 import {
   applySecurityHeaders,
   enforceSecurityHeadersAtWrite,
@@ -147,6 +152,10 @@ export interface AppDependencies {
   evaluations?: EvaluationServices;
   /** Owner Inbox. Without it, no /api/inbox route. */
   inbox?: InboxService;
+  /** Provider readiness checks. Without it, no /api/providers routes. */
+  providerReadiness?: ProviderReadinessService;
+  /** Devices and first-run setup routes. Without it, no /api/devices or /api/setup routes. */
+  onboarding?: Omit<SetupRouteDependencies, "db" | "now" | "config"> & { config: HoltConfig };
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -462,6 +471,24 @@ export function buildApp(deps: AppDependencies): HoltApp {
       }));
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
+      if (deps.onboarding !== undefined && signIn !== undefined) {
+        registerDeviceRoutes(api, {
+          db: deps.db,
+          audit: signIn.audit,
+          publicOrigin: signIn.publicOrigin,
+          ownerLogin: deps.onboarding.config.owner.tailscale_login,
+          connections,
+          now,
+        });
+        registerSetupRoutes(api, { ...deps.onboarding, db: deps.db, now });
+      }
+      if (deps.providerReadiness !== undefined) {
+        registerProviderRoutes(api, {
+          readiness: deps.providerReadiness,
+          audit: signIn?.audit ?? refuseAudit,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
       if (deps.scout !== undefined) {
         registerScoutApi(api, {
           ...deps.scout,
@@ -503,6 +530,9 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.chat !== undefined) {
         registerChatApi(api, {
           ...deps.chat,
+          ...(deps.providerReadiness === undefined
+            ? {}
+            : { providerReadiness: deps.providerReadiness }),
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

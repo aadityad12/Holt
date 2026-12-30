@@ -105,6 +105,11 @@ export interface ChatServiceOptions {
   sessions: ViewerHost & { get(id: string): SessionDto | undefined };
   /** Provider-neutral model catalog and preference store. */
   models?: ChatModelRegistry;
+  /** Live provider readiness tracker updated from turn results and sign-in errors. */
+  providerReadiness?: {
+    markSignInExpired(provider: string): void;
+    clearSignInExpired(provider: string): void;
+  };
   /** Staged and broker-stored file attachments for chat messages. */
   attachments?: ChatAttachmentService;
   /**
@@ -1255,8 +1260,14 @@ export class ChatService implements ChatBackend {
         }
         break;
       }
+      case "error":
+        if (event.message.includes("is not signed in on this server")) {
+          this.options.providerReadiness?.markSignInExpired(live.choice.provider);
+        }
+        break;
       case "result":
         live.turns += 1;
+        this.options.providerReadiness?.clearSignInExpired(live.choice.provider);
         this.setWorking(live, false);
         // The turn is over: a request still open belongs to it and can no longer be answered.
         this.options.approvals?.expireSession(live.id, "The turn ended");

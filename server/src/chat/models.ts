@@ -215,13 +215,19 @@ export class ChatModelRegistry {
   }
 
   /**
-   * The catalog of chat-capable providers and their models. With the `mode` of a chat,
-   * a provider that chat cannot use says why.
+   * The catalog of chat-capable providers and their models. A provider says why it
+   * cannot be used: for a chat of `mode`, or else because `availability` has a reason
+   * for it (not signed in, say).
    */
-  providers(mode?: SessionMode): ChatProviderModelsDto[] {
+  providers(
+    mode?: SessionMode,
+    availability?: ReadonlyMap<string, string>,
+  ): ChatProviderModelsDto[] {
     const out: ChatProviderModelsDto[] = [];
     for (const [name, provider] of this.chatProviders) {
-      const why = mode === undefined ? undefined : chatModeProblem(provider, mode);
+      const why =
+        (mode === undefined ? undefined : chatModeProblem(provider, mode)) ??
+        availability?.get(name);
       const described = this.describeProvider(name, provider);
       out.push(why === undefined ? described : { ...described, unavailable: why.slice(0, 300) });
     }

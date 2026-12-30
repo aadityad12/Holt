@@ -477,6 +477,8 @@ describe("sessionIsLive", () => {
     created_at: "2026-11-29T08:00:00.000Z",
     last_seen_at: "2026-11-29T08:00:00.000Z",
     expires_at: "2027-02-27T08:00:00.000Z",
+    verified_at: "2026-11-29T08:00:00.000Z",
+    added_by: null,
     ...over,
   });
   const at = Date.parse("2026-11-29T08:00:00.000Z");

@@ -181,13 +181,14 @@ describe("Server static asset and SPA serving", () => {
         expectSecurityHeaders(res, label);
       }
 
-      // Wrong identity still gets 403 even on browser document navigation.
+      // Wrong identity still gets 403 even on browser document navigation (HTML refusal page).
       const badIdentityNav = await app.inject({
         url: "/",
         headers: { "x-forwarded-for": OTHER, "sec-fetch-mode": "navigate", accept: "text/html" },
       });
       expect(badIdentityNav.statusCode).toBe(403);
-      expect(badIdentityNav.json()).toEqual({ error: "forbidden" });
+      expect(badIdentityNav.headers["content-type"]).toContain("text/html");
+      expect(badIdentityNav.body).toContain("This device uses another tailnet login");
 
       // /api/*, /ws/*, upgrades, non-GET/HEAD, and non-HTML fetches still return 401.
       for (const [label, opts] of [

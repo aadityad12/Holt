@@ -49,7 +49,7 @@ export interface PublishSessionInfo {
 export interface PublishContext {
   actor: string;
   peer: string;
-  /** When the sign-in was made, as the sessions table has it. */
+  /** When the box vouched for the sign-in: the session's `verified_at`, never its `created_at`. */
   signedInAt: string;
 }
 
@@ -146,9 +146,9 @@ export class PublishService {
     return publishOwnerUser(this.options.config);
   }
 
-  /** True when a sign-in made at `createdAt` is too old to publish, or cannot be dated. */
-  stale(createdAt: string): boolean {
-    const age = this.now() - Date.parse(createdAt);
+  /** True when a sign-in vouched for at `verifiedAt` is too old to publish, or cannot be dated. */
+  stale(verifiedAt: string): boolean {
+    const age = this.now() - Date.parse(verifiedAt);
     const limit = publishMaxSessionAgeHours(this.options.config) * 60 * 60 * 1000;
     return !(age >= -CLOCK_SKEW_MS && age < limit);
   }
@@ -380,7 +380,7 @@ export class PublishService {
       return {
         ok: false,
         status: 403,
-        reason: `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code to publish.`,
+        reason: `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code from the box (holt-admin pair) to publish.`,
       };
     }
     const info = this.session(request.session_id);

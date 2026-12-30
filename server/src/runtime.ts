@@ -59,6 +59,7 @@ import {
 } from "./publish/inspect.js";
 import { createOwnerctlRunner, type OwnerctlRunner } from "./publish/runner.js";
 import { ProjectService } from "./projects/service.js";
+import { ProviderReadinessService } from "./providers/readiness.js";
 import { createPublicFetch, type PublicFetch } from "./public-fetch.js";
 import { PublishService, type PublishServiceOptions } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
@@ -656,6 +657,10 @@ export async function startServer(
     });
     const inbox = InboxService.open({ db, sessions: documentSessions, audit, quota });
     const chatModels = new ChatModelRegistry(db, providers);
+    const providerReadiness = new ProviderReadinessService({
+      providers,
+      models: chatModels,
+    });
     const chatAttachments = new ChatAttachmentService({
       db,
       uploadsDir: join(dataDir, "uploads"),
@@ -671,6 +676,7 @@ export async function startServer(
       audit,
       approvals,
       models: chatModels,
+      providerReadiness,
       attachments: chatAttachments,
       onModelChange: (sessionId) => {
         markExperimentSettingChanged(usageDb, sessionId);
@@ -977,6 +983,11 @@ export async function startServer(
         identity,
         audit,
         localBrowserEnabled: localBrowser !== undefined,
+      },
+      providerReadiness,
+      onboarding: {
+        config,
+        ntfyEnabled: () => notifier.enabled,
       },
       credentialStatus,
       scout: {

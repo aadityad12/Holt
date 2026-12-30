@@ -83,7 +83,7 @@ export function createOwnerShellGate(deps: OwnerShellServices) {
       ? forbidden("the owner shell cannot be opened from the agent socket")
       : session === undefined
         ? forbidden("the owner shell needs a signed-in browser")
-        : await deps.checks.check(session.created_at, targetOf(request), options);
+        : await deps.checks.check(session.verified_at, targetOf(request), options);
     if (!outcome.ok) record(request, outcome);
     return outcome;
   };
@@ -144,7 +144,7 @@ export function registerOwnerShellRoute(
         connections: deps.connections,
         heartbeat: deps.heartbeat,
         // An open shell does not outlive the age a new one is allowed.
-        expired: (session) => deps.checks.stale(session.created_at),
+        expired: (session) => deps.checks.stale(session.verified_at),
         open: async ({ session, sink, peer, cancelled }) => {
           // Again, now that the socket is open: re-check if the clone changed since preflight.
           const outcome = await deps.gate.check(request, session, { fresh: true });

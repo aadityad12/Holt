@@ -26,6 +26,9 @@ Subcommands:
                                     the workspace folder. The command and its
                                     environment are JSON on standard input:
                                     {"argv": [...], "env": {...}}
+    provider-status <claude|codex|gemini>
+                                    ask the chat broker whether that CLI is signed
+                                    in; print {"ok": true, "state": "..."}
     chat-start <name> <dir>         relay Holt's pipes to the chat broker
                                     (holt-chat.service), which runs the chat runner
                                     as agent in a clone of the workspace folder.
@@ -2988,6 +2991,34 @@ def cmd_chat_work_stop(args: list[str], runner, root: str) -> int:
     return 0
 
 
+PROVIDER_KINDS = ("claude", "codex", "gemini")
+# All the chat broker may say of a provider. Nothing else it sends is passed on.
+PROVIDER_STATES = ("ready", "signed_out", "not_installed", "unknown")
+
+
+def cmd_provider_status(args: list[str], runner, root: str) -> int:
+    if len(args) != 1 or args[0] not in PROVIDER_KINDS:
+        return fail("provider-status takes claude, codex or gemini")
+    set_no_new_privs()
+    with chat_socket() as sock:
+        # The broker gives the CLI ten seconds.
+        sock.settimeout(15)
+        sock.sendall((json.dumps({"op": "provider_status", "kind": args[0]}) + "\n").encode())
+        with sock.makefile("rb") as response:
+            answer = response.readline(256)
+    # A broker from before this command closes without a word.
+    try:
+        result = json.loads(answer)
+        state = result["state"]
+        known = result["ok"] is True and state in PROVIDER_STATES
+    except (ValueError, KeyError, TypeError):
+        known = False
+    if not known:
+        raise Failure("the provider status could not be read")
+    print(json.dumps({"ok": True, "state": state}))
+    return 0
+
+
 def cmd_list(args: list[str], runner, root: str) -> int:
     if args:
         return fail("list takes no arguments")
@@ -3479,6 +3510,7 @@ COMMANDS = {
     "chat-attachment": cmd_chat_attachment,
     "arena-run": cmd_arena_run,
     "arena-check": cmd_arena_check,
+    "provider-status": cmd_provider_status,
     "stop": cmd_stop,
     "list": cmd_list,
     "status": cmd_status,

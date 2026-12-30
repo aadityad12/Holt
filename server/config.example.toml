@@ -135,8 +135,10 @@ prompt = ""
 supports_read_only = false
 
 # Gemini models through the official Antigravity CLI (`agy acp`, signed in with
-# your own Google account; docs/decisions/gemini-provider.md).
-[providers.gemini]
-argv = ["/opt/holt/agent-cli/bin/agy"]
-prompt = ""
-supports_read_only = true
+# your own Google account; docs/decisions/gemini-provider.md). Optional: Holt does
+# not install `agy`. Install it at the path below and sign in to it, then take the
+# "# " off these four lines and restart holt.
+# [providers.gemini]
+# argv = ["/opt/holt/agent-cli/bin/agy"]
+# prompt = ""
+# supports_read_only = true

@@ -189,8 +189,93 @@ start_holt() {
   fi
 }
 
-# run_provision DEPLOY_DIR LATEX OWNER: the release's own provision.sh.
+# run_provision DEPLOY_DIR LATEX OWNER: the release's own provision.sh, every step of it.
 # Local socket activation stays off until the caller starts holt itself.
 run_provision() {
-  HOLT_LATEX=$2 HOLT_OWNER=$3 HOLT_LOCAL_SOCKET_START=no "$1/provision.sh"
+  HOLT_LATEX=$2 HOLT_OWNER=$3 HOLT_LOCAL_SOCKET_START=no HOLT_ONLY='' "$1/provision.sh"
+}
+
+# --- Tailscale ---------------------------------------------------------------
+# Python reads the answers, as jq may not be installed before provision.sh ran, and
+# jq rounds the largest user ids.
+
+# tailscale_field FIELD: state, dns, certs (yes or no), tagged (yes or no) or login,
+# out of `tailscale status`. Prints nothing when Tailscale is missing or does not answer.
+tailscale_field() {
+  local status
+  command -v tailscale >/dev/null || return 0
+  status=$(tailscale status --json 2>/dev/null) || return 0
+  /usr/bin/python3 -I -c '
+import json
+import sys
+
+try:
+    status = json.loads(sys.stdin.read())
+    self = status.get("Self") or {}
+    user = (status.get("User") or {}).get(str(self.get("UserID"))) or {}
+    print({
+        "state": status.get("BackendState") or "",
+        "dns": (self.get("DNSName") or "").rstrip("."),
+        "certs": "yes" if status.get("CertDomains") else "no",
+        "tagged": "yes" if self.get("Tags") else "no",
+        "login": user.get("LoginName") or "",
+    }[sys.argv[1]])
+except (ValueError, AttributeError):
+    pass
+' "$1" <<<"$status"
+}
+
+tailscale_running() { [[ $(tailscale_field state) == Running ]]; }
+tailscale_has_certs() { [[ $(tailscale_field certs) == yes ]]; }
+
+# serve_state DNS: what port 443 of this machine's tailnet address does now.
+#   holt            it hands / to Holt's socket, on the tailnet only
+#   free            nothing uses it
+#   funnel          it is open to the whole internet
+#   other <what>    something else uses it
+#   unknown         Tailscale did not say, so nothing may be changed
+serve_state() {
+  local config
+  config=$(tailscale serve status --json 2>/dev/null) || {
+    echo unknown
+    return
+  }
+  /usr/bin/python3 -I -c '
+import json
+import sys
+
+dns, target = sys.argv[1:]
+
+
+def state(config):
+    # A "tailscale serve" without --bg keeps its settings apart, for as long as it runs.
+    configs = [config, *(config.get("Foreground") or {}).values()]
+    web = [
+        (name, path, handler or {})
+        for part in configs
+        for name, site in (part.get("Web") or {}).items() if name.endswith(":443")
+        for path, handler in ((site or {}).get("Handlers") or {}).items()
+    ]
+    if any(on and name.endswith(":443")
+           for part in configs for name, on in (part.get("AllowFunnel") or {}).items()):
+        return "funnel"
+    if any(name == f"{dns}:443" and path == "/" and handler.get("Proxy") == target
+           for name, path, handler in web):
+        return "holt"
+    for name, path, handler in web:
+        if path != "/" or handler.get("Proxy") != target:
+            what = handler.get("Proxy") or handler.get("Path") or "a fixed text"
+            return "other https://" + name.removesuffix(":443") + path + " -> " + what
+    for part in configs:
+        tcp = (part.get("TCP") or {}).get("443")
+        if tcp and not tcp.get("HTTPS"):
+            return "other TCP port 443 -> " + (tcp.get("TCPForward") or "HTTP")
+    return "free"
+
+
+try:
+    print("".join(c if c.isprintable() else "?" for c in state(json.loads(sys.stdin.read()) or {})))
+except (ValueError, AttributeError, TypeError):
+    print("unknown")
+' "$1" "unix:$WEB_SOCKET" <<<"$config"
 }

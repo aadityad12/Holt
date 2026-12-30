@@ -591,6 +591,7 @@ it("keeps every run when the migration rebuilds their table", () => {
     "0036_helpers.sql",
     "0037_chat_messages_read.sql",
     "0038_quota.sql",
+    "0039_device_pairing.sql",
   ]);
   expect(rows()).toEqual(before);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
