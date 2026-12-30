@@ -132,7 +132,7 @@ test("the owner pairs, loads the app, opens a WebSocket and writes", async () =>
     );
     expect(cookie).toMatchObject({ secure: true, httpOnly: true, sameSite: "Lax", path: "/" });
 
-    await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Apps" })).toBeVisible();
     expect(
       await page.evaluate(async () => (await navigator.serviceWorker.ready).active?.scriptURL),
     ).toBe(`${ORIGIN}/sw.js`);

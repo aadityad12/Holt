@@ -18,15 +18,8 @@ const [bundle] = await build({
 });
 const script = bundle.output.find((item) => item.type === "chunk").code;
 const asset = (suffix) => bundle.output.find((item) => item.fileName.endsWith(suffix)).source;
-const fonts = await Promise.all(
-  ["OFL", "OFL-hanken-grotesk", "OFL-jetbrains-mono"].map((name) =>
-    readFile(`src/styles/fonts/${name}.txt`, "utf8"),
-  ),
-);
-const notices = [asset(".md"), ...fonts]
-  .join("\n")
-  .replaceAll("&", "&amp;")
-  .replaceAll("<", "&lt;");
+const fonts = await readFile("src/styles/fonts/OFL.txt", "utf8");
+const notices = [asset(".md"), fonts].join("\n").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
 await writeFile(
   "../docs/site/demo.html",
   `<!doctype html>

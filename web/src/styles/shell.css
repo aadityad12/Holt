@@ -1,0 +1,790 @@
+/*
+ * Unified Holt App Shell:
+ * Desktop (>= 641px): permanent 52px App Strip | optional 248px Contextual Sidebar | Main Content.
+ * Mobile (<= 640px): compact header + unified bottom bar + clean sheets.
+ * Calm, IDE-grade active states: surface fill + 1px hairline border + weight 600.
+ */
+
+/* --- Desktop Shell Grid --- */
+/* Rows: the label of the demo, the update banner, the page. */
+@media (min-width: 641px) {
+  .app-shell--unified {
+    display: grid;
+    grid-template: auto auto 1fr / 3.25rem minmax(0, 1fr);
+    min-height: 100dvh;
+  }
+
+  .app-shell--unified[data-sidebar="open"] {
+    grid-template-columns: 3.25rem 15.5rem minmax(0, 1fr);
+  }
+
+  .app-shell--unified[data-sidebar="collapsed"] {
+    grid-template-columns: 3.25rem 2.75rem minmax(0, 1fr);
+  }
+
+  .app-shell--unified .update-banner {
+    grid-area: 2 / 1 / auto / -1;
+  }
+
+  .app-shell--unified .app-strip,
+  .app-shell--unified .app-sidebar {
+    position: sticky;
+    top: 0;
+    grid-row: 3;
+    height: 100dvh;
+  }
+
+  .app-shell--unified .app-strip {
+    grid-column: 1;
+  }
+
+  .app-shell--unified .app-sidebar {
+    grid-column: 2;
+  }
+
+  .app-shell--unified .main-content {
+    grid-column: -2 / -1;
+    grid-row: 3;
+  }
+
+  /* What stands above the page pushes the ends of the two below what is visible. */
+  .app-shell--unified:has(> [role="note"]) {
+    --above: 1.5625rem;
+  }
+
+  .app-shell--unified:has(> .update-banner) {
+    --above: 3rem;
+  }
+
+  .app-shell--unified:has(> [role="note"]):has(> .update-banner) {
+    --above: 4.5625rem;
+  }
+
+  .app-shell--unified:not(.app-shell--chat) :is(.app-strip, .app-sidebar) {
+    padding-bottom: calc(0.625rem + var(--above, 0rem));
+  }
+
+  /* A chat is as tall as what is visible, and nothing around it scrolls. */
+  .app-shell--unified.app-shell--chat {
+    min-height: 0;
+  }
+
+  .app-shell--chat :is(.app-strip, .app-sidebar) {
+    position: static;
+    height: auto;
+    min-height: 0;
+  }
+}
+
+/* --- Permanent 52px App Strip --- */
+.app-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.625rem 0.375rem;
+  gap: 0.5rem;
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+  /* A window can be lower than all of them. */
+  overflow-y: auto;
+  scrollbar-width: none;
+  z-index: 25;
+}
+
+.app-strip-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-m);
+  margin-bottom: 0.25rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.app-strip-brand:hover {
+  background: var(--surface-alt);
+}
+
+.app-strip > * {
+  flex: none;
+}
+
+.app-strip-group,
+.app-strip-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.app-strip-bottom {
+  margin-top: auto;
+}
+
+.app-strip-btn {
+  position: relative;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-m);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.app-strip-btn .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.app-strip-btn:hover {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.app-strip-btn.active {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+}
+
+.app-strip-btn:focus-visible,
+.sidebar-icon-btn:focus-visible,
+.sidebar-primary-btn:focus-visible,
+.shell-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.app-strip-badge {
+  position: absolute;
+  top: 0.125rem;
+  right: 0.125rem;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-strip-badge[data-waiting="true"] {
+  background: var(--amber);
+  color: var(--surface);
+}
+
+.app-strip-sync {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  margin-bottom: 0.25rem;
+  background: var(--accent);
+}
+
+.app-strip-sync[data-state="error"] {
+  background: var(--red);
+}
+
+/* --- Contextual Sidebar --- */
+.app-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0.625rem 0.5rem;
+  gap: 0.5rem;
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+}
+
+.app-sidebar--collapsed {
+  align-items: center;
+  padding: 0.625rem 0.25rem;
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0 0.375rem;
+}
+
+.sidebar-title {
+  font-size: var(--text-base);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.sidebar-icon-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.sidebar-icon-btn:hover {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.sidebar-primary-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2rem;
+  padding: 0 0.625rem;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.sidebar-primary-btn .icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--accent);
+}
+
+.sidebar-primary-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.sidebar-primary-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.875rem;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.sidebar-search:focus-within {
+  border-color: var(--accent);
+}
+
+.sidebar-search .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+}
+
+.sidebar-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+
+.sidebar-search-clear {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  padding: 0.125rem;
+  cursor: pointer;
+}
+
+.sidebar-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.sidebar-section-label {
+  margin: 0;
+  padding: 0 0.5rem 0.25rem;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.sidebar-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-empty {
+  margin: 0.5rem 0.5rem;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.shell-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-s);
+  border: 1px solid transparent;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 450;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.shell-row .icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.shell-row:hover {
+  background: var(--surface-alt);
+}
+
+/* Calm IDE active state: surface pill + hairline border, no loud green bar */
+.shell-row.active {
+  background: var(--surface);
+  border-color: var(--line);
+  font-weight: 600;
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.shell-row.active .icon {
+  color: var(--accent);
+}
+
+.shell-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.shell-dot[data-state="waiting"] {
+  background: var(--amber);
+}
+
+.shell-dot[data-state="active"] {
+  background: var(--accent);
+}
+
+.shell-tag {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.sidebar-footer {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.sidebar-theme {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 0.25rem;
+}
+
+/* --- Command Palette (Cmd/Ctrl+K) --- */
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgb(10 18 16 / 45%);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(14vh, 6rem) 1rem 1rem;
+}
+
+.palette-dialog {
+  width: min(34rem, 100%);
+  max-height: 70dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.palette-input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.palette-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-base);
+}
+
+.palette-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.375rem;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.palette-empty {
+  padding: 1.5rem 0.75rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.palette-item {
+  width: 100%;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4375rem 0.625rem;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  text-align: left;
+}
+
+.palette-item.active {
+  background: var(--bg);
+  border-color: var(--line);
+  font-weight: 600;
+}
+
+.palette-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-item-tag {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.palette-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+/* --- Unified Mobile Bar & Sheets --- */
+.mobile-topbar {
+  display: none;
+}
+
+.mobile-bar {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .app-shell--unified {
+    /* With its line. What covers a page ends above it. */
+    --mobile-bar: calc(3.5rem + 1px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The bar on top has that room itself, and keeps it as the page scrolls. */
+  .app-shell--unified:has(> .mobile-topbar) {
+    padding-top: 0;
+  }
+
+  .app-strip,
+  .app-sidebar {
+    display: none;
+  }
+
+  .mobile-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    min-height: calc(3rem + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 0.375rem 0 0.75rem;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .mobile-topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    font-weight: 650;
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .mobile-topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  /* As large as a finger, and no field makes the page zoom. */
+  :is(.mobile-topbar, .palette-dialog) .sidebar-icon-btn {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  :is(.mobile-sheet, .palette-dialog) :is(.shell-row, .palette-item, .theme-btn) {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .palette-input {
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+
+  .mobile-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+    padding: 0.25rem 0.25rem calc(0.25rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .mobile-bar--away {
+    display: none;
+  }
+
+  .mobile-bar-item {
+    position: relative;
+    flex: 1 1 0;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 550;
+    text-decoration: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.125rem;
+    min-height: 3rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-s);
+    cursor: pointer;
+  }
+
+  .mobile-bar-item .icon {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  .mobile-bar-item.active {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .mobile-bar-badge {
+    position: absolute;
+    top: 0.25rem;
+    right: calc(50% - 1.125rem);
+    min-width: 1rem;
+    height: 1rem;
+    padding: 0 0.25rem;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mobile-bar-badge[data-waiting="true"] {
+    background: var(--amber);
+    color: var(--surface);
+  }
+
+  .mobile-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgb(10 18 16 / 40%);
+  }
+
+  .mobile-sheet {
+    position: fixed;
+    left: 0.5rem;
+    right: 0.5rem;
+    bottom: calc(3.75rem + env(safe-area-inset-bottom, 0px));
+    z-index: 45;
+    max-height: 70dvh;
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow);
+    padding: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .mobile-sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 0.25rem 0.25rem;
+  }
+
+  .mobile-sheet-new {
+    height: 2.75rem;
+  }
+
+  .mobile-sheet-footer {
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .app-shell--unified .main-content {
+    padding-bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .app-shell--unified.app-shell--chat .main-content {
+    padding-bottom: 0;
+  }
+}
+
+/* --- Scout's pages on a phone, as tabs under its name --- */
+.scout-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.375rem 0.75rem;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.scout-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--radius-s);
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.scout-subtab.active {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}

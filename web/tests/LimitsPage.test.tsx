@@ -293,7 +293,8 @@ describe("limits page", () => {
         within(claudeWeek).getByRole("button", { name: "Add a reading" }),
       );
 
-      expect(screen.getByRole("link", { name: "Cost" }).getAttribute("href")).toBe("/usage");
+      const system = within(screen.getByRole("complementary", { name: "System" }));
+      expect(system.getByRole("link", { name: "Cost" }).getAttribute("href")).toBe("/usage");
       expect(screen.getAllByText("2×")).toHaveLength(2);
       expect(screen.getAllByText("plus 1 message with unknown price")).toHaveLength(2);
       const projection = screen.queryByRole("columnheader", { name: "By month end" });

@@ -142,6 +142,7 @@ test("starts a general chat safely by keyboard at 390px and keeps the draft on f
   const hostile = '<img src="/test-image" onerror="window.hostile = true">';
   const message = `  ${hostile}  \n<script>window.hostile = true</script>\n${"x".repeat(400)}`;
   await page.goto("/inbox");
+  await page.getByRole("button", { name: /^Chat/ }).click();
   await page.getByRole("link", { name: "New chat" }).click();
   const input = page.getByRole("textbox", { name: "Message" });
   await expect(input).toBeFocused();
@@ -161,7 +162,8 @@ test("starts a general chat safely by keyboard at 390px and keeps the draft on f
   await expect(page.locator(".chat-page img[src='/test-image']")).toHaveCount(0);
   expect(await page.evaluate(() => Reflect.has(window, "hostile"))).toBe(false);
   await expect(page.getByRole("button", { name: "Briefing" })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "New chat" })).toBeVisible();
+  // The chat has the whole screen, and its header the way back.
+  await expect(page.getByRole("navigation", { name: "Primary" })).toHaveCount(0);
   await page.getByRole("button", { name: "Session menu" }).click();
   await expect(page.getByRole("menuitem", { name: /Publish|Drop/ })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "Rename…" }).click();

@@ -1,5 +1,6 @@
 import "../styles/tokens.css";
 import "../styles/app.css";
+import "../styles/shell.css";
 import "../styles/chat.css";
 import "../changes/changes.css";
 import "../scout/scout.css";
@@ -9,7 +10,7 @@ import { diffLines } from "diff";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DemoLabel } from "../components/DemoLabel.js";
-import { FolderIcon, RailIcon } from "../components/icons.js";
+import { FolderIcon, RailIcon, ScoutIcon } from "../components/icons.js";
 import { Avatar, IssueState, Labels } from "../github/parts.js";
 import { BenchBar } from "../scout/BenchBar.js";
 import { CodeEditor, type KeptView } from "../scout/CodeEditor.js";
@@ -258,201 +259,197 @@ function Workspace({ reset }: { reset: () => void }) {
   return (
     <div
       className={
-        "app-shell app-shell--scout app-shell--chat" + (compact ? " app-shell--compact" : "")
+        "app-shell app-shell--unified app-shell--chat app-shell--bench" +
+        (compact ? " app-shell--compact" : "")
       }
-      data-rail={closed ? "closed" : "open"}
+      data-sidebar={compact ? "none" : closed ? "collapsed" : "open"}
     >
       <DemoLabel />
-      <div className="topbar">
+      <div className="app-strip">
         <svg
-          height="22"
-          viewBox={closed ? "0 0 120 104" : "0 0 304 104"}
+          width="24"
+          height="24"
+          viewBox="0 0 120 104"
           fillRule="evenodd"
           aria-label="Holt"
           role="img"
         >
           <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
-          {!closed && (
-            <path
-              fill="currentColor"
-              transform="translate(136 0) skewX(-8)"
-              d={currentLogo.lettering}
-            />
-          )}
         </svg>
+        <span className="app-strip-btn active" title="Scout">
+          <ScoutIcon />
+        </span>
       </div>
-      <div className="shell-body">
-        {!compact && (
-          <aside className="scout-rail" data-closed={closed}>
-            <div className="scout-rail-head">
-              {!closed && <strong>OSS Scout</strong>}
-              <button
-                className="scout-repo-btn"
-                aria-label="Toggle sidebar"
-                aria-expanded={!closed}
-                onClick={() => collapse(!closed)}
-              >
-                <RailIcon />
-              </button>
+      {!compact && (
+        <aside className={closed ? "app-sidebar app-sidebar--collapsed" : "app-sidebar"}>
+          <div className="sidebar-head">
+            {!closed && <strong className="sidebar-title">Scout</strong>}
+            <button
+              className="sidebar-icon-btn"
+              aria-label="Toggle sidebar"
+              aria-expanded={!closed}
+              onClick={() => collapse(!closed)}
+            >
+              <RailIcon />
+            </button>
+          </div>
+          {!closed && (
+            <div className="sidebar-scroll">
+              <section className="scout-repo">
+                <div className="scout-repo-head">{repo}</div>
+                <button
+                  className="shell-row active"
+                  aria-current="page"
+                  onClick={() => setLayout(parseLayout(null))}
+                  title="Restore workspace layout"
+                >
+                  <span className="scout-chat-number">#192</span>
+                  <span className="shell-row-title">{title}</span>
+                </button>
+              </section>
+              <p className="bench-note">
+                This sample stays in this tab. Reloading clears your edits.
+              </p>
             </div>
-            {!closed && (
-              <div className="scout-rail-chats">
-                <section className="scout-repo">
-                  <div className="scout-repo-head">{repo}</div>
+          )}
+        </aside>
+      )}
+      <main className="main-content main-content--chat">
+        <div className="chat-page">
+          <header className="chat-header">
+            <div className="chat-header-title">
+              <h1>{title}</h1>
+              <p className="chat-header-sub">{repo} · #192</p>
+            </div>
+            {!compact && (
+              <div className="bench-panes" role="group" aria-label="Shown panes">
+                {panes.map((id) => (
                   <button
-                    className="scout-chat active"
-                    aria-current="page"
-                    onClick={() => setLayout(parseLayout(null))}
-                    title="Restore workspace layout"
+                    key={id}
+                    aria-pressed={layout.panes[id]}
+                    onClick={() => setLayout({ ...layout, panes: togglePane(layout.panes, id) })}
                   >
-                    <span className="scout-chat-number">#192</span>
-                    <span className="scout-chat-title">{title}</span>
+                    {id[0]!.toUpperCase() + id.slice(1)}
                   </button>
-                </section>
-                <p className="bench-note">
-                  This sample stays in this tab. Reloading clears your edits.
-                </p>
+                ))}
               </div>
             )}
-          </aside>
-        )}
-        <main className="main-content main-content--chat">
-          <div className="chat-page">
-            <header className="chat-header">
-              <div className="chat-header-title">
-                <h1>{title}</h1>
-                <p className="chat-header-sub">{repo} · #192</p>
-              </div>
-              {!compact && (
-                <div className="bench-panes" role="group" aria-label="Shown panes">
-                  {panes.map((id) => (
-                    <button
-                      key={id}
-                      aria-pressed={layout.panes[id]}
-                      onClick={() => setLayout({ ...layout, panes: togglePane(layout.panes, id) })}
-                    >
-                      {id[0]!.toUpperCase() + id.slice(1)}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <button
-                className="btn-secondary"
-                onClick={() => {
-                  if (!count || window.confirm("Discard your edits and restart the demo?")) reset();
-                }}
-              >
-                Reset demo
-              </button>
-            </header>
-            <div
-              className="chat-body chat-body--bench"
-              data-split={chat && beside ? (code ? "code" : "issue") : undefined}
-              style={shareStyle(layout.chatShare)}
+            <button
+              className="btn-secondary"
+              onClick={() => {
+                if (!count || window.confirm("Discard your edits and restart the demo?")) reset();
+              }}
             >
-              <div className="chat-pane" hidden={!chat}>
-                <Help open={open} />
-              </div>
-              {chat && beside && (
-                <Splitter
-                  label="Width of the chat"
-                  across
-                  share={layout.chatShare}
-                  onShare={(chatShare) => setLayout({ ...layout, chatShare })}
-                />
-              )}
-              <div
-                className="bench-side"
-                hidden={!beside}
-                data-split={code && issue ? "share" : undefined}
-                style={shareStyle(layout.codeShare)}
-              >
-                <div className="bench-pane" hidden={!code}>
-                  <section className="code-pane" aria-label="Code">
-                    <TabStrip active={path}>
-                      <button
-                        className="code-tree-toggle"
-                        aria-label="Files"
-                        aria-expanded={layout.files}
-                        onClick={() => setLayout({ ...layout, files: !layout.files })}
-                      >
-                        <FolderIcon />
-                      </button>
-                      {["changes", ...paths].map((file) => (
-                        <div className="code-tab" key={file} data-active={path === file}>
-                          <button
-                            title={file}
-                            aria-pressed={path === file}
-                            onClick={() => open(file)}
-                          >
-                            {file === "changes" ? `Changes (${count})` : file.split("/").pop()}
-                          </button>
-                        </div>
-                      ))}
-                    </TabStrip>
-                    <div className="code-main">
-                      {layout.files && (
-                        <FileTree
-                          paths={paths}
-                          cut={false}
-                          changes={count ? [{ path: map, status: "M" }] : []}
-                          active={path}
-                          onOpen={open}
-                        />
-                      )}
-                      <div className="code-open" hidden={compact && layout.files}>
-                        {path === "changes" ? (
-                          <Changes text={text} />
-                        ) : (
-                          <>
-                            <CodeEditor
-                              path={path}
-                              buffer={buffers[paths.indexOf(path)]!}
-                              kept={kept}
-                              goTo={null}
-                              onSelect={() => {}}
-                            />
-                            <div className="code-status">
-                              <span className="code-path">{path}</span>
-                              {path === implementation ? "Read only" : "In memory"}
-                            </div>
-                          </>
-                        )}
-                        <Checks
-                          text={text}
-                          reviewing={path === "changes"}
-                          review={() => open("changes")}
-                        />
-                      </div>
-                    </div>
-                  </section>
-                </div>
-                {code && issue && (
-                  <Splitter
-                    label="Height of the code"
-                    across={false}
-                    share={layout.codeShare}
-                    onShare={(codeShare) => setLayout({ ...layout, codeShare })}
-                  />
-                )}
-                <div className="bench-pane" hidden={!issue}>
-                  <Issue open={open} />
-                </div>
-              </div>
+              Reset demo
+            </button>
+          </header>
+          <div
+            className="chat-body chat-body--bench"
+            data-split={chat && beside ? (code ? "code" : "issue") : undefined}
+            style={shareStyle(layout.chatShare)}
+          >
+            <div className="chat-pane" hidden={!chat}>
+              <Help open={open} />
             </div>
-            {compact && (
-              <BenchBar
-                view={view}
-                empty={false}
-                changed={count}
-                asks={false}
-                replied={false}
-                onView={setView}
+            {chat && beside && (
+              <Splitter
+                label="Width of the chat"
+                across
+                share={layout.chatShare}
+                onShare={(chatShare) => setLayout({ ...layout, chatShare })}
               />
             )}
+            <div
+              className="bench-side"
+              hidden={!beside}
+              data-split={code && issue ? "share" : undefined}
+              style={shareStyle(layout.codeShare)}
+            >
+              <div className="bench-pane" hidden={!code}>
+                <section className="code-pane" aria-label="Code">
+                  <TabStrip active={path}>
+                    <button
+                      className="code-tree-toggle"
+                      aria-label="Files"
+                      aria-expanded={layout.files}
+                      onClick={() => setLayout({ ...layout, files: !layout.files })}
+                    >
+                      <FolderIcon />
+                    </button>
+                    {["changes", ...paths].map((file) => (
+                      <div className="code-tab" key={file} data-active={path === file}>
+                        <button
+                          title={file}
+                          aria-pressed={path === file}
+                          onClick={() => open(file)}
+                        >
+                          {file === "changes" ? `Changes (${count})` : file.split("/").pop()}
+                        </button>
+                      </div>
+                    ))}
+                  </TabStrip>
+                  <div className="code-main">
+                    {layout.files && (
+                      <FileTree
+                        paths={paths}
+                        cut={false}
+                        changes={count ? [{ path: map, status: "M" }] : []}
+                        active={path}
+                        onOpen={open}
+                      />
+                    )}
+                    <div className="code-open" hidden={compact && layout.files}>
+                      {path === "changes" ? (
+                        <Changes text={text} />
+                      ) : (
+                        <>
+                          <CodeEditor
+                            path={path}
+                            buffer={buffers[paths.indexOf(path)]!}
+                            kept={kept}
+                            goTo={null}
+                            onSelect={() => {}}
+                          />
+                          <div className="code-status">
+                            <span className="code-path">{path}</span>
+                            {path === implementation ? "Read only" : "In memory"}
+                          </div>
+                        </>
+                      )}
+                      <Checks
+                        text={text}
+                        reviewing={path === "changes"}
+                        review={() => open("changes")}
+                      />
+                    </div>
+                  </div>
+                </section>
+              </div>
+              {code && issue && (
+                <Splitter
+                  label="Height of the code"
+                  across={false}
+                  share={layout.codeShare}
+                  onShare={(codeShare) => setLayout({ ...layout, codeShare })}
+                />
+              )}
+              <div className="bench-pane" hidden={!issue}>
+                <Issue open={open} />
+              </div>
+            </div>
           </div>
-        </main>
-      </div>
+          {compact && (
+            <BenchBar
+              view={view}
+              empty={false}
+              changed={count}
+              asks={false}
+              replied={false}
+              onView={setView}
+            />
+          )}
+        </div>
+      </main>
     </div>
   );
 }

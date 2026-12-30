@@ -89,7 +89,7 @@ export async function takeShots(
       });
       const page = await context.newPage();
       await page.goto(demo.signInUrl);
-      await page.getByRole("navigation", { name: "Primary" }).waitFor();
+      await page.getByRole("navigation", { name: "Apps" }).waitFor();
       for (const shot of shots) {
         await page.goto(`${demo.origin}${shot.path(demo)}`);
         await shot.ready(page);

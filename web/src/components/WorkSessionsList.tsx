@@ -159,7 +159,7 @@ export function WorkSessionsList({
         </p>
       ) : null}
 
-      {filter === "all" && active.length === 0 && recentEnded.length === 0 ? (
+      {filter === "all" && counts.all === 0 ? (
         <div className="card">
           <h2>No sessions yet</h2>
           <p className="page-lead">
@@ -167,16 +167,16 @@ export function WorkSessionsList({
             {picks ? (
               <>
                 {" "}
-                or pick an issue from <Link to="/picks">Picks</Link>
+                or browse <Link to="/picks">Picks</Link> in Scout
               </>
             ) : null}
             .
           </p>
         </div>
-      ) : showActive && active.length === 0 ? (
+      ) : filter === "active" && active.length === 0 ? (
         <div className="card">
           <p className="page-lead work-sessions-empty">
-            No active sessions right now. Start a <Link to="/new">new chat</Link>.
+            No active sessions. Start a <Link to="/new">new chat</Link>.
           </p>
         </div>
       ) : null}
@@ -248,7 +248,7 @@ export function WorkSessionsList({
                     </h3>
                     <p className="feed-meta">
                       {project.repo === null
-                        ? "Folder without a repository"
+                        ? "Folder"
                         : project.repo === project.name
                           ? "GitHub repository"
                           : project.repo}

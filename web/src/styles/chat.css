@@ -15,15 +15,6 @@
   overflow: hidden;
 }
 
-.app-shell--chat .shell-body {
-  min-height: 0;
-  overflow: hidden;
-}
-
-.app-shell--chat .nav-rail {
-  height: auto;
-}
-
 .app-shell--chat .main-content--chat {
   display: flex;
   flex-direction: column;
@@ -31,19 +22,6 @@
   min-height: 0;
   padding: 0;
   overflow: hidden;
-}
-
-/* The conversation ends where the bar begins, and gets its room while one types. */
-@media (max-width: 640px) {
-  /* The chat says itself that the connection is lost. */
-  .app-shell--chat > .topbar {
-    display: none;
-  }
-
-  .app-shell--chat .nav-rail {
-    position: static;
-    order: 1;
-  }
 }
 
 .icon {

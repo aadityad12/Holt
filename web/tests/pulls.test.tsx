@@ -239,42 +239,34 @@ describe("Sent and Merged", () => {
   });
 });
 
-describe("Needs you on the home screen", () => {
-  it("lists only those where it is the owner's turn, at most five", async () => {
+describe("the count of pull requests that wait", () => {
+  const badge = () => document.querySelector(".app-strip-badge")?.textContent;
+
+  it("stands beside Scout on every page, and not under a new chat", async () => {
     serve({
       pulls: [
-        ...[1, 2, 3, 4, 5, 6].map((number) => other(number)),
+        ...[1, 2, 3].map((number) => other(number)),
         other(7, { turn: "checks" }),
         other(8, { turn: "maintainer" }),
       ],
     });
-    open("/");
-    const list = within(await screen.findByRole("region", { name: "Needs you" }));
-    expect(list.getAllByRole("heading", { level: 3 })).toHaveLength(5);
-    expect(list.queryByText("Gear 7")).toBeNull();
-    expect(list.getByRole("link", { name: "See all pull requests" })).toBeTruthy();
-  });
-
-  it("is not there when nothing waits, and says when some could not be checked", async () => {
-    serve({ pulls: [other(1, { turn: "maintainer" })] });
-    open("/");
-    await act(async () => undefined);
+    open("/new");
+    await waitFor(() => expect(badge()).toBe("3"));
     expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByText("Gear 1")).toBeNull();
     cleanup();
-    serve({ pulls: [other(1, { turn: "unknown" })] });
-    open("/");
-    expect(await screen.findByText(/1 pull request could not be checked/)).toBeTruthy();
+    open("/history");
+    await waitFor(() => expect(badge()).toBe("3"));
   });
 
   it("does not show an old turn when the list cannot be loaded again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = serve();
-    open("/");
-    expect(await screen.findByText("Fix the widget")).toBeTruthy();
+    open("/new");
+    await waitFor(() => expect(badge()).toBe("1"));
     server.pulls = null;
     await act(() => vi.advanceTimersByTimeAsync(61_000));
-    expect(screen.queryByText("Fix the widget")).toBeNull();
-    expect(screen.getByText(/1 pull request could not be checked/)).toBeTruthy();
+    expect(badge()).toBeUndefined();
   });
 });
 
@@ -519,8 +511,6 @@ describe("a chat begun for a pull request", () => {
     );
     open(`/work/${CHAT}/chat`, async () => ({ sessions: [], providers: [], max_sessions: 2 }));
     await screen.findByRole("link", { name: "widgets" });
-    // Not one of Scout's listed chats: it has Holt's own page.
-    await screen.findByRole("navigation", { name: "Primary" });
   };
 
   it("leads back to it, and can publish while it is open", async () => {

@@ -21,6 +21,13 @@
   gap: 0;
 }
 
+/* The System sidebar already links to these pages on desktop. */
+@media (min-width: 641px) {
+  .page-tabs.page-tabs--system {
+    display: none;
+  }
+}
+
 .usage-page .page-tab {
   padding: 0.625rem 0.75rem;
 }

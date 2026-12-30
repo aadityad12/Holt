@@ -4,7 +4,7 @@
  * the header; the rest that acts on the session (stop, drop, clean up) and its usage
  * are in one menu. On a phone the header keeps its room for the title: Publish and the
  * briefing are in the menu too, which opens at the bottom, in reach of a thumb.
- * In Scout on a wide screen (`workspace`), the code and the issue are beside the conversation.
+ * A chat in a repository (`workspace`) has the code and the issue beside the conversation.
  */
 import {
   isActiveSessionStatus,
@@ -35,7 +35,7 @@ import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
 import { BenchBar } from "../scout/BenchBar.js";
 import { parseLayout, togglePane, useKept, type Pane } from "../scout/layout.js";
-import { CHATS_PATH } from "../scout/ScoutBar.js";
+import { CHATS_PATH } from "../scout/ScoutSubtabs.js";
 import { shareStyle, Splitter } from "../scout/Splitter.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
@@ -77,10 +77,12 @@ export interface ChatPageProps {
   /** The pull request the chat was begun for. */
   pull?: PullDto | undefined;
   /** Shows the code and the issue beside the conversation. `waiting`: only keeps their place,
-   * until it is known whether the chat is one of Scout's. */
+   * until it is known whether the chat works in a repository. */
   workspace?: boolean | "waiting";
   /** Shows one of the three at a time, chosen from a bar at the bottom. */
   compact?: boolean;
+  /** One of Scout's chats: the ways out of it lead to Scout's pages. */
+  inScout?: boolean;
   /** The pull request to show there: the one above, or the one its pick led to. */
   relatedPull?: PullDto | undefined;
 }
@@ -203,6 +205,7 @@ export function ChatPage({
   pull,
   workspace: workspaceProp = false,
   compact = false,
+  inScout = false,
   relatedPull,
 }: ChatPageProps) {
   const navigate = useNavigate();
@@ -508,9 +511,9 @@ export function ChatPage({
       <header className="chat-header">
         {workspace && !compact ? null : (
           <Link
-            to={workspace ? "/picks" : "/work"}
+            to={inScout ? "/picks" : "/work"}
             className="chat-icon-btn"
-            aria-label={workspace ? "Back to picks" : "Back to work"}
+            aria-label={inScout ? "Back to picks" : "Back to work"}
           >
             <BackIcon />
           </Link>
@@ -571,7 +574,7 @@ export function ChatPage({
             )}
           </p>
         </div>
-        {narrow ? (
+        {narrow && inScout ? (
           <Link to={CHATS_PATH} className="chat-icon-btn" aria-label="Other chats">
             <RailIcon />
           </Link>
@@ -679,7 +682,7 @@ export function ChatPage({
                   <Link
                     role="menuitem"
                     className="chat-menu-item"
-                    to={`${bench ? "/picks/new" : "/new"}?project=${session.project.id}`}
+                    to={`${inScout ? "/picks/new" : "/new"}?project=${session.project.id}`}
                   >
                     New chat in this project
                   </Link>

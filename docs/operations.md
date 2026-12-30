@@ -579,8 +579,8 @@ check. Bots are the accounts GitHub marks as such, and names that end in `[bot]`
 and commit statuses of `failure` or `error`. A cancelled check, or one that waits
 for a maintainer to allow it, did not fail.
 
-"Needs you" on the New chat page lists only the pull requests that are your turn,
-at most five. One whose checks failed is under Sent and not there. Holt cannot see
+The number beside Pull requests in Scout counts only those that are your turn. One whose
+checks failed is in the list and not in that number. Holt cannot see
 that a discussion in the code was marked as resolved: use "Needs no answer".
 
 #### Work on it in a chat
@@ -3125,18 +3125,23 @@ draft pick, and keeps running when the browser leaves. Its title starts with the
 first line of the message. Use **Rename** in the session menu to change it.
 A message you have not sent yet is kept in this browser until you send it.
 
-The navigation has New chat, Picks, Inbox and Applier, then the active chats and
-the last 12 that ended, with a link to the ones that wait for you. **More** (Ctrl+K,
-or ⌘K on a Mac) has Work, Dashboard (`/dashboard`: the activity feed and the
-server's state), Usage, Arena, History, Audit and the theme; use the arrow keys, or
-a page's first letter. In a terminal, Ctrl+K goes to the terminal.
+A strip at the left has the apps, the same on every page: Chat, Scout, Inbox, Applier and
+Arena, then the search and System. A number beside Chat or Scout counts what waits for you
+there. Chat, Scout and System have a sidebar. System has Cost, Limits, Devices, Evaluations,
+History, Activity (`/dashboard`: the activity feed and the server's state), Audit and the
+theme. Ctrl+K, or ⌘K on a Mac, opens the search: an app, a page or any chat by its title. In
+a terminal, Ctrl+K goes to the terminal.
 
-On a phone the navigation is a bar at the bottom of every page, a chat included, and it
-goes away while the on-screen keyboard is open. **Chats** opens the list of chats over
-the page, with Work behind **All chats and projects**; **More** has the other pages. In a
-chat, **Publish…** and **Briefing** are in the session menu (the three dots). On Android
-the back gesture closes an open list, menu or sheet first (Chrome 126 or newer), and then
-goes back a page.
+Every chat is in one app. A chat about a pick, or in somebody else's repository, is in Scout.
+All others are in Chat, also those in your own repositories. Either way a chat in a repository
+has its code beside it.
+
+On a phone the apps are a bar at the bottom of every page but a chat, and it goes away while
+the on-screen keyboard is open. **Chat** opens the list of its chats over the page, with
+**All work & projects** under them; **More** has Arena and the pages of System. The search is
+at the top. Scout has its own pages in tabs under its name. In a chat, **Publish…** and
+**Briefing** are in the session menu (the three dots). On Android the back gesture closes an
+open list, menu or sheet first (Chrome 126 or newer), and then goes back a page.
 
 On a phone **Picks** is a list, and a pick opens on a page of its own, with **Work on it**,
 **Later** and **Skip** at the bottom; the arrow at its top or the back gesture leads back to
