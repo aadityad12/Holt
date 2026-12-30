@@ -1,0 +1,83 @@
+.walk-help {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: auto;
+  gap: 1rem;
+  padding: 1rem;
+  font-size: var(--text-read);
+  line-height: 1.55;
+}
+.walk-help p,
+.gh-comment-body p {
+  margin: 0;
+}
+.gh-comment-body p + p {
+  margin-top: 0.5rem;
+}
+.walk-help .chat-bubble-user {
+  margin: 0 0 1rem auto;
+}
+.walk-prompts {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: auto;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.walk-prompts button {
+  text-align: left;
+  justify-content: start;
+}
+.walk-prompts button[aria-pressed="true"] {
+  background: var(--accent-bg);
+}
+.walk-link {
+  background: none;
+  border: 0;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 0;
+  cursor: pointer;
+}
+.walk-checks {
+  border-top: 1px solid var(--line);
+  padding: 0.5rem 0.8rem;
+  font-size: var(--text-sm);
+  overflow: auto;
+  flex: none;
+  max-height: 48%;
+}
+.walk-checks > div {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin-bottom: 0.25rem;
+}
+.walk-checks code {
+  display: block;
+  font: var(--text-xs)/1.5 var(--font-mono);
+}
+.walk-checks [data-pass="true"] {
+  color: var(--green);
+}
+.walk-diff {
+  overflow: auto;
+  font: var(--text-xs)/1.6 var(--font-mono);
+}
+.walk-diff > * {
+  flex: none;
+}
+.scout-repo .scout-chat {
+  width: 100%;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.walk-labels {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}

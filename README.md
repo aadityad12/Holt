@@ -6,6 +6,10 @@ Holt is a self-hosted workspace for the AI subscriptions you already have. Run C
 
 ![Holt demo showing model selection, a running task and the same changes on desktop and phone](docs/screenshots/tour.gif)
 
+## Try it in a browser
+
+[Try the interactive demo](https://aadityad12.github.io/Holt/site/demo.html). Read a sample issue, edit the code in Scout, run checks and review your diff. No sign-in or agent subscription is required. You can also [build the offline walkthrough](docs/demo.md#interactive-walkthrough).
+
 ## Try it locally
 
 You need git, [Node.js 22](.nvmrc) (22.12 or newer in the 22.x line) and pnpm (`corepack enable` provides it). On Linux, also install a C++ toolchain, `make` and Python 3 (`build-essential` and `python3` on Ubuntu). Run the demo as your regular user.
