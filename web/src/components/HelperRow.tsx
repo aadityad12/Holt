@@ -26,7 +26,9 @@ const LABELS: Readonly<Record<State, string>> = {
 
 /** A note about a helper. One that only says how it ended stands alone when its start was cut off. */
 export const isHelperNote = (stored: StoredChatEvent): stored is HelperNote =>
-  stored.event.type === "note" && stored.event.session_id !== undefined;
+  stored.event.type === "note" &&
+  stored.event.session_id !== undefined &&
+  stored.event.message === undefined;
 
 const isOver = (session: SessionDto | undefined): boolean =>
   session?.status === "ended" || session?.status === "exited";

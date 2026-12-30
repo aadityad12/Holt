@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Helpers** — The agent of a chat can hand a task to another agent on any model of any provider you use, wait for its answer and go on with it. A Claude chat can ask GPT for a review, or a small model for a wide search. A helper only reads unless its task says otherwise, never may do more than the chat that started it, and ends when that chat does. The chat shows a row for each helper, with its model, where it stands and Stop. Claude and Codex chats can start helpers; Gemini can be one. Run `sudo deploy/provision.sh` with the upgrade: chats need the new runner for it. `helpers = false` under `[sessions]` turns it off.
+- **Chats that know of each other** — An agent can look at your other chats in the same project, read what they did and changed, and write to them. You see each message in both chats. A message never gives a permission, never reaches a chat that may do more, and puts no quiet chat to work unless it answers that chat. `project_chats = false` under `[sessions]` turns it off.
 
 ## 0.2.2 · 2026-12-29
 

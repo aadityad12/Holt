@@ -281,6 +281,8 @@ const sessionsSchema = z.strictObject({
   archive_dir: absolutePath("archive_dir").default("/var/lib/holt/archive"),
   /** Whether the agent of a chat may start helpers on any provider (chat/helpers.ts). */
   helpers: z.boolean().default(true),
+  /** Whether the agents of one project may read and write to each other's chats (chat/peers.ts). */
+  project_chats: z.boolean().default(true),
   poll_interval_ms: wholeNumber("of milliseconds", 250, 60_000).default(2000),
   own_check_interval_ms: wholeNumber("of milliseconds", 1000, 3_600_000).default(300_000),
 });

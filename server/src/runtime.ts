@@ -73,6 +73,7 @@ import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
 import { ChatAttachmentService } from "./chat/attachments.js";
 import { ChatModelRegistry } from "./chat/models.js";
 import { Helpers } from "./chat/helpers.js";
+import { Peers } from "./chat/peers.js";
 import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
@@ -651,6 +652,7 @@ export async function startServer(
     const chat: ChatService = new ChatService({
       db,
       ...(config.sessions.helpers ? { helpers: () => helpers } : {}),
+      ...(config.sessions.project_chats ? { peers: () => peers } : {}),
       launcher: chatLauncher,
       audit,
       approvals,
@@ -681,6 +683,26 @@ export async function startServer(
         stop: (id, context, reason) => sessions.stop(id, context, reason),
       },
       chat,
+      logger,
+    });
+    const sessionChanges = {
+      folder: (id: string) => sessions.folder(id),
+      inspect: options.changesInspector ?? createChangesInspector(),
+      base: async (id: string) => {
+        const pullBase = await pulls?.baseOfChat(id);
+        if (pullBase != null) return pullBase;
+        const info = sessions.publishInfo(id);
+        return info?.mode === "draft" && info.briefingDir !== null
+          ? readPublishBase(info.briefingDir)
+          : null;
+      },
+    };
+    const peers: Peers = new Peers({
+      db,
+      audit,
+      sessions: { get: (id) => sessions.get(id) },
+      chat,
+      changes: sessionChanges,
       logger,
     });
     const chatWork = new ChatWork({
@@ -963,18 +985,7 @@ export async function startServer(
       },
       sessions: {
         manager: sessions,
-        changes: {
-          folder: (id) => sessions.folder(id),
-          inspect: options.changesInspector ?? createChangesInspector(),
-          base: async (id) => {
-            const pullBase = await pulls?.baseOfChat(id);
-            if (pullBase != null) return pullBase;
-            const info = sessions.publishInfo(id);
-            return info?.mode === "draft" && info.briefingDir !== null
-              ? readPublishBase(info.briefingDir)
-              : null;
-          },
-        },
+        changes: sessionChanges,
         files: {
           folder: (id) => sessions.folder(id),
           editor: options.fileEditor ?? createFileEditor(),
