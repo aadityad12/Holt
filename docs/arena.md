@@ -212,6 +212,10 @@ Before starting a match, call `POST /api/arena/estimate`. Estimates are computed
 
 The estimate response includes a deterministic `estimate_hash`. `POST /api/arena/matches` must echo that `estimate_hash`. If the task version, earlier runs, or availability changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
 
+### Waiting for left over quota
+
+With **Use quota up** turned on in Usage → Limits, a confirmed match can wait instead of starting: `POST /api/arena/waiting` takes the same body as `POST /api/arena/matches`, with the same `estimate_hash`, and `DELETE /api/arena/waiting/:id` takes it off the list. `GET /api/arena/matches` has the list as `waiting`, each with what stood in the way. The list is the table `arena_waiting` (migration 0033), pins the task and recipe versions, and holds at most 10 matches. When a match starts and what it must fit in is in [Saving quota](operations.md#saving-quota); it keeps its id.
+
 ### Measurements per run
 
 - **Tokens and API-equivalent dollars:** Read from `usage_events` by the run's `holt-<8 hex>` session id using the price catalog (`prices/models.toml`). Unknown prices stay `null` (`unknown`), never `0`.

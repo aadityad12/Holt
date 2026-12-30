@@ -239,7 +239,9 @@ export function RoleNotes({
       {isActive(run) && (
         <p role="status">
           {run?.state === "queued"
-            ? "Waiting for its turn…"
+            ? run.held
+              ? "Waiting for room in your subscription. Usage, Limits says until when."
+              : "Waiting for its turn…"
             : `${run?.step ? STEPS[run.step] : "Starting"}…`}
         </p>
       )}

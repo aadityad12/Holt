@@ -11,18 +11,14 @@ import {
   type LimitWindowView,
   type UnattendedSettings,
 } from "@holt/shared";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import "../styles/usage.css";
-import {
-  ApiResponseError,
-  fetchLimits,
-  saveLimit,
-  UnauthorizedError,
-  type LimitChange,
-} from "../api.js";
+import { fetchLimits, saveLimit, UnauthorizedError, type LimitChange } from "../api.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { costOrUnknown, formatCostUsd, formatTokens, formatTokensShort } from "./UsagePage.js";
 import { LoadError } from "./LoadError.js";
+import { QuotaPanel } from "./QuotaPanel.js";
+import { Disclosure, SettingsForm } from "./SettingsForm.js";
 import { UsageNav } from "./UsageNav.js";
 
 type UsageUnit = "dollars" | "tokens";
@@ -502,58 +498,6 @@ function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
 
 type Save = (change: LimitChange) => Promise<{ saved: boolean }>;
 
-function SettingsForm({
-  save,
-  change,
-  button,
-  children,
-}: {
-  save: Save;
-  change: (data: FormData) => LimitChange;
-  button: string;
-  children: ReactNode;
-}) {
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setBusy(true);
-    setMessage("");
-    void Promise.resolve()
-      .then(() => save(change(form)))
-      .then(
-        ({ saved }) => {
-          setError(false);
-          setMessage(
-            saved ? "Saved." : "The same reading was already saved in the last 10 minutes.",
-          );
-        },
-        (failure: unknown) => {
-          setError(true);
-          setMessage(
-            failure instanceof ApiResponseError
-              ? (failure.detail ?? "Unable to save.")
-              : "Unable to save.",
-          );
-        },
-      )
-      .finally(() => setBusy(false));
-  };
-  return (
-    <form onSubmit={submit}>
-      <fieldset disabled={busy} className="usage-fields">
-        {children}
-        <button className="btn-primary" type="submit">
-          {button}
-        </button>
-      </fieldset>
-      {message && <p role={error ? "alert" : "status"}>{message}</p>}
-    </form>
-  );
-}
-
 function ProviderField({ initial }: { initial: LimitProvider }) {
   return (
     <label className="usage-field">
@@ -598,7 +542,7 @@ function ReadingForm({
   };
   return (
     <>
-      <SettingsForm
+      <SettingsForm<LimitChange>
         save={saveReading}
         button="Save reading"
         change={(form) => {
@@ -663,7 +607,7 @@ function ReadingForm({
 
 function PlanForm({ save }: { save: Save }) {
   return (
-    <SettingsForm
+    <SettingsForm<LimitChange>
       save={save}
       button="Save plan"
       change={(form) => ({
@@ -711,7 +655,7 @@ function AlertForm({ settings, save }: { settings: LimitAlertRequest; save: Save
   return (
     <section className="limit-item" aria-label={`${name} alerts`}>
       <h3>{name}</h3>
-      <SettingsForm
+      <SettingsForm<LimitChange>
         save={save}
         button="Save alerts"
         change={(form) => ({
@@ -754,7 +698,7 @@ function AlertForm({ settings, save }: { settings: LimitAlertRequest; save: Save
 
 function UnattendedForm({ settings, save }: { settings: UnattendedSettings; save: Save }) {
   return (
-    <SettingsForm
+    <SettingsForm<LimitChange>
       save={save}
       button="Save"
       change={(form) => ({
@@ -790,15 +734,6 @@ function UnattendedForm({ settings, save }: { settings: UnattendedSettings; save
         />
       </label>
     </SettingsForm>
-  );
-}
-
-function Disclosure({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <details className="usage-disclosure">
-      <summary>{title}</summary>
-      <div>{children}</div>
-    </details>
   );
 }
 
@@ -902,6 +837,8 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           ))}
 
           <MonthlyValue monthly={data.monthly} />
+
+          <QuotaPanel now={now} onUnauthorized={onUnauthorized} />
 
           <h2 className="usage-section-title">Where the limits go</h2>
           <p className="usage-note">

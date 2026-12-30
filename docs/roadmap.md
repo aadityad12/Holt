@@ -56,7 +56,7 @@ Add Gemini subscriptions alongside Claude Code and Codex ([#126](https://github.
 
 ### Work tracked across releases
 
-1. **Unattended work** that runs until it is done, blocked or over budget ([#124](https://github.com/aadityad12/Holt/issues/124)), then low-priority jobs that use quota before it resets ([#70](https://github.com/aadityad12/Holt/issues/70)).
+1. **Unattended work** that runs until it is done, blocked or over budget ([#124](https://github.com/aadityad12/Holt/issues/124)), then jobs that go to the subscription with room and use quota before it resets ([#70](https://github.com/aadityad12/Holt/issues/70)): both built, for the version after v0.1. Applier and Inbox can move to another subscription once their documents run on more than Claude Code.
 2. **Applier:** discussing a highlighted line, reading links, and Save to Holt from the laptop ([#123](https://github.com/aadityad12/Holt/issues/123)): built, for the version after v0.1.
 3. **Scout follows a pull request until it is merged** ([#127](https://github.com/aadityad12/Holt/issues/127)): built, for the version after v0.1.
 4. **A container per session** ([#29](https://github.com/aadityad12/Holt/issues/29)).

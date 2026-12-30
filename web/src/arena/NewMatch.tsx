@@ -3,6 +3,7 @@ import {
   ARENA_DEFAULT_REPEATS,
   ARENA_MAX_REPEATS,
   ARENA_MAX_SETUPS_PER_MATCH,
+  type ArenaCreateMatchRequest,
   type ArenaEstimateRequest,
   type ArenaEstimateResponse,
 } from "@holt/shared";
@@ -13,6 +14,7 @@ import {
   estimateArenaMatch,
   fetchArenaMatches,
   startArenaMatch,
+  waitArenaMatch,
   UnauthorizedError,
 } from "../api.js";
 import { refusalText, useLoad, type AuthProps } from "./common.js";
@@ -39,6 +41,7 @@ function Confirm({
   busy,
   error,
   onStart,
+  onWait,
   onChange,
 }: {
   estimate: ArenaEstimateResponse;
@@ -48,6 +51,8 @@ function Confirm({
   busy: boolean;
   error: string;
   onStart: () => void;
+  /** Absent while the owner has not let Holt use quota that is left over. */
+  onWait: (() => void) | undefined;
   onChange: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement | null>(null);
@@ -147,6 +152,12 @@ function Confirm({
           {error}
         </p>
       )}
+      {onWait === undefined ? null : (
+        <p className="arena-note">
+          Left over means: a limit resets soon, and by earlier runs this match fits and ends before
+          that.
+        </p>
+      )}
       <div className="arena-actions">
         <button
           type="button"
@@ -156,6 +167,11 @@ function Confirm({
         >
           {busy ? "Starting…" : `Start ${plural(estimate.total_runs, "run")}`}
         </button>
+        {onWait === undefined ? null : (
+          <button type="button" className="btn-secondary" disabled={busy} onClick={onWait}>
+            Start when quota is left over
+          </button>
+        )}
         <button type="button" className="btn-secondary" disabled={busy} onClick={onChange}>
           Change
         </button>
@@ -190,9 +206,8 @@ export function NewMatch({ catalog, onUnauthorized }: AuthProps & { catalog: Cat
     (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
     [onUnauthorized],
   );
-  const runningId = useLoad(loadMatches, runningMatch).data?.matches.find(
-    (match) => match.status === "running",
-  )?.id;
+  const overview = useLoad(loadMatches, runningMatch).data;
+  const runningId = overview?.matches.find((match) => match.status === "running")?.id;
 
   const task = tasks.find((entry) => entry.id === taskId);
   const setups = recipes.filter((recipe) => chosen.includes(recipe.id));
@@ -245,15 +260,15 @@ export function NewMatch({ catalog, onUnauthorized }: AuthProps & { catalog: Cat
     );
   };
 
-  const start = () => {
+  /** Starts the confirmed match, now or when quota is left over. Resolves to where it shows. */
+  const confirm = (
+    send: (request: ArenaCreateMatchRequest, options: AuthProps) => Promise<string>,
+  ) => {
     if (estimate === undefined || busy) return;
     setBusy(true);
     setError("");
-    void startArenaMatch(
-      { ...request, estimate_hash: estimate.estimate_hash },
-      { onUnauthorized },
-    ).then(
-      ({ match }) => navigate(`/arena/${match.id}`),
+    void send({ ...request, estimate_hash: estimate.estimate_hash }, { onUnauthorized }).then(
+      (path) => navigate(path),
       (failure: unknown) => {
         const refusal = arenaRefusal(failure);
         if (refusal?.error === "estimate_changed" && refusal.estimate !== undefined) {
@@ -309,7 +324,17 @@ export function NewMatch({ catalog, onUnauthorized }: AuthProps & { catalog: Cat
           runningId={runningId}
           busy={busy}
           error={error}
-          onStart={start}
+          onStart={() =>
+            confirm((match, options) =>
+              startArenaMatch(match, options).then((answer) => `/arena/${answer.match.id}`),
+            )
+          }
+          onWait={
+            overview?.leftover === true
+              ? () =>
+                  confirm((match, options) => waitArenaMatch(match, options).then(() => "/arena"))
+              : undefined
+          }
           onChange={() => {
             setEstimate(undefined);
             setError("");

@@ -117,6 +117,8 @@ export const inboxListResponseSchema = z.strictObject({
   items: z.array(inboxEntrySchema),
   counts: inboxCountsSchema,
   summarizer_available: z.boolean(),
+  /** The items whose summary waits for room in a subscription. */
+  held: z.array(z.string()).optional(),
 });
 export type InboxListResponse = z.infer<typeof inboxListResponseSchema>;
 

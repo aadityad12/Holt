@@ -146,8 +146,40 @@ export function registerArenaApi(api: FastifyInstance, options: ArenaRouteOption
 
   api.get("/arena/matches", { onRequest }, async (_request, reply) => {
     reply.header("cache-control", "no-store");
-    return arenaMatchesResponseSchema.parse({ matches: service.listMatches() });
+    return arenaMatchesResponseSchema.parse(service.overview());
   });
+
+  api.post(
+    "/arena/waiting",
+    { onRequest, bodyLimit: ARENA_SMALL_BODY_LIMIT },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const parsed = arenaCreateMatchRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "invalid_match_request" });
+      }
+      const outcome = await service.waitForLeftover(parsed.data, actorContextOf(request));
+      if (!outcome.ok) {
+        const { status, error, message, estimate } = outcome;
+        return reply
+          .code(status)
+          .send({ error, message, ...(estimate === undefined ? {} : { estimate }) });
+      }
+      return reply.code(201).send(arenaMatchesResponseSchema.parse(service.overview()));
+    },
+  );
+
+  api.delete<{ Params: { id: string } }>(
+    "/arena/waiting/:id",
+    { onRequest },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      if (!service.removeWaiting(request.params.id, actorContextOf(request))) {
+        return reply.code(404).send({ error: "match_not_found" });
+      }
+      return arenaMatchesResponseSchema.parse(service.overview());
+    },
+  );
 
   api.get<{ Params: { id: string } }>(
     "/arena/matches/:id",

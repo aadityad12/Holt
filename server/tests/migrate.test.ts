@@ -382,8 +382,9 @@ describe("migrations", () => {
         "0035_perf_indexes.sql",
         "0036_helpers.sql",
         "0037_chat_messages_read.sql",
+        "0038_quota.sql",
       ]);
-      expect(result.version).toBe(37);
+      expect(result.version).toBe(38);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -409,6 +410,7 @@ describe("migrations", () => {
         { name: "approvals" },
         { name: "arena_matches" },
         { name: "arena_runs" },
+        { name: "arena_waiting" },
         { name: "audit" },
         { name: "chat_attachments" },
         { name: "chat_events" },
@@ -433,6 +435,8 @@ describe("migrations", () => {
         { name: "pr_observations" },
         { name: "project_copies" },
         { name: "projects" },
+        { name: "quota_apps" },
+        { name: "quota_settings" },
         { name: "schema_migrations" },
         { name: "scout_pull_chats" },
         { name: "scout_pulls" },
@@ -470,11 +474,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(37);
+      expect(migrate(db).applied).toHaveLength(38);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(37);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 37 });
+      expect(second.version).toBe(38);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 38 });
     } finally {
       db.close();
     }
@@ -698,6 +702,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0035_perf_indexes.sql",
       "0036_helpers.sql",
       "0037_chat_messages_read.sql",
+      "0038_quota.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -760,6 +765,7 @@ describe("the projects migration", () => {
         "0035_perf_indexes.sql",
         "0036_helpers.sql",
         "0037_chat_messages_read.sql",
+        "0038_quota.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
