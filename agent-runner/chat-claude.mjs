@@ -11,6 +11,7 @@
  * or a sub-agent of the repository would allow, and its answer to every request to approve.
  */
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { callReason, editRuns, mustAsk } from "./chat-commands.mjs";
@@ -55,6 +56,9 @@ function withoutFlag(args, flag) {
   }
   return out;
 }
+
+/** Holt's own tools reach the CLI as this MCP server. The driver is the server: nothing listens. */
+const HOLT_SERVER = "holt";
 
 /** Every tool call is put to the driver before it runs; `matcher` left out means all of them. */
 const HOOKS = { PreToolUse: [{ hookCallbackIds: ["holt-level"], timeout: 60 }] };
@@ -369,6 +373,12 @@ export function createClaudeDriver(config, host, paths = {}) {
   const requests = new Map();
   /** Where the CLI runs each tool call of this turn, by the call's id: a `cd` of it lasts. */
   const folders = new Map();
+  const tools = config.tools ?? [];
+  const isHoltTool = (name) => tools.some((tool) => name === `mcp__${HOLT_SERVER}__${tool.name}`);
+  /** Calls of Holt's tools that wait for their result, by Holt's id for them. */
+  const toolCalls = new Map();
+  /** The CLI was told of Holt's tools and has not answered yet. */
+  let offering = false;
   let level = effectiveLevel(config.permission, config);
   /** Whether the CLI puts every tool call to this driver; undefined until it has said so. */
   let hooked;
@@ -446,6 +456,26 @@ export function createClaudeDriver(config, host, paths = {}) {
       response: { subtype: "success", request_id: id, response },
     });
   const refuse = (id, message) => reply(id, { behavior: "deny", message });
+
+  /** Answers the CLI as the MCP server of Holt's tools. A call waits for Holt. */
+  const serveTools = (id, message) => {
+    const done = (result) =>
+      reply(id, { mcp_response: { jsonrpc: "2.0", id: message?.id ?? 0, result } });
+    if (message?.method === "initialize")
+      return done({
+        protocolVersion: message.params?.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: HOLT_SERVER, version: "1.0.0" },
+      });
+    if (message?.method === "tools/list") return done({ tools });
+    if (message?.method !== "tools/call") return done({});
+    const answer = (text, ok) => done({ content: [{ type: "text", text }], isError: !ok });
+    const { name, arguments: input } = message.params ?? {};
+    if (!tools.some((tool) => tool.name === name)) return answer("There is no such tool.", false);
+    const call = `tool-${randomUUID()}`;
+    toolCalls.set(call, answer);
+    emit({ type: "holt_tool", id: call, name, input: input ?? {} });
+  };
 
   /** Without the hook nothing proves that a Read only chat stays one, so it ends. */
   const checkHook = () => {
@@ -552,6 +582,7 @@ export function createClaudeDriver(config, host, paths = {}) {
     child = undefined;
     retiring = old;
     forgetControls();
+    toolCalls.clear();
     // The old CLI finishes writing the conversation before the new one reads it.
     old.once("close", () => {
       retiring = undefined;
@@ -619,6 +650,16 @@ export function createClaudeDriver(config, host, paths = {}) {
         if (level !== "read" || hooked) releaseHeld();
       });
     }
+    offering = tools.length > 0;
+    if (offering) {
+      // `alwaysLoad`: the agent sees them from the start, not only once it searches for tools.
+      const servers = { [HOLT_SERVER]: { type: "sdk", name: HOLT_SERVER, alwaysLoad: true } };
+      // A CLI that does not take them works on without them.
+      ask({ subtype: "mcp_set_servers", servers }, () => {
+        offering = false;
+        if (level !== "read" || hooked !== false) releaseHeld();
+      });
+    }
     if (choice.model === "default") ask({ subtype: "set_model", model: "default" }, () => {});
     next.once("spawn", () => {
       if (again) {
@@ -656,8 +697,12 @@ export function createClaudeDriver(config, host, paths = {}) {
         const { tool_name: tool, tool_input: input, cwd: at } = out.request.input ?? {};
         const call = out.request.tool_use_id ?? out.request.input?.tool_use_id;
         if (typeof at === "string" && isAbsolute(at) && call !== undefined) folders.set(call, at);
-        const why = level === "read" ? readOnlyRefusal(tool, input) : undefined;
-        const asks = level === "full" && mustAsk(tool, input, process.cwd(), folders.get(call));
+        // Holt checks a call of its own tools itself, at every level. The CLI is made to ask, as
+        // only its request says whether the tool is Holt's or another one of that name.
+        const own = isHoltTool(tool);
+        const why = level === "read" && !own ? readOnlyRefusal(tool, input) : undefined;
+        const asks =
+          own || (level === "full" && mustAsk(tool, input, process.cwd(), folders.get(call)));
         // No decision leaves the call to the CLI's own rules, as it was without this hook.
         const decision =
           why !== undefined
@@ -669,6 +714,14 @@ export function createClaudeDriver(config, host, paths = {}) {
           out.request_id,
           decision && { hookSpecificOutput: { hookEventName: "PreToolUse", ...decision } },
         );
+        return;
+      }
+      if (
+        out?.type === "control_request" &&
+        out.request?.subtype === "mcp_message" &&
+        out.request.server_name === HOLT_SERVER
+      ) {
+        serveTools(out.request_id, out.request.message);
         return;
       }
       if (
@@ -704,13 +757,18 @@ export function createClaudeDriver(config, host, paths = {}) {
         host.arena.stopped();
       }
       if (out?.type === "control_request" && out.request?.subtype === "can_use_tool") {
-        void decide(out);
+        const { tool_name: tool, mcp_server: server, input } = out.request;
+        // `sdk`: the server this driver answers, never one that something else started.
+        if (isHoltTool(tool) && server?.source === "sdk")
+          reply(out.request_id, { behavior: "allow", updatedInput: input });
+        else void decide(out);
         return;
       }
       if (out?.type === "control_cancel_request") requests.delete(out.request_id);
       if (out?.type === "result") {
         requests.clear();
         folders.clear();
+        toolCalls.clear();
       }
       // Every turn begins with this, also one the CLI starts by itself.
       if (out?.type === "system" && out.subtype === "init") turn = true;
@@ -766,12 +824,20 @@ export function createClaudeDriver(config, host, paths = {}) {
     }
     // A message sent during a change waits, so it runs with what the owner chose. Answers
     // and Stop never wait: a turn may be asking for them.
-    // A Read only chat takes no message before its hook is in force.
+    // A Read only chat takes no message before its hook is in force, and one with tools of Holt's
+    // none before the CLI has them.
     if (
       msg?.type === "user_message" &&
-      (change !== undefined || (level === "read" && hooked === undefined && !host.arena))
+      (change !== undefined ||
+        offering ||
+        (level === "read" && hooked === undefined && !host.arena))
     ) {
       held.push(msg);
+      return;
+    }
+    if (msg?.type === "holt_tool_result") {
+      toolCalls.get(msg.id)?.(plain(msg.text), msg.ok === true);
+      toolCalls.delete(msg.id);
       return;
     }
     if (msg?.type === "initialize") {

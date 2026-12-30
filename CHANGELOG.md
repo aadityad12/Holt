@@ -1,5 +1,9 @@
 # Holt updates
 
+## Unreleased
+
+- **Helpers** — The agent of a chat can hand a task to another agent on any model of any provider you use, wait for its answer and go on with it. A Claude chat can ask GPT for a review, or a small model for a wide search. A helper only reads unless its task says otherwise, never may do more than the chat that started it, and ends when that chat does. A line in the chat opens it. Claude and Codex chats can start helpers; Gemini can be one. Run `sudo deploy/provision.sh` with the upgrade: chats need the new runner for it. `helpers = false` under `[sessions]` turns it off.
+
 ## 0.2.2 · 2026-12-29
 
 This release improves startup speed, initial bundle size, static asset serving, demo setup, and landing-page animation loading.

@@ -141,7 +141,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "applier.template.save": ["bytes"],
   "applier.run.start": ["application_id", "kind", "provider", "model", "effort", "anyway"],
   "applier.run.finish": ["reason"],
-  "session.start": ["key", "mode", "provider", "session_id"],
+  "session.start": ["key", "mode", "provider", "session_id", "parent_id"],
   "session.refused": ["key", "reason", "status", "mode", "provider"],
   "session.continue": ["key", "session_id", "mode", "provider"],
   "session.stop": ["key", "session_id", "reason"],
@@ -161,7 +161,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "cleanup.refused": ["key", "session_id", "reason", "status", "forced"],
   "terminal.open": ["session_id", "device_label"],
   "terminal.close": ["session_id", "device_label", "reason"],
-  "chat.start": ["session_id", "key", "mode", "provider"],
+  "chat.start": ["session_id", "key", "mode", "provider", "parent_id"],
   // Levels only: `from` and `to`, and whether the turn that runs keeps its earlier limits.
   "chat.permission_change": ["session_id", "from", "to", "status", "reason"],
   // Only how long the message was and attachment counts/sizes, never text or file names.

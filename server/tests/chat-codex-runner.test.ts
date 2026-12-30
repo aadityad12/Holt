@@ -82,6 +82,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const reply = (result) => say({ id: msg.id, result });
   if (msg.method === undefined) {
     if (msg.id === 901) return end();
+    if (msg.id === 902) {
+      if (msg.result)
+        notify("item/completed", { item: { id: "d1", type: "dynamicToolCall", tool: "delegate", arguments: {},
+          status: msg.result.success ? "completed" : "failed", contentItems: msg.result.contentItems } });
+      return end();
+    }
     const ran = msg.result.decision === "accept";
     notify("item/completed", { item: { ...asked, status: ran ? "completed" : "declined", exitCode: 0 } });
     if (msg.result.decision === "cancel") return;
@@ -114,6 +120,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       if (text === "ask a question")
         return say({ id: 901, method: "item/tool/requestUserInput",
           params: { threadId: "thread-fake1", questions: [{ id: "q1", question: "Which?" }] } });
+      if (text === "ask a helper")
+        return say({ id: 902, method: "item/tool/call",
+          params: { threadId: "thread-fake1", turnId: "turn-1", callId: "d1", namespace: null, tool: "delegate", arguments: { tasks: [] } } });
       if (text === "leave a command running") {
         // In a group of its own, as Codex starts a sandboxed command.
         const left = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
@@ -170,6 +179,7 @@ function driver(
   scenario: Scenario = {},
   arena?: object,
   permission: string | undefined = "edit",
+  tools?: object[],
 ) {
   const dir = makeTempDir();
   vi.stubEnv("HOME", dir);
@@ -177,7 +187,7 @@ function driver(
   const command = fakeCodex(dir, "the-hook", scenario);
   const said: Line[] = [];
   const made = codex.createCodexDriver(
-    { mode, permission, general: true, provider: "codex", command, args: [], env: {} },
+    { mode, permission, general: true, provider: "codex", command, args: [], env: {}, tools },
     { brokered: false, arena, emit: (event: Line) => said.push(event), gone: () => undefined },
     { guard, hookCommand: "the-hook" },
   );
@@ -242,6 +252,44 @@ describe("the codex driver", () => {
     expect(turn?.["params"]).toMatchObject({
       sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
     });
+  });
+
+  it.each([true, false])("asks Holt when the agent calls a tool of Holt's (ok: %s)", async (ok) => {
+    const tool = { name: "delegate", description: "Asks a helper.", inputSchema: {} };
+    const { dir, made, of } = driver("draft", {}, undefined, "read", [tool]);
+    await made.start({ announce: true });
+    expect(received(dir).find((m) => m["method"] === "initialize")?.["params"]).toMatchObject({
+      capabilities: { experimentalApi: true },
+    });
+    expect(received(dir).find((m) => m["method"] === "thread/start")?.["params"]).toMatchObject({
+      dynamicTools: [{ type: "function", ...tool }],
+    });
+    made.handle({ type: "user_message", text: "ask a helper" });
+    await until(() => of("holt_tool").length === 1);
+    const [call] = of("holt_tool");
+    expect(call).toMatchObject({ name: "delegate", input: { tasks: [] } });
+    made.handle({ type: "holt_tool_result", id: call?.["id"], ok, text: "Seen" });
+    made.handle({ type: "holt_tool_result", id: call?.["id"], ok, text: "late" });
+    await until(() => of("result").length === 1);
+    expect(received(dir).filter((m) => m["id"] === 902)).toEqual([
+      { id: 902, result: { contentItems: [{ type: "inputText", text: "Seen" }], success: ok } },
+    ]);
+    expect(of("tool_result")[0]).toMatchObject({ ok, output_summary: "Seen" });
+  });
+
+  it("has no tools of Holt's unless it is given them", async () => {
+    const { dir, made, of } = driver("draft");
+    await made.start({ announce: true });
+    expect(received(dir).find((m) => m["method"] === "initialize")?.["params"]).toMatchObject({
+      capabilities: { experimentalApi: false },
+    });
+    expect(
+      received(dir).find((m) => m["method"] === "thread/start")?.["params"],
+    ).not.toHaveProperty("dynamicTools");
+    made.handle({ type: "user_message", text: "ask a helper" });
+    await until(() => of("result").length === 1);
+    expect(of("holt_tool")).toEqual([]);
+    expect(received(dir).find((m) => m["id"] === 902)).toHaveProperty("error");
   });
 
   it.each([

@@ -142,14 +142,19 @@ const REMARK: Options["remarkPlugins"] = [[remarkGfm, { singleTilde: false }], r
 // Links back from a footnote would go to a place in this page, which nothing here links to.
 const REHYPE_OPTIONS = { footnoteBackContent: () => [] };
 
-/** Shows the text as it is where it cannot be laid out, such as quotes thousands deep. */
+/** Quotes this deep are nobody's words, and reading thousands of them would hold up the page. */
+const TOO_DEEP = /^(?:[ \t]{0,3}>){100}/m;
+
+const Raw = ({ text }: { text: string }) => <p className="gh-md-raw">{text}</p>;
+
+/** Shows the text as it is where it cannot be laid out, such as elements thousands deep. */
 class Fallback extends Component<{ text: string; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   override render() {
-    return this.state.failed ? <p className="gh-md-raw">{this.props.text}</p> : this.props.children;
+    return this.state.failed ? <Raw text={this.props.text} /> : this.props.children;
   }
 }
 
@@ -169,15 +174,12 @@ export const GithubMarkdown = memo(function GithubMarkdown({
     () => [rehypeRaw, [rehypeGithub, { repo }], [rehypeSanitize, SCHEMA]],
     [repo],
   );
-  // Parsing thousands of nested blockquotes can stall the UI before the error
-  // boundary gets a chance to run. Keep the original text readable instead.
-  if (/^ {0,3}(?:>[ \t]*){128}/m.test(children)) {
+  if (TOO_DEEP.test(children))
     return (
       <div className="gh-md">
-        <p className="gh-md-raw">{children}</p>
+        <Raw text={children} />
       </div>
     );
-  }
   return (
     <div className="gh-md">
       <Fallback key={children} text={children}>

@@ -217,6 +217,8 @@ export const sessionSchema = z.object({
   title: z.string().nullable(),
   /** The project whose folder it works in; null or absent for a private folder. */
   project: projectRefSchema.nullable().optional(),
+  /** The chat whose agent started this one as its helper; null or absent for any other. */
+  parent_id: z.string().nullable().optional(),
   /** It works in a separate copy of the project, not in its main folder. */
   separate_copy: z.boolean().optional(),
   mode: sessionModeSchema,
