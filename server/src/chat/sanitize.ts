@@ -127,7 +127,13 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
             }),
       };
     case "note":
-      return { ...safe, text: clean(safe.text, CHAT_TEXT_MAX_BYTES) };
+      return {
+        ...safe,
+        text: clean(safe.text, CHAT_TEXT_MAX_BYTES),
+        ...(safe.message === undefined
+          ? {}
+          : { message: { ...safe.message, title: clean(safe.message.title, MAX_SHORT_BYTES) } }),
+      };
     case "assistant_text":
       return {
         ...safe,

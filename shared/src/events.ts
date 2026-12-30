@@ -177,10 +177,12 @@ export const chatEventSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("note"),
     text: z.string(),
-    /** The chat the note is about: a helper that was started. */
+    /** The chat the note is about: a helper that was started, or the other end of `message`. */
     session_id: z.string().max(40).optional(),
     /** How that helper ended. Without it the note says that it was started. */
     outcome: z.enum(["done", "failed", "stopped"]).optional(),
+    /** `text` was written by the agent of one chat to that of another, whose title this is. */
+    message: z.strictObject({ direction: z.enum(["in", "out"]), title: z.string() }).optional(),
   }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;

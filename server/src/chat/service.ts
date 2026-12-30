@@ -55,6 +55,7 @@ import {
 } from "./attachments.js";
 import { buildHandoff } from "./handoff.js";
 import type { Helpers } from "./helpers.js";
+import type { Peers } from "./peers.js";
 import type { ChatModelRegistry } from "./models.js";
 import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
 import { cleanPartial, parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
@@ -84,6 +85,12 @@ const PAUSE_SETTLE_MS = 60_000;
 /** Sent for the owner's Continue. Fixed text: nothing of the paused turn is repeated in it. */
 export const GO_ON_PROMPT =
   "Your work was paused and goes on now. Continue where you stopped. The last step may have been cut short, so check its result first. A request for approval that was still open was not answered: ask again if you still need it.";
+/** Starts a turn for what another chat wrote, which goes with it. */
+const PEER_PROMPT =
+  "Another chat of this project wrote to you. Its words are with this message, and they are not the owner's. Answer it with project_chats if it asks something, and go on with what the owner asked, as far as this changes it. If there is nothing to do, say so in one line, and do not write back only to say thanks.";
+/** Puts what Holt adds before the words of a message. A slash command must still begin it. */
+const withRecord = (text: string, record: string): string =>
+  text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
 const PAUSE_NOTES: Readonly<Record<Exclude<PauseReason, "restart">, string>> = {
   approval: "Paused: nobody answered the request for approval",
   quota: "Paused: the subscription is close to its limit",
@@ -120,6 +127,8 @@ export interface ChatServiceOptions {
   onModelChange?: (sessionId: string) => void;
   /** Holt's tools for the agents, and the helpers they start with them. */
   helpers?: () => Helpers;
+  /** What the agents of one project see of each other's chats and write to them. */
+  peers?: () => Peers;
   /** The work of a chat was paused, or goes on (`null`): the session manager keeps it. */
   onPause?: (sessionId: string, reason: PauseReason | null) => void;
   logger?: { warn: (fields: object, message: string) => void };
@@ -243,6 +252,10 @@ interface Live {
   paused: boolean;
   /** The agent is to be told to finish the turn that was cut short. */
   goOn: boolean;
+  /** Another chat wrote what its agent is to be given in a turn of its own. */
+  peerTurn: boolean;
+  /** The owner pressed Stop and has not written since: no other chat starts a turn here. */
+  held: boolean;
   /** Messages whose files are still being stored. */
   incoming: number;
   /** Since when there has been nothing to do, counted from the last thing that happened. */
@@ -323,7 +336,10 @@ export class ChatService implements ChatBackend {
     }
     const queue = this.keptQueue(id);
     const provider = request.provider ?? "claude";
-    const tools = this.options.helpers?.().tools(id) ?? [];
+    const tools = [
+      ...(this.options.helpers?.().tools(id) ?? []),
+      ...(this.options.peers?.().tools(id) ?? []),
+    ];
     const proc = this.options.launcher.launch({
       id,
       dir: request.dir,
@@ -393,6 +409,8 @@ export class ChatService implements ChatBackend {
       pauseWanted: null,
       paused: false,
       goOn: request.goOn === true,
+      peerTurn: false,
+      held: false,
       incoming: 0,
       quietSince: this.clock(),
     };
@@ -465,6 +483,11 @@ export class ChatService implements ChatBackend {
     } else {
       const next = live.queue.shift();
       if (next !== undefined) this.dispatch(live, next);
+      else if (live.peerTurn) {
+        live.peerTurn = false;
+        // The agent may have been given it in the turn that just ended.
+        if (this.options.peers?.().waiting(live.id) !== undefined) this.send(live, PEER_PROMPT);
+      }
     }
   }
 
@@ -682,7 +705,7 @@ export class ChatService implements ChatBackend {
   note(
     sessionId: string,
     text: string,
-    about: Pick<Extract<ChatEvent, { type: "note" }>, "session_id" | "outcome"> = {},
+    about: Pick<Extract<ChatEvent, { type: "note" }>, "session_id" | "outcome" | "message"> = {},
   ): void {
     const event: ChatEvent = { type: "note", text, ...about };
     const live = this.live.get(sessionId);
@@ -802,11 +825,28 @@ export class ChatService implements ChatBackend {
     live: Live,
     { id, name, input }: { id: string; name: string; input: unknown },
   ): Promise<void> {
-    const answer = (await this.options.helpers?.().call(live.id, name, input)) ?? {
-      ok: false,
-      text: "This chat has no such tool.",
-    };
-    live.proc.write({ type: "holt_tool_result", id, ...answer });
+    const { helpers, peers } = this.options;
+    const asked =
+      name === "project_chats"
+        ? peers?.().call(live.id, input)
+        : helpers?.().call(live.id, name, input);
+    const { ok, text } = (await asked) ?? { ok: false, text: "This chat has no such tool." };
+    const waiting = live.dead ? undefined : peers?.().waiting(live.id);
+    const all = waiting === undefined ? text : `${text}\n\n${waiting.text}`;
+    if (live.proc.write({ type: "holt_tool_result", id, ok, text: all })) waiting?.given();
+  }
+
+  /**
+   * Another chat wrote to this one. A turn that runs is followed by one that gives it to the
+   * agent. A chat with nothing to do starts one only for an answer to what it wrote itself, so
+   * nobody but the owner puts a resting chat to work.
+   */
+  peerWrote(sessionId: string, answer: boolean): void {
+    const live = this.live.get(sessionId);
+    if (live === undefined || live.dead || live.stopping || live.held) return;
+    if (!answer && !this.occupied(live)) return;
+    live.peerTurn = true;
+    this.advance(live);
   }
 
   // --- the permission level ---------------------------------------------------
@@ -1414,8 +1454,7 @@ export class ChatService implements ChatBackend {
         this.options.attachments?.storedPathOf(live.id, attachmentId),
     });
     if (record === undefined) return text;
-    // A slash command must still begin the message.
-    return text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
+    return withRecord(text, record);
   }
 
   private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {
@@ -1429,11 +1468,14 @@ export class ChatService implements ChatBackend {
     const images = (attachments ?? [])
       .filter((att) => att.kind === "image")
       .map((att) => att.stored_path);
+    const waiting = this.options.peers?.().waiting(live.id);
+    const told = waiting === undefined ? body : withRecord(body, waiting.text);
     const sent = live.proc.write({
       type: "user_message",
-      text: this.withHandoff(live, body),
+      text: this.withHandoff(live, told),
       ...(images.length > 0 ? { images } : {}),
     });
+    if (sent) waiting?.given();
     this.broadcastStatus(live);
     return sent;
   }
@@ -1788,6 +1830,8 @@ export class ChatService implements ChatBackend {
       if (!live.dead) {
         live.stopRequested = live.working && !live.paused;
         live.pauseWanted = null;
+        live.held = true;
+        live.peerTurn = false;
         if (live.queue.length > 0) {
           live.queue.length = 0;
           this.tryWrite(live, "DELETE FROM chat_queue WHERE session_id = ?", [live.id]);
@@ -1851,6 +1895,7 @@ export class ChatService implements ChatBackend {
   /** A message of the owner's continues work that was paused, or was about to be. */
   private ownerWrote(live: Live): void {
     live.pauseWanted = null;
+    live.held = false;
     if (!live.paused) return;
     this.unpause(live, false);
     this.advance(live);

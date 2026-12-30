@@ -55,6 +55,7 @@ import {
 } from "./AttachmentComposer.js";
 import { DiffView } from "./DiffView.js";
 import { HelperRow, isHelperNote } from "./HelperRow.js";
+import { isPeerNote, PeerMessage } from "./PeerMessage.js";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -182,12 +183,13 @@ export function toItems(events: readonly StoredChatEvent[]): Item[] {
       } else {
         items.push({ kind: "tool", seq: stored.seq, use: undefined, result: event });
       }
-    } else if (event.type === "note" && event.session_id !== undefined) {
-      const started = helpers.get(event.session_id);
+    } else if (isHelperNote(stored)) {
+      const helper = stored.event.session_id;
+      const started = helpers.get(helper);
       if (started !== undefined) started.end = stored;
       else {
         const item: EventItem = { kind: "event", stored };
-        helpers.set(event.session_id, item);
+        helpers.set(helper, item);
         items.push(item);
       }
     } else if (event.type !== "status") {
@@ -244,7 +246,7 @@ function toolSummary(raw: string): string {
       const value = input[key];
       if (typeof value === "string" && value !== "") return oneLine(shortPath(value));
     }
-    for (const key of ["command", "pattern", "query", "url", "skill", "description"]) {
+    for (const key of ["command", "pattern", "query", "url", "skill", "description", "text"]) {
       const value = input[key];
       if (typeof value === "string" && value !== "") return oneLine(value);
     }
@@ -252,13 +254,15 @@ function toolSummary(raw: string): string {
   return oneLine(raw);
 }
 
+const HOLT_TOOLS: ReadonlyMap<string, string> = new Map([
+  ["delegate", "Helpers"],
+  ["project_chats", "Other chats"],
+]);
+
 /** `mcp__server__tool` reads as `server · tool`, and Holt's own tool as what it does. */
 const toolName = (name: string): string =>
-  name === "mcp__holt__delegate" || name === "delegate"
-    ? "Helpers"
-    : name.startsWith("mcp__")
-      ? name.slice(5).split("__").join(" · ")
-      : name;
+  HOLT_TOOLS.get(name.replace(/^mcp__holt__/, "")) ??
+  (name.startsWith("mcp__") ? name.slice(5).split("__").join(" · ") : name);
 
 const ToolRow = memo(function ToolRow({ tool }: { tool: Tool }) {
   const [open, setOpen] = useState(false);
@@ -437,6 +441,7 @@ const EventRow = memo(function EventRow({
 }) {
   switch (event.type) {
     case "note": {
+      if (isPeerNote(event)) return <PeerMessage note={event} />;
       const workEnded = parseWorkEndedNote(event.text);
       return (
         <div className="chat-note" role="note">

@@ -90,10 +90,5 @@ before this has none; one with Claude has them once it is continued. A runner th
 
 ## Chats that talk to each other
 
-This is another question from helpers, with other answers. A helper belongs to one chat and has
-one task. Two chats of the owner are equals, and neither may command the other. That work exists
-as a draft (#170): the chats of one project see a board of what each does and can write to each
-other. Its `project_chats` tool can move onto the same three lines above, which removes its own
-changes to the runner.
-
-Its scope stays as decided there: the same project only, and never a chat that may do more.
+That is another question, with other answers: see
+[Chats of one project](project-chats.md). It uses the same three lines.
