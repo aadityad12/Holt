@@ -11,6 +11,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/build-release.sh"
+      - "deploy/get-holt.sh"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
   workflow_dispatch:
@@ -57,6 +58,7 @@ jobs:
           app=$(echo "$RUNNER_TEMP"/holt-*-linux-x64)
           test "v$(cat "$app/RELEASE")" = "v$(node -p "require('$app/server/package.json').version")"
           test -x "$app/deploy/install.sh" && test -x "$app/deploy/upgrade.sh" && test -x "$app/deploy/uninstall.sh"
+          test -x "$app/deploy/setup.sh"
           test ! -e "$app/deploy/tests" && test ! -e "$app/.git"
           grep -q '<div id="root">' "$app/web/dist/index.html"
           run=$RUNNER_TEMP/run && mkdir -p "$run/data" "$run/credentials"
@@ -73,6 +75,13 @@ jobs:
           backup=$(node "$app/server/dist/cli.js" backup)
           test "$(stat -c %a "$backup")" = 600
           node "$app/server/dist/cli.js" restore "$backup"
+
+      # The downloader goes next to the release, and gets it from this repository.
+      - name: Add get-holt.sh
+        run: |
+          sed "s|^DEFAULT_REPO=''\$|DEFAULT_REPO='$GITHUB_REPOSITORY'|" deploy/get-holt.sh >release/get-holt.sh
+          grep -qxF "DEFAULT_REPO='$GITHUB_REPOSITORY'" release/get-holt.sh
+          bash release/get-holt.sh --version 0.0.0 --dry-run
 
       - uses: actions/upload-artifact@v7
         with:

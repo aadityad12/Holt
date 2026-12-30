@@ -732,6 +732,10 @@ ssh_non_tailnet_peers() {
 }
 
 step_firewall() {
+  if [[ ${HOLT_SKIP_FIREWALL:-no} == yes ]]; then
+    skipped "firewall skipped as requested: run deploy/setup.sh again to turn it on"
+    return
+  fi
   if ! tailscale_running || ! ip link show tailscale0 >/dev/null 2>&1; then
     skipped "firewall not turned on because Tailscale is not up (it would lock you out)"
     return
