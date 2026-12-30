@@ -161,7 +161,7 @@ export function CodeEditor({
   onSelect,
 }: {
   path: string;
-  buffer: FileBuffer;
+  buffer: Pick<FileBuffer, "text" | "edit" | "save" | "subscribe" | "readOnly" | "remoteChanges">;
   kept: Map<string, KeptView>;
   /** The line to show. */
   goTo: { line: number | null } | null;

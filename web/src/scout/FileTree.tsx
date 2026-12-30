@@ -96,7 +96,7 @@ export function FileTree({
 }: {
   paths: readonly string[];
   cut: boolean;
-  changes: readonly ChangeFile[];
+  changes: readonly Pick<ChangeFile, "path" | "status">[];
   active: string | null;
   onOpen: (path: string) => void;
 }) {
