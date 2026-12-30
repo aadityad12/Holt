@@ -52,6 +52,7 @@ const ROUTES = [
   "GET /api/chat/attachments/:id",
   "GET /api/chat/models",
   "GET /api/devices",
+  "GET /api/devices/pairing-codes/:id",
   "GET /api/evaluations",
   "GET /api/evaluations.csv",
   "GET /api/evaluations/experiments",

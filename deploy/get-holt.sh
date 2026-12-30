@@ -14,6 +14,7 @@ umask 077
 # The repository to download from, as owner/name. The release workflow writes it into
 # the copy on the releases page (.github/workflows/release.yml).
 DEFAULT_REPO=''
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 
 usage() {
   cat <<'EOF'
@@ -43,14 +44,43 @@ say() { printf 'get-holt: %s\n' "$*"; }
 WORK=''
 cleanup() { [[ -z $WORK ]] || rm -rf "$WORK"; }
 
-# fetch URL FILE: over https only, also after a redirect
+# fetch URL FILE: over https only, also after a redirect. Ubuntu Desktop comes without curl.
+# Its wget is no way out: with --https-only it still follows a redirect to plain http.
 fetch() {
   if command -v curl >/dev/null; then
-    curl -fsSL --proto '=https' --retry 3 -o "$2" "$1"
-  elif command -v wget >/dev/null; then
-    wget -q --https-only -O "$2" "$1"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$2" "$1"
+  elif [[ -x /usr/bin/python3 ]]; then
+    /usr/bin/python3 -I - "$1" "$2" <<'PY'
+import shutil
+import sys
+import urllib.parse
+import urllib.request
+
+
+def https_only(url):
+    if urllib.parse.urlsplit(url).scheme != "https":
+        sys.exit("refused, as it is not https: " + url)
+
+
+class Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        https_only(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+url, path = sys.argv[1:]
+https_only(url)
+try:
+    with urllib.request.build_opener(Redirects).open(url, timeout=60) as answer, open(path, "wb") as file:
+        shutil.copyfileobj(answer, file)
+        length = answer.headers.get("Content-Length")
+        if length and file.tell() != int(length):
+            sys.exit("the download was cut off")
+except OSError as error:
+    sys.exit("the download failed: " + str(error))
+PY
   else
-    die "needs curl or wget: sudo apt-get install -y curl"
+    die "needs curl or python3: sudo apt-get install -y curl"
   fi
 }
 
@@ -86,7 +116,11 @@ main() {
     --version | --repo | --dir | --resume-command)
       [[ -n ${2:-} ]] || die "$1 takes a value"
       case $1 in
-      --version) version=${2#v} ;;
+      --version)
+        version=${2#v}
+        # Here and not later, where an empty one means the latest release.
+        [[ $version =~ $VERSION_PATTERN ]] || die "--version: '$2' is not a version, such as 0.3.0"
+        ;;
       --repo) repo=$2 ;;
       --dir) dir=$2 ;;
       *) resume=$2 ;;
@@ -127,7 +161,7 @@ main() {
   trap 'exit 130' INT TERM HUP
   WORK=$(mktemp -d "$dir/holt-download.XXXXXX")
   [[ -n $version ]] || version=$(latest_version "$repo")
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "not a version: '$version'"
+  [[ $version =~ $VERSION_PATTERN ]] || die "not a version: '$version'"
 
   local name=holt-$version-linux-x64 url as_root=(sudo)
   url=https://github.com/$repo/releases/download/v$version

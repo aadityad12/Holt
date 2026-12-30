@@ -40,6 +40,8 @@ LOOPBACK = 'ESTAB 0 0 127.0.0.1:22 127.0.0.1:51234 users:(("sshd",pid=3,fd=4))'
 # A home network or a provider that uses Tailscale's range too: the peer looks like the
 # tailnet, but this end is not an address of tailscale0.
 CGNAT = 'ESTAB 0 0 100.70.0.10:22 100.70.0.20:51234 users:(("sshd",pid=4,fd=4))'
+# Tailscale SSH: no sshd, but tailscaled itself.
+TAILSCALE_SSH = 'ESTAB 0 0 100.64.0.1:22 100.64.0.2:51234 users:(("tailscaled",pid=5,fd=4))'
 SECRET = "https://sign-in.example/secret-code-1234"
 OWNER = getpass.getuser()
 
@@ -128,6 +130,9 @@ class SetupCase(unittest.TestCase):
         self.bin.mkdir()
         for name, body in STUBS.items():
             self.executable(self.bin / name, f'echo "{name} $*" >>"$S/calls"\n{body}')
+        # Not the real /proc, as the tests may themselves run over Tailscale SSH.
+        self.proc = self.tmp / "proc"
+        self.proc.mkdir()
         self.home = self.tmp / "home"
         self.home.mkdir(mode=0o700)
         self.put("calls", "")
@@ -168,6 +173,22 @@ class SetupCase(unittest.TestCase):
     def put(self, name: str, text: str) -> None:
         (self.state / name).write_text(text)
 
+    def process(self, pid: str, name: str, parent: int, terminal: int = 0, owner: int = 0,
+                program: str = "/usr/sbin/tailscaled") -> str:
+        """Shell lines that put a process into the stand-in for /proc. pid may be $$."""
+        folder = f'"$PROC_DIR"/{pid}'
+        return (f"mkdir -p {folder}; echo '{name}' >{folder}/comm\n"
+                f"echo {owner} >{folder}/owner; ln -sfn '{program}' {folder}/exe\n"
+                f"echo {pid} '({name}) S {parent} 7 7 {terminal} -1 0' >{folder}/stat\n")
+
+    def under(self, *names: str) -> str:
+        """This shell as the last of a chain of processes: names[0] is started by PID 1."""
+        lines, parent = "", 1
+        for number, name in enumerate(names):
+            lines += self.process(str(100 + number), name, parent)
+            parent = 100 + number
+        return lines + self.process("$$", "bash", parent, terminal=34816)
+
     def has(self, name: str) -> bool:
         return (self.state / name).exists()
 
@@ -184,7 +205,10 @@ class SetupCase(unittest.TestCase):
             f"CONFIG={self.tmp}/config.toml; MARKER={self.tmp}/install.conf; DATA_DIR={self.tmp}/data\n"
             f"UNIT_DIR={self.tmp}/units; UPGRADE_STATE={self.tmp}/upgrade-state; LOCK_FILE={self.tmp}/lock\n"
             f"SETUP_LOCK={self.tmp}/setup-lock; ROLLBACK_DIR={self.tmp}/rollback; UFW_FILES=({ufw_file})\n"
+            f"PROC_DIR={self.proc}; NTFY_TOPIC_FILE={self.tmp}/ntfy-topic; HOLT_COMMAND={self.bin}/holt\n"
             "TAILNET_POLL_SECONDS=0.1\n"
+            # Only root could make a folder of root's own in the stand-in for /proc.
+            'process_owner() { cat "$PROC_DIR/$1/owner" 2>/dev/null; }\n'
             "require_root_on_ubuntu() { :; }\nneed_space() { :; }\ncheck_network() { :; }\n"
             f"owner_home() {{ echo {self.home}; }}\n"
             f"RESUME='sudo again'; OWNER={OWNER}\n{body}\n"
@@ -228,13 +252,17 @@ class CommandLineTest(unittest.TestCase):
 
     def test_shares_its_rules_with_the_scripts_it_runs(self) -> None:
         for name in ("tailnet_or_local", "ssh_connections", "tailscale0_addresses", "through_tailscale",
-                     "ssh_non_tailnet_peers"):
+                     "process_owner", "is_tailscaled", "has_tailscale_ssh_session", "ssh_non_tailnet_peers",
+                     "ntfy_serve_state"):
             self.assertEqual(function(SETUP, name), function(PROVISION, name))
         for name in ("valid_login", "valid_user"):
             self.assertEqual(function(SETUP, name), function(INSTALL, name))
 
 
 class PreflightTest(SetupCase):
+    NTFY = {"TCP": {"8443": {"HTTPS": True}},
+            "Web": {"holt.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:2586"}}}}}
+
     def test_refuses_another_system_an_old_ubuntu_and_another_processor(self) -> None:
         # The check is install-common.sh's. os-release is read by the shell, so the values
         # are changed after the read. EUID is read-only and has to be left out.
@@ -316,6 +344,64 @@ class PreflightTest(SetupCase):
         self.put("serve", json.dumps(SERVED))
         self.assertEqual(self.run_setup("stage_preflight").returncode, 0)
 
+    def test_port_8443_in_use_stops_a_first_install_too(self) -> None:
+        def serve(proxy: str = "http://127.0.0.1:2586", path: str = "/", **more: object) -> dict[str, object]:
+            return {"TCP": {"8443": {"HTTPS": True}},
+                    "Web": {"holt.example.ts.net:8443": {"Handlers": {path: {"Proxy": proxy}}}}, **more}
+
+        for config, message in [
+            (serve("http://127.0.0.1:3000"), "https://holt.example.ts.net:8443/ -> http://127.0.0.1:3000"),
+            (serve(path="/other"), "https://holt.example.ts.net:8443/other -> http://127.0.0.1:2586"),
+            ({"TCP": {"8443": {"TCPForward": "127.0.0.1:22"}}}, "TCP port 8443 -> 127.0.0.1:22"),
+            ({"Foreground": {"x": serve("http://127.0.0.1:3000")}}, "-> http://127.0.0.1:3000"),
+            (serve(AllowFunnel={"holt.example.ts.net:8443": True}), "Tailscale Funnel"),
+        ]:
+            with self.subTest(message=message):
+                self.put("serve", json.dumps(config))
+                result = self.run_setup("stage_preflight")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Holt needs port 8443", result.stderr)
+                self.assertIn("Nothing was changed", result.stderr)
+                self.assertIn(message, result.stderr)
+        # Free, or ntfy's already, and whatever other ports do.
+        both = {"TCP": {**serve()["TCP"], **SERVED["TCP"]}, "Web": {**serve()["Web"], **SERVED["Web"]}}
+        for config in ({}, serve(), both, {"TCP": {"10000": {"TCPForward": "127.0.0.1:22"}}}):
+            self.put("serve", json.dumps(config))
+            result = self.run_setup("stage_preflight")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertRegex(result.stdout, r"port 443 +ok\nport 8443 +ok\n")
+
+    def test_a_port_conflict_is_only_reported_once_holt_is_there(self) -> None:
+        (self.tmp / "config.toml").write_text("")
+        (self.tmp / "install.conf").write_text("latex = no\n")
+        self.put("serve", json.dumps({"TCP": {"8443": {"TCPForward": "127.0.0.1:22"}}}))
+        result = self.run_setup("stage_preflight")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"port 8443 +needs you: it is already in use")
+        self.assertIn("WARNING: Holt needs port 8443", result.stderr)
+        self.assertIn("Setup leaves it as it is", result.stderr)
+        # Funnel is no more accepted for ntfy itself, and what cannot be read is not called ok.
+        self.put("serve", json.dumps({**self.NTFY, "AllowFunnel": {"holt.example.ts.net:8443": True}}))
+        result = self.run_setup("stage_preflight")
+        self.assertRegex(result.stdout, r"port 8443 +needs you: it is open to the whole internet")
+        self.assertIn("WARNING: Holt needs port 8443", result.stderr)
+        self.put("serve", "garbage")
+        self.assertRegex(self.run_setup("stage_preflight").stdout, r"port 8443 +unknown: .*leave this port as it is")
+
+    def test_the_ports_wait_for_a_signed_in_tailscale(self) -> None:
+        self.put("tailscale", json.dumps(tailscale_status(BackendState="NeedsLogin")))
+        result = self.run_setup("stage_preflight")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ports 443 and 8443", result.stdout)
+        self.assertEqual(self.calls("serve status"), [])
+
+    def test_says_when_it_is_connected_over_tailscale_ssh(self) -> None:
+        chain = self.under("tailscaled", "tailscaled", "bash", "sudo") + "stage_preflight"
+        self.assertRegex(self.run_setup(chain).stdout, r"ssh +connected over Tailscale SSH\n")
+        # An sshd connection from elsewhere still counts first.
+        self.put("ss", LAN)
+        self.assertIn("from 192.168.1.20, not known", self.run_setup(chain).stdout)
+
     def test_needs_a_login_user_that_is_not_root(self) -> None:
         for body, env in [("OWNER=", {"SUDO_USER": "root"}), ("OWNER=", {"SUDO_USER": ""}), ("OWNER=agent", {})]:
             with self.subTest(body=body, env=env):
@@ -395,6 +481,95 @@ class TailscaleTest(SetupCase):
         self.assertRegex(turned_on.stdout, r"https +ok")
 
 
+class TailscaleSshTest(SetupCase):
+    def found(self, setup: str = "", name: str = "has_tailscale_ssh_session", **env: str) -> str:
+        result = self.run_setup(f"{setup}if {name}; then echo yes; else echo no; fi", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        return result.stdout.strip()
+
+    def test_sees_tailscaled_among_the_ancestors_of_this_shell(self) -> None:
+        self.assertEqual(self.found(self.under("tailscaled", "tailscaled", "login", "bash", "sudo")), "yes")
+        self.assertEqual(self.found(self.under("tailscaled", "a name) S 1 (", "sudo")), "yes")
+        self.assertEqual(self.found(self.under("sshd", "sshd-session", "bash", "sudo")), "no")
+        self.assertEqual(self.found(self.under("not-tailscaled", "tailscaled-x", "bash")), "no")
+        self.assertEqual(self.found(), "no", "no /proc to read")
+        # A chain that never ends is given up.
+        self.assertEqual(self.found(self.process("$$", "bash", 200) + self.process("200", "a", 201)
+                                    + self.process("201", "b", 200)), "no")
+
+    def test_sees_a_connection_that_tailscaled_holds_on_port_22_of_tailscale0(self) -> None:
+        daemon = self.process("5", "tailscaled", 1)
+        v6 = 'ESTAB 0 0 [fd7a:115c:a1e0::1]:22 [fd7a:115c:a1e0::9]:5 users:(("tailscaled",pid=5,fd=4))'
+        for sockets, answer in [
+            (TAILSCALE_SSH, "yes"),
+            (f"{LAN}\n{v6}", "yes"),
+            (TAILNET, "no"),  # sshd's own, which ssh_tailnet_peers reports
+            (TAILSCALE_SSH.replace("100.64.0.1:22", "100.64.0.1:443"), "no"),
+            (TAILSCALE_SSH.replace("100.64.0.1:22", "100.70.0.10:22"), "no"),
+            (TAILSCALE_SSH.replace("100.64.0.1:22", "127.0.0.1:22"), "no"),
+            (TAILSCALE_SSH.replace("100.64.0.2", "192.168.1.20"), "no"),
+            (TAILSCALE_SSH.replace("ESTAB", "TIME-WAIT"), "no"),
+        ]:
+            with self.subTest(sockets=sockets):
+                self.put("ss", sockets)
+                self.assertEqual(self.found(daemon), answer)
+        # Without the addresses of tailscale0 there is no proof.
+        self.put("ss", TAILSCALE_SSH)
+        self.put("ip", "")
+        self.assertEqual(self.found(daemon), "no")
+
+    def test_sees_a_terminal_that_another_tailscale_ssh_connection_opened(self) -> None:
+        daemon = self.process("50", "tailscaled", 1)
+        for name, terminal, parent, answer in [
+            ("login", 34817, 50, "yes"),
+            ("tailscaled", 34817, 50, "yes"),
+            ("iptables", 0, 50, "no"),  # a helper of tailscaled itself
+            ("bash", 34817, 1, "no"),
+        ]:
+            with self.subTest(name=name, terminal=terminal):
+                lines = daemon + self.process("60", name, parent, terminal)
+                self.assertEqual(self.found(lines, "tailscale_ssh_terminal"), answer)
+
+    def test_without_ss_this_shells_own_way_in_is_known(self) -> None:
+        self.put("ss-fails", "")
+        chain = self.under("tailscaled", "bash", "sudo")
+        self.assertEqual(self.found(chain), "yes")
+        # But not who else is connected, so that is never taken for nobody.
+        for setup in ("", chain):
+            self.assertEqual(self.run_setup(setup + "ssh_non_tailnet_peers").stdout, "unknown\n")
+        unattended = self.run_setup(chain + "YES=1; " + FirewallTest.BODY)
+        self.assertIn("FIREWALL=skipped", unattended.stdout, unattended.stderr)
+        self.assertEqual(self.calls("provision"), [])
+
+    def test_only_roots_own_tailscaled_counts(self) -> None:
+        """Any user can start a process with that name."""
+        for owner, program, answer in [
+            (0, "/usr/sbin/tailscaled", "yes"),
+            (0, "/usr/bin/tailscaled", "yes"),
+            (1000, "/usr/sbin/tailscaled", "no"),
+            (1000, "/home/sam/tailscaled", "no"),
+            (0, "/home/sam/tailscaled", "no"),
+            (0, "/usr/sbin/tailscaled-x", "no"),
+            (0, "", "no"),
+        ]:
+            with self.subTest(owner=owner, program=program):
+                daemon = self.process("5", "tailscaled", 1, owner=owner, program=program or "gone")
+                if not program:
+                    daemon += 'rm "$PROC_DIR/5/exe"\n'
+                self.put("ss", "")
+                self.assertEqual(self.found(daemon + self.process("$$", "bash", 5)), answer)
+                self.assertEqual(self.found(daemon + self.process("60", "login", 5, 34817), "tailscale_ssh_terminal"), answer)
+                # On the socket as well, there next to another holder of it.
+                self.put("ss", TAILSCALE_SSH.replace('(("tail', '(("x",pid=9,fd=3),("tail'))
+                self.assertEqual(self.found(daemon + self.process("$$", "bash", 1)), answer)
+
+    def test_reads_the_real_owner_of_a_process(self) -> None:
+        script = function(SETUP, "process_owner") + "PROC_DIR=/proc; process_owner $$; process_owner 1; process_owner none || echo no"
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+        self.assertEqual(result.stdout.split(), [str(os.geteuid()), str(os.stat("/proc/1").st_uid), "no"])
+
+
 class FirewallTest(SetupCase):
     BODY = 'stage_firewall; echo "FIREWALL=$FIREWALL confirmed=$FIREWALL_CONFIRMED"'
 
@@ -425,6 +600,29 @@ class FirewallTest(SetupCase):
             process.kill()
         self.assertIn("FIREWALL=on confirmed=1", out, err)
         self.assertIn(f"ssh {OWNER}@holt.example.ts.net", out)
+
+    def test_over_tailscale_ssh_it_does_not_wait_but_still_arms_the_rollback(self) -> None:
+        chain = self.under("tailscaled", "tailscaled", "bash", "sudo")
+        for sockets, confirmed in [("", 0), (LAN, 1)]:
+            with self.subTest(sockets=sockets):
+                self.put("ss", sockets)
+                self.put("calls", "")
+                result = self.run_setup(chain + self.BODY, stdin="\n")
+                self.assertIn(f"FIREWALL=on confirmed={confirmed}", result.stdout, result.stderr)
+                self.order("systemd-run", "provision --only firewall", "systemctl stop holt-fw-rollback.timer")
+                (self.state / "ufw-on").unlink()
+                # Without a yes it goes back.
+                result = self.run_setup(chain + self.BODY, stdin="n\n")
+                self.assertIn("FIREWALL=skipped confirmed=0", result.stdout, result.stderr)
+                self.assertFalse(self.has("ufw-on"))
+
+    def test_from_the_lan_a_second_terminal_over_tailscale_ssh_ends_the_wait(self) -> None:
+        self.put("ss", LAN)
+        lines = (self.process("50", "tailscaled", 1) + self.process("60", "login", 50, terminal=34817))
+        result = self.run_setup(lines + self.BODY, stdin="\n")
+        self.assertRegex(result.stdout, r"ssh over tailscale +works", result.stderr)
+        self.assertIn("FIREWALL=on confirmed=1", result.stdout)
+        self.order("systemd-run", "provision --only firewall")
 
     def test_arms_the_rollback_before_and_cancels_it_after_the_answer(self) -> None:
         self.put("ss", LAN)
@@ -790,6 +988,63 @@ class FinishTest(SetupCase):
         self.assertEqual(self.calls("holt-admin"), ["sudo -u holt holt-admin pair --qr"])
 
 
+    def test_offers_phone_notifications_only_when_somebody_can_answer(self) -> None:
+        self.executable(self.bin / "holt", 'echo "holt $*" >>"$S/calls"; [[ ! -e $S/holt-fails ]]')
+        body = "offer_notifications; echo went-on"
+        result = self.run_setup(body, stdin="y\n")
+        self.assertEqual(result.stdout, "went-on\n", "ntfy is not set up")
+        (self.tmp / "ntfy-topic").write_text("holt-0123456789abcdef\n")
+        self.assertEqual(self.run_setup("YES=1; " + body).stdout, "went-on\n")
+        self.assertIn("went-on", self.run_setup(body, stdin="\n").stdout)
+        self.assertEqual(self.calls("holt notifications"), [])
+        self.assertIn("went-on", self.run_setup(body, stdin="y\n").stdout)
+        self.assertEqual(self.calls("holt notifications"), ["holt notifications"])
+        self.put("holt-fails", "")
+        failed = self.run_setup(body, stdin="y\n")
+        self.assertIn("To try again: holt notifications", failed.stdout)
+        self.assertIn("went-on", failed.stdout)
+
+    def test_a_port_of_something_else_is_left_to_do_and_no_password_is_sent_there(self) -> None:
+        self.executable(self.bin / "holt", 'echo "holt $*" >>"$S/calls"')
+        (self.tmp / "ntfy-topic").write_text("holt-0123456789abcdef\n")
+        ntfy = PreflightTest.NTFY
+        other = json.loads(json.dumps(ntfy).replace(":2586", ":3000"))
+        for serve, message in [(other, "http://127.0.0.1:3000"),
+                               ({**ntfy, "AllowFunnel": {"holt.example.ts.net:8443": True}}, "Tailscale Funnel")]:
+            for yes in ("", "YES=1; "):
+                with self.subTest(message=message, yes=yes):
+                    self.put("serve", json.dumps(serve))
+                    result = self.run_setup(yes + "offer_notifications; summary", stdin="y\n")
+                    self.assertIn("== Almost done ==", result.stdout, result.stderr)
+                    self.assertIn(message, result.stdout)
+        self.assertEqual(self.calls("holt notifications"), [])
+        self.put("serve", json.dumps(ntfy))
+        self.run_setup("offer_notifications", stdin="y\n")
+        self.assertEqual(self.calls("holt notifications"), ["holt notifications"])
+
+    def test_the_notifications_come_from_the_release_when_the_command_is_not_installed(self) -> None:
+        (self.tmp / "ntfy-topic").write_text("holt-0123456789abcdef\n")
+        (self.release / "deploy" / "files").mkdir()
+        self.executable(self.release / "deploy" / "files" / "holt", 'echo "release holt $*" >>"$S/calls"')
+        self.run_setup("offer_notifications", stdin="y\n")
+        self.assertEqual(self.calls("release holt"), ["release holt notifications"])
+
+    def test_ctrl_c_in_the_notifications_goes_on_to_the_summary(self) -> None:
+        (self.tmp / "ntfy-topic").write_text("holt-0123456789abcdef\n")
+        # Ctrl-C reaches both this command and setup.sh, as they share the terminal.
+        self.executable(self.bin / "holt", "kill -INT $PPID; kill -INT $$; sleep 5")
+        result = self.run_setup("trap on_stop INT; offer_notifications; summary; trap -p INT", stdin="y\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("== Holt is ready ==", result.stdout)
+        self.assertIn("trap -- 'on_stop' SIGINT", result.stdout)
+
+    def test_the_summary_names_the_short_commands(self) -> None:
+        text = self.run_setup("LATEX=no; summary").stdout
+        for command in ("holt doctor", "holt pair", "holt notifications", "holt add latex", "holt help"):
+            self.assertIn(f"    {command} ", text)
+        self.assertNotIn("holt add latex", self.run_setup("LATEX=yes; summary").stdout)
+
+
 class WholeSetupTest(SetupCase):
     def in_terminal(self, answers: str, *args: str) -> tuple[int, str, str]:
         """setup.sh's main, with a real terminal as its input."""
@@ -978,6 +1233,10 @@ class GetHoltTest(unittest.TestCase):
         self.assertIn("you/fork", self.get("--dry-run", "--version", "0.3.0", script=alone, HOLT_REPO="you/fork").stdout)
         # In a checkout or a release, the unit file next to it names the project.
         self.assertIn("github.com/", self.get("--dry-run", "--version", "0.3.0").stdout)
+        for bad in ("v", "latest", "0.3", "vv0.3.0"):
+            result = self.get("--repo", "you/Holt", "--version", bad, "--dry-run")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"--version: '{bad}' is not a version", result.stderr)
         for bad in ("you", "you/..", "you/a b", "../x"):
             self.assertEqual(self.get("--repo", bad, "--dry-run").returncode, 1)
 
@@ -1136,7 +1395,7 @@ cd {self.far} && PATH={self.tmp}/far-bin:/usr/bin:/bin exec sh -c "${{args[1]}}"
         result = self.remote("me@box", "--release", "v0.3.0", "--", "--no-latex", script=here / "remote-setup.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(self.log.read_text(), r"tty=yes [^\n]*\nget-holt \[--repo\] \[you/Holt\] \[--version\] \[0\.3\.0\] "
-                                               r"\[--resume-command\] \[[^\]]*\] \[--no-latex\]")
+                                               r"\[--resume-command\] \[[^\]]*\] \[--\] \[--no-latex\]")
 
     def test_the_source_is_sent_without_what_git_ignores(self) -> None:
         here = self.tmp / "checkout"

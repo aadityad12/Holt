@@ -72,7 +72,14 @@ signing keys yet.
 
 ### From your laptop
 
-In a checkout of Holt on Linux or macOS:
+From Linux or macOS, with no clone:
+
+```bash
+curl -fsSL https://github.com/aadityad12/Holt/releases/latest/download/remote-setup.sh | bash -s -- you@machine
+```
+
+The release's `remote-setup.sh` also works as a downloaded file
+(`bash remote-setup.sh you@machine`). In a checkout, run it directly:
 
 ```bash
 deploy/remote-setup.sh you@machine
@@ -81,13 +88,17 @@ deploy/remote-setup.sh you@machine -- --latex    # setup.sh options go after --
 
 `you@machine` is your own user there, or a name from `~/.ssh/config`. The script
 uses your system's `ssh` and keys, checks the machine before it sends anything,
-and runs setup in your terminal. It downloads the latest release on the machine
-unless you choose one of these:
+and runs setup in your terminal. Without a `get-holt.sh` beside it, the machine
+downloads that file from the release itself (with `curl` or Python, over HTTPS
+only). It installs the latest release unless you choose one of these:
 
-- `--release <version>` for a particular release;
+- `--release <version>` (or `--version`) for a particular release;
 - `--archive <holt-...-linux-x64.tar.gz>` to send a release file from your laptop;
 - `--from-source` to send this checkout and build it on the machine (Ubuntu 24.04
   only). Files that git ignores are not sent.
+
+`--repo <owner/name>` takes the release from another repository, and `--dry-run`
+shows what would be done over SSH and does nothing.
 
 ### From an unpacked release or a checkout
 
@@ -99,18 +110,50 @@ sudo deploy/setup.sh                             # a checkout, Ubuntu 24.04
 ### What setup asks and does
 
 It checks the machine without changing it, shows its plan and waits for Enter.
+When Tailscale is already signed in, the checks include ports 443 (Holt) and 8443
+(phone alerts) in Tailscale Serve: on a first install, something else on either
+one, or Funnel, stops setup before anything changes.
 Then it signs the machine in to Tailscale if needed, confirms the login that may
 open Holt, checks for HTTPS certificates and turns on the
 [firewall](#the-firewall). The install then runs by itself. At the end it helps you
 sign in to Claude Code or Codex, offers `chmod 700` on your home folder if the
-agents can look into it, runs `verify-boundary.sh` and shows a pairing code with a
-QR code. It ends with a list of anything still to do.
+agents can look into it, runs `verify-boundary.sh`, shows a pairing code with a
+QR code and offers to set up [phone notifications](#the-holt-command). It ends with a list of anything still to do.
 
 `setup.sh` takes `--tailscale-login`, `--owner`, `--latex`, `--no-latex`,
 `--scout`, `--owner-shell`, `--adopt` and `--yes`; `--help` explains each. `--yes`
 asks nothing and takes the default answers, which includes closing your home
 folder. It needs a machine that is signed in to Tailscale already, and leaves
 provider sign-in and pairing on the list for you.
+
+## The `holt` command
+
+The install puts `/usr/local/bin/holt` on the machine. Run it as your own user. It
+holds no rights of its own and runs each job through `sudo`.
+
+| Command                                        | What it does                                                       |
+| ---------------------------------------------- | ------------------------------------------------------------------ |
+| `holt setup`                                   | Guided setup again, or go on with one that stopped                 |
+| `holt doctor`                                  | `holt-admin check`, `verify-boundary.sh` and the provider sign-ins |
+| `holt status`                                  | The `holt` service and `tailscale serve status`                    |
+| `holt logs`                                    | The last 50 lines of the log; takes `journalctl` options           |
+| `holt pair`                                    | A pairing code, with a QR code on a terminal                       |
+| `holt sessions`                                | List the paired devices                                            |
+| `holt revoke <id>` or `--all`                  | Sign a device out                                                  |
+| `holt providers`                               | Which providers are signed in                                      |
+| `holt providers login <claude\|codex\|gemini>` | Sign in, as the `agent` user                                       |
+| `holt notifications`                           | Set up alerts on your phone                                        |
+| `holt add latex`                               | Add the LaTeX compiler                                             |
+| `holt upgrade <release file>`                  | Change to another version ([upgrade.md](upgrade.md))               |
+| `holt help`                                    | This list                                                          |
+
+Run `holt doctor` without `sudo`: as root it skips the boundary checks.
+
+`holt notifications` prints the ntfy server URL, the topic, the username `phone`,
+the steps for Android and iPhone, and a QR code in the terminal. The QR code holds
+the server and topic only: the password is in no QR code or URL. To see the
+password, pass `--show-password` or press Enter when asked at a terminal.
+`--no-qr` leaves the code out.
 
 ## Run `install.sh` yourself
 
@@ -189,7 +232,7 @@ Each of these needs you in a browser or at an account.
 2. **Sign your browser in.** On the machine:
 
    ```bash
-   sudo -u holt holt-admin pair --qr
+   holt pair
    ```
 
    On your laptop or phone, with Tailscale on, scan the QR code or open the
@@ -214,8 +257,8 @@ Each of these needs you in a browser or at an account.
    turn on. [troubleshooting.md](troubleshooting.md) explains the `FAIL` lines
    that are common on a new machine.
 
-Phone alerts are optional: [deploy/README.md, "Phone notifications
-(ntfy)"](../deploy/README.md#phone-notifications-ntfy) sets up the ntfy app.
+Phone alerts are optional: run `holt notifications`, or see [deploy/README.md,
+"Phone notifications (ntfy)"](../deploy/README.md#phone-notifications-ntfy).
 
 ## The firewall
 
@@ -225,14 +268,15 @@ the scripts do not do that without your word.
 
 - **Guided setup**, when you are connected from outside your tailnet, asks you to
   open a second connection with `ssh you@<machine>.<tailnet>.ts.net` and goes on
-  when it sees it. You can also say that you have a keyboard and screen on the
+  when it sees it, over OpenSSH or Tailscale SSH. You can also say that you have a keyboard and screen on the
   machine, or skip the firewall. Over an SSH connection, it then turns the
   firewall on for a 120-second trial and puts it back unless you confirm. With
   `--yes` there is nobody to ask: it runs no trial, and skips the firewall when you
   are connected from outside the tailnet unless `HOLT_FIREWALL_CONFIRMED=yes` is
   set.
 - **`install.sh` and `provision.sh`** leave the firewall off while an SSH
-  connection from outside the tailnet is open, and say so. After you have checked
+  connection from outside the tailnet is open, and say so. They recognize a
+  Tailscale SSH session as one that comes through Tailscale. After you have checked
   that SSH over Tailscale works, run:
 
   ```bash

@@ -63,6 +63,16 @@ export const createdPairingCodeSchema = z.strictObject({
 });
 export type CreatedPairingCodeDto = z.infer<typeof createdPairingCodeSchema>;
 
+/** Only the browser that created the code can ask how it ended. */
+export const PAIRING_CODE_STATUSES = ["pending", "redeemed", "expired", "cancelled"] as const;
+export const pairingCodeStatusSchema = z.strictObject({
+  id: z.number().int().positive(),
+  status: z.enum(PAIRING_CODE_STATUSES),
+  device_label: z.string().optional(),
+  session_id: z.number().int().positive().optional(),
+});
+export type PairingCodeStatusDto = z.infer<typeof pairingCodeStatusSchema>;
+
 /** `GET /api/setup`, and the answer to `PUT /api/setup`. */
 export const setupStatusSchema = z.strictObject({
   dismissed: z.boolean(),

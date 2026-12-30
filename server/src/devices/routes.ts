@@ -8,6 +8,7 @@ import {
   createdPairingCodeSchema,
   createPairingCodeRequestSchema,
   devicesResponseSchema,
+  pairingCodeStatusSchema,
   type CreatedPairingCodeDto,
   type DevicesResponseDto,
 } from "@holt/shared";
@@ -18,6 +19,7 @@ import {
   cancelPairingCode,
   createBrowserPairingCode,
   FULL_GRANT,
+  getBrowserPairingCodeStatus,
   type BrowserCodeError,
   type PairingGrant,
 } from "../auth/pairing.js";
@@ -120,6 +122,20 @@ export function registerDeviceRoutes(api: FastifyInstance, deps: DeviceRouteDepe
     };
     return reply.code(201).send(createdPairingCodeSchema.parse(body));
   });
+
+  api.get<{ Params: { id: string } }>(
+    "/devices/pairing-codes/:id",
+    read,
+    async (request, reply) => {
+      const { id } = request.params;
+      const status = ID.test(id)
+        ? getBrowserPairingCodeStatus(deps.db, Number(id), signedIn(request).id, now())
+        : undefined;
+      return status === undefined
+        ? reply.code(404).send({ error: "not_found" })
+        : pairingCodeStatusSchema.parse(status);
+    },
+  );
 
   api.delete<{ Params: { id: string } }>(
     "/devices/pairing-codes/:id",

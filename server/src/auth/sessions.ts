@@ -224,12 +224,14 @@ export function revokeSessionTree(db: Db, id: number, nowMs: number): number[] {
       const now = iso(nowMs);
       const revoke = db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?");
       // Marked used, not deleted: it can never be redeemed, and still counts for the hourly limit.
+      // One that has expired cannot be redeemed either, and stays "expired".
       const useUp = db.prepare(
-        "UPDATE pairing_codes SET used_at = ? WHERE created_by_session = ? AND used_at IS NULL",
+        "UPDATE pairing_codes SET used_at = ?, cancelled_at = ? " +
+          "WHERE created_by_session = ? AND used_at IS NULL AND expires_at > ?",
       );
       for (const revoked of tree) {
         revoke.run(now, revoked);
-        useUp.run(now, revoked);
+        useUp.run(now, now, revoked, now);
       }
       return tree;
     })
@@ -250,9 +252,9 @@ export function revokeAllSessions(db: Db, nowMs: number): number {
       db.prepare("UPDATE sessions SET revoked_at = ? WHERE revoked_at IS NULL").run(now);
       // Codes printed on the box stay valid: they belong to no session.
       db.prepare(
-        "UPDATE pairing_codes SET used_at = ? " +
-          "WHERE created_by_session IS NOT NULL AND used_at IS NULL",
-      ).run(now);
+        "UPDATE pairing_codes SET used_at = ?, cancelled_at = ? " +
+          "WHERE created_by_session IS NOT NULL AND used_at IS NULL AND expires_at > ?",
+      ).run(now, now, now);
       return live;
     })
     .immediate();

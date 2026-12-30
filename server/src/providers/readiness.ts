@@ -106,7 +106,11 @@ export class ProviderReadinessService {
   private readonly verifyRunner: VerifyRunner | undefined;
   private readonly now: () => number;
   private readonly answers = new Map<ProviderKind, ProbeAnswer>();
+  /** A handshake belongs to one configured provider, even when several use the same CLI. */
+  private readonly verified = new Map<string, ProbeAnswer>();
   private readonly running = new Map<ProviderKind, Promise<ProbeAnswer>>();
+  /** The check of each provider that is running now, for callers that come together. */
+  private readonly inFlightChecks = new Map<string, Promise<ProviderCheckResultDto>>();
   /** Providers whose CLI refused a chat although it says it is signed in. */
   private readonly expired = new Set<string>();
 
@@ -131,6 +135,7 @@ export class ProviderReadinessService {
   /** A check or a chat turn of this provider worked. */
   clearSignInExpired(provider: string): void {
     this.expired.delete(provider);
+    this.verified.delete(provider);
   }
 
   /**
@@ -141,12 +146,8 @@ export class ProviderReadinessService {
   unavailableReason(provider: string): string | undefined {
     const kind = this.kindOf(provider);
     if (kind === undefined) return undefined;
-    const answer = this.answers.get(kind);
-    const probed =
-      !this.standard(provider) || answer === undefined || !this.fresh(answer)
-        ? "unknown"
-        : answer.state;
-    return reasonFor(this.stateOf(provider, probed), kind);
+    const answer = this.cachedAnswer(provider, kind);
+    return reasonFor(this.stateOf(provider, answer?.state ?? "unknown"), kind);
   }
 
   /** Every chat provider that cannot be used, and why, for `ChatModelRegistry.providers()`. */
@@ -187,10 +188,21 @@ export class ProviderReadinessService {
   }
 
   /**
-   * Asks again, and where the CLI says it is signed in, runs the handshake check if
-   * there is one. The owner asking is also what lets an expired sign-in be tried again.
+   * Ask the CLI again and verify the sign-in unless the probe already ruled it out.
+   * Callers that come together share one check, because each one starts a process.
    */
   async check(provider: string): Promise<ProviderCheckResultDto> {
+    const shared = this.inFlightChecks.get(provider);
+    if (shared !== undefined) return shared;
+    // A tick later, so the entry is there before the check can end and remove it.
+    const running = Promise.resolve()
+      .then(() => this.runCheck(provider))
+      .finally(() => this.inFlightChecks.delete(provider));
+    this.inFlightChecks.set(provider, running);
+    return running;
+  }
+
+  private async runCheck(provider: string): Promise<ProviderCheckResultDto> {
     const started = this.now();
     const kind = this.kindOf(provider);
     const label =
@@ -209,7 +221,11 @@ export class ProviderReadinessService {
       ...(modelsCount === undefined ? {} : { models_count: modelsCount }),
     });
 
-    if (kind !== undefined && probed === "ready" && this.verifyRunner !== undefined) {
+    if (
+      kind !== undefined &&
+      (probed === "ready" || probed === "unknown") &&
+      this.verifyRunner !== undefined
+    ) {
       let verified: Awaited<ReturnType<VerifyRunner>>;
       try {
         verified = await this.verifyRunner(provider);
@@ -218,7 +234,9 @@ export class ProviderReadinessService {
       }
       // A failure is never reported as ready, whatever state came with it.
       const state = verified.ok ? "ready" : verified.state === "ready" ? "unknown" : verified.state;
-      if (state === "ready") this.expired.delete(provider);
+      this.verified.set(provider, { state, at: this.now() });
+      if (state === "ready" || state === "signed_out" || state === "unsupported_account")
+        this.expired.delete(provider);
       if (state === "sign_in_expired") this.expired.add(provider);
       return result(
         state,
@@ -256,21 +274,30 @@ export class ProviderReadinessService {
   }
 
   private stateOf(provider: string, probed: ProviderReadinessState): ProviderReadinessState {
-    // Signed out or not installed says more than an expired sign-in, and replaces it.
-    if (probed === "signed_out" || probed === "not_installed") {
+    if (probed === "signed_out" || probed === "not_installed" || probed === "unsupported_account") {
       this.expired.delete(provider);
       return probed;
     }
     return this.expired.has(provider) ? "sign_in_expired" : probed;
   }
 
+  private cachedAnswer(provider: string, kind: ProviderKind): ProbeAnswer | undefined {
+    const checked = this.verified.get(provider);
+    if (checked !== undefined && this.fresh(checked)) return checked;
+    const probe = this.standard(provider) ? this.answers.get(kind) : undefined;
+    return probe !== undefined && this.fresh(probe) ? probe : undefined;
+  }
+
   private async answerFor(provider: string, refresh: boolean): Promise<ProbeAnswer> {
     const kind = this.kindOf(provider);
+    if (refresh) this.verified.delete(provider);
+    else if (kind !== undefined) {
+      const cached = this.cachedAnswer(provider, kind);
+      if (cached !== undefined) return cached;
+    }
     if (kind === undefined || !this.standard(provider)) {
       return { state: "unknown", at: this.now() };
     }
-    const cached = this.answers.get(kind);
-    if (!refresh && cached !== undefined && this.fresh(cached)) return cached;
     const shared = this.running.get(kind);
     if (shared !== undefined) return shared;
     const asked = this.ask(kind);

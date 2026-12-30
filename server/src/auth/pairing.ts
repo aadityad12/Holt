@@ -1,3 +1,4 @@
+import type { PairingCodeStatusDto } from "@holt/shared";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import { newPairingCode, normalizePairingCode, PAIRING_CODE_LENGTH, sha256Hex } from "./codes.js";
@@ -227,8 +228,9 @@ export function createBrowserPairingCode(
       );
       // Marked used, not deleted, so replaced codes still count for the limit above.
       db.prepare(
-        "UPDATE pairing_codes SET used_at = ? WHERE created_by_session = ? AND used_at IS NULL",
-      ).run(now, issuer.id);
+        "UPDATE pairing_codes SET used_at = ?, cancelled_at = ? " +
+          "WHERE created_by_session = ? AND used_at IS NULL AND expires_at > ?",
+      ).run(now, now, issuer.id, now);
       const code = newPairingCode();
       const expiresAt = iso(nowMs + PAIRING_CODE_TTL_MS);
       const inserted = db
@@ -267,8 +269,8 @@ export function createBrowserPairingCode(
 
 /**
  * Ends an unused code that this session's browser made. Returns false, and
- * records nothing, when there is no such code. A code of another session, or of
- * the box, answers the same.
+ * records nothing, when there is no such code. A code that has expired, or is of
+ * another session or of the box, answers the same.
  */
 export function cancelPairingCode(
   db: Db,
@@ -278,12 +280,13 @@ export function cancelPairingCode(
   peer: string,
   nowMs: number = Date.now(),
 ): boolean {
+  const now = iso(nowMs);
   const cancelled = db
     .prepare(
-      "UPDATE pairing_codes SET used_at = ? " +
-        "WHERE id = ? AND created_by_session = ? AND used_at IS NULL",
+      "UPDATE pairing_codes SET used_at = ?, cancelled_at = ? " +
+        "WHERE id = ? AND created_by_session = ? AND used_at IS NULL AND expires_at > ?",
     )
-    .run(iso(nowMs), codeId, issuerSessionId);
+    .run(now, now, codeId, issuerSessionId, now);
   if (cancelled.changes === 0) {
     return false;
   }
@@ -297,6 +300,42 @@ export function cancelPairingCode(
     detail: { issuer_session_id: issuerSessionId },
   });
   return true;
+}
+
+/** Never reveal whether a code belongs to another session or was printed on the box. */
+export function getBrowserPairingCodeStatus(
+  db: Db,
+  codeId: number,
+  issuerSessionId: number,
+  nowMs: number,
+): PairingCodeStatusDto | undefined {
+  const row = db
+    .prepare(
+      "SELECT p.redeemed_session_id, p.cancelled_at, p.used_at, p.expires_at, s.device_label " +
+        "FROM pairing_codes p LEFT JOIN sessions s ON s.id = p.redeemed_session_id " +
+        "WHERE p.id = ? AND p.created_by_session = ?",
+    )
+    .get(codeId, issuerSessionId) as
+    | {
+        redeemed_session_id: number | null;
+        cancelled_at: string | null;
+        used_at: string | null;
+        expires_at: string;
+        device_label: string | null;
+      }
+    | undefined;
+  if (row === undefined) return undefined;
+  if (row.redeemed_session_id !== null) {
+    return {
+      id: codeId,
+      status: "redeemed",
+      session_id: row.redeemed_session_id,
+      ...(row.device_label ? { device_label: row.device_label } : {}),
+    };
+  }
+  // Revoking the issuing session also consumes its unused codes.
+  if (row.cancelled_at !== null || row.used_at !== null) return { id: codeId, status: "cancelled" };
+  return { id: codeId, status: Date.parse(row.expires_at) <= nowMs ? "expired" : "pending" };
 }
 
 export type RedeemResult =
@@ -379,14 +418,15 @@ export function redeemPairingCode(
   return db
     .transaction((): RedeemResult => {
       const now = iso(nowMs);
+      // The immediate transaction holds the write lock through the session insert and code update.
       const used = db
         .prepare(
-          "UPDATE pairing_codes SET used_at = ? " +
-            "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND scope = coalesce(?, scope) " +
-            "RETURNING scope, device_label, verified_at, created_by_session",
+          "SELECT id, scope, device_label, verified_at, created_by_session FROM pairing_codes " +
+            "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND scope = coalesce(?, scope)",
         )
-        .get(now, hash, now, expectedScope ?? null) as
+        .get(hash, now, expectedScope ?? null) as
         | {
+            id: number;
             scope: string;
             device_label: string | null;
             verified_at: string | null;
@@ -400,6 +440,11 @@ export function redeemPairingCode(
       if (used.created_by_session !== null) {
         const issuer = liveSession(db, used.created_by_session, nowMs);
         if (issuer === undefined || issuer.scope !== "full") {
+          db.prepare("UPDATE pairing_codes SET used_at = ?, cancelled_at = ? WHERE id = ?").run(
+            now,
+            now,
+            used.id,
+          );
           return { ok: false };
         }
         // Never "now": only the box makes a sign-in fresh.
@@ -411,6 +456,11 @@ export function redeemPairingCode(
           ? used.device_label
           : storableDeviceLabel(db, deviceLabel, normalized);
       const session = insertSession(db, storedLabel, nowMs, scope, origin);
+      db.prepare("UPDATE pairing_codes SET used_at = ?, redeemed_session_id = ? WHERE id = ?").run(
+        now,
+        session.id,
+        used.id,
+      );
       if (!record(session.id, storedLabel, scope)) {
         throw new Error("the audit log entry could not be written, so no session was created");
       }

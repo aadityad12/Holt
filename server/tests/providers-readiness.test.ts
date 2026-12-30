@@ -2,6 +2,10 @@
  * Whether a provider is ready: the cache and the shared probe, what an expired
  * sign-in does, that `unknown` never stops a chat, and the two routes.
  */
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   providerCheckResultSchema,
   providersStatusResponseSchema,
@@ -12,6 +16,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditEntry } from "../src/audit.js";
 import { ChatModelRegistry } from "../src/chat/models.js";
+import { createChatLauncher } from "../src/chat/process.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
 import {
@@ -21,7 +26,10 @@ import {
   type VerifyRunner,
 } from "../src/providers/readiness.js";
 import { registerProviderRoutes } from "../src/providers/routes.js";
+import { createProviderVerifier } from "../src/providers/verify.js";
 import { loadProviders } from "../src/sessions/providers.js";
+import { CHAT_SCRATCH_ROOT } from "../src/workspaces/agentctl.js";
+import { FakeChatLauncher } from "./chat-helpers.js";
 import { makeTempDir } from "./helpers.js";
 
 const provider = (...argv: string[]) => ({
@@ -73,7 +81,7 @@ function setup(
     if (found === undefined) throw new Error(`no status of ${name}`);
     return found;
   };
-  return { readiness, models, probe, answers, clock, statusOf };
+  return { readiness, models, providers, db, probe, answers, clock, statusOf };
 }
 
 describe("ProviderReadinessService", () => {
@@ -217,7 +225,7 @@ describe("ProviderReadinessService", () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it("runs the handshake check only for a CLI that says it is ready", async () => {
+  it("skips the handshake when the probe already ruled out the CLI", async () => {
     const verify = vi.fn<VerifyRunner>(async () => ({
       ok: true,
       state: "ready",
@@ -266,6 +274,313 @@ describe("ProviderReadinessService", () => {
     expect(await readiness.check("claude")).toMatchObject({ ok: false, state: "not_installed" });
     expect(verify).toHaveBeenCalledTimes(4);
   });
+
+  it("runs one handshake for checks of a provider that come together", async () => {
+    let finish: () => void = () => undefined;
+    const verify = vi.fn<VerifyRunner>(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ok: true, state: "ready", detail: "", modelsCount: 2 });
+        }),
+    );
+    const { readiness } = setup({}, verify);
+    const checks = [1, 2, 3, 4].map(() => readiness.check("claude"));
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(1));
+    // Also one that comes when the handshake already runs, but not one of another provider.
+    checks.push(readiness.check("claude"));
+    verify.mockResolvedValueOnce({ ok: false, state: "signed_out", detail: "No." });
+    expect((await readiness.check("codex")).state).toBe("signed_out");
+    expect(verify.mock.calls).toEqual([["claude"], ["codex"]]);
+    finish();
+    for (const result of await Promise.all(checks)) {
+      expect(result).toMatchObject({ provider: "claude", ok: true, models_count: 2 });
+    }
+
+    // A failure is shared too, and the next check starts again.
+    verify.mockRejectedValueOnce(new Error("private words"));
+    const failed = await Promise.all([readiness.check("claude"), readiness.check("claude")]);
+    expect(failed.map((result) => result.state)).toEqual(["unknown", "unknown"]);
+    expect(verify).toHaveBeenCalledTimes(3);
+    verify.mockResolvedValueOnce({ ok: true, state: "ready", detail: "" });
+    expect((await readiness.check("claude")).ok).toBe(true);
+    expect(verify).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a handshake result for this provider only and clears an expired sign-in on success", async () => {
+    const verify = vi.fn<VerifyRunner>(async () => ({ ok: true, state: "ready", detail: "" }));
+    const { readiness, statusOf, clock } = setup({ claude: "unknown" }, verify);
+    readiness.markSignInExpired("claude");
+    expect((await readiness.check("claude")).state).toBe("ready");
+    expect((await statusOf("claude")).state).toBe("ready");
+    for (const state of ["signed_out", "unsupported_account"] as const) {
+      verify.mockResolvedValueOnce({ ok: false, state, detail: "Cannot sign in." });
+      expect((await readiness.check("custom")).state).toBe(state);
+      expect((await statusOf("custom")).state).toBe(state);
+      expect(readiness.unavailableReason("custom")).toBeDefined();
+      expect((await statusOf("claude")).state).toBe("ready");
+    }
+    clock.now += PROBE_CACHE_MS;
+    expect((await statusOf("custom")).state).toBe("unknown");
+    expect((await statusOf("claude")).state).toBe("unknown");
+  });
+});
+
+describe("the no-prompt provider verifier", () => {
+  const secret = "private@example.com sk-test-never-reveal-this-value";
+
+  function verifier(timeoutMs?: number) {
+    const { models, providers, db } = setup();
+    const launcher = new FakeChatLauncher();
+    launcher.autoIdle = false;
+    const logger = { warn: vi.fn() };
+    const deleteScratch = vi.fn(async () => "deleted" as const);
+    const verify = createProviderVerifier({
+      models,
+      providers,
+      launcher,
+      logger,
+      agentctl: { deleteScratch },
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+    return { verify, launcher, models, providers, db, logger, deleteScratch };
+  }
+
+  it("checks the guarded runner in a new read-only scratch folder and saves only its catalog", async () => {
+    const { verify, launcher, models, providers, db, deleteScratch } = verifier();
+    const checked = verify("gemini");
+    const proc = launcher.last;
+    expect(proc.id).toMatch(/^holt-[0-9a-f]{8}$/);
+    expect(proc.dir).toBe(`${CHAT_SCRATCH_ROOT}/${proc.id}`);
+    expect(proc.config).toEqual({
+      provider: "gemini",
+      mode: "draft",
+      command: "agy",
+      args: [],
+      permission: "read",
+      env: { HOLT_SESSION_ID: proc.id },
+      verify: true,
+    });
+    const live = [{ id: "live", display_name: "Live", supported_efforts: ["high"] }];
+    proc.say("noise");
+    proc.say({ type: "models", provider: "gemini", models: live });
+    proc.say({ type: "models", provider: "codex", models: [...live, ...live] });
+    expect(proc.stopped).toBe(false);
+    proc.say({ type: "status", state: "idle" });
+    expect(await checked).toEqual({
+      ok: true,
+      state: "ready",
+      detail: "Gemini is signed in and ready.",
+      modelsCount: 1,
+    });
+    expect(proc.written).toEqual([]);
+    expect(proc.stopped).toBe(true);
+    expect(deleteScratch).toHaveBeenCalledWith(proc.id, false);
+    expect(models.findModel("gemini", "live")).toEqual(live[0]);
+    expect(new ChatModelRegistry(db, providers).findModel("gemini", "live")).toEqual(live[0]);
+    expect(models.findModel("codex", "live")).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "claude",
+      "Claude is not signed in on this server.",
+      "signed_out",
+      "Claude is not signed in on this server.",
+    ],
+    [
+      "codex",
+      "Codex is signed in with something other than a ChatGPT account. Holt chats use the ChatGPT sign-in only.",
+      "unsupported_account",
+      "Codex requires a ChatGPT account sign-in.",
+    ],
+    [
+      "codex",
+      "Codex is signed in with an API key.",
+      "unsupported_account",
+      "Codex requires a ChatGPT account sign-in.",
+    ],
+    ["gemini", "CLI failed", "unknown", "Gemini check timed out or did not complete."],
+  ])("maps %s error %s to a fixed response", async (name, message, state, detail) => {
+    const { verify, launcher, logger } = verifier();
+    const checked = verify(name);
+    const proc = launcher.last;
+    proc.stderr = secret;
+    proc.say({ type: "error", message: `${message} ${secret}` });
+    proc.say({ type: "status", state: "idle" });
+    expect(await checked).toEqual({ ok: false, state, detail });
+    expect(proc.written).toEqual([]);
+    expect(proc.stopped).toBe(true);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps no credential or email address of a catalog, in memory or in the database", async () => {
+    const { verify, launcher, models, providers, db } = verifier();
+    const email = "private@example.com";
+    const key = "sk-test-never-reveal-this-value";
+    const checked = verify("gemini");
+    const model = (id: string, more: object = {}) => ({
+      id,
+      display_name: id,
+      supported_efforts: ["high"],
+      ...more,
+    });
+    launcher.last.say({
+      type: "models",
+      provider: "gemini",
+      models: [
+        model("live", {
+          display_name: `Live (${email})`,
+          description: `For ${email} with ${key}.`,
+          account: email,
+        }),
+        model(key),
+        model("resolves-to-key", { resolved_model: key }),
+        model("resolves-to-email", { resolved_model: email }),
+        model("plain", { resolved_model: "gemini-4-neon" }),
+      ],
+    });
+    launcher.last.say({ type: "status", state: "idle" });
+    expect(await checked).toMatchObject({ ok: true, modelsCount: 2 });
+    const kept = [
+      model("live", {
+        display_name: "Live ([redacted])",
+        description: "For [redacted] with [redacted].",
+      }),
+      model("plain", { resolved_model: "gemini-4-neon" }),
+    ];
+    const listed = (registry: ChatModelRegistry) =>
+      registry.providers().find((entry) => entry.provider === "gemini")?.models;
+    expect(listed(models)).toEqual(kept);
+    const stored = () =>
+      db
+        .prepare("SELECT models_json FROM chat_provider_models WHERE provider = 'gemini'")
+        .pluck()
+        .get() as string;
+    expect(JSON.parse(stored())).toEqual(kept);
+
+    // A list with nothing to keep leaves the one before.
+    expect(models.updateCliModels("gemini", [{ ...kept[0]!, id: key } as never])).toBe(false);
+    expect(JSON.parse(stored())).toEqual(kept);
+
+    // One that an earlier version stored as it came is cleaned when it is read.
+    db.prepare("UPDATE chat_provider_models SET models_json = ?").run(
+      JSON.stringify([model(key), model("old", { display_name: email })]),
+    );
+    expect(listed(new ChatModelRegistry(db, providers))).toEqual([
+      model("old", { display_name: "[redacted]" }),
+    ]);
+  });
+
+  it.each(["stop", "deleteScratch"])("answers although %s hangs", async (step) => {
+    vi.useFakeTimers();
+    try {
+      const { verify, launcher, logger, deleteScratch } = verifier();
+      const checked = verify("claude");
+      let fail: (error: Error) => void = () => undefined;
+      const hung = new Promise<never>((_resolve, reject) => {
+        fail = reject;
+      });
+      const stop = vi.spyOn(launcher.last, "stop");
+      if (step === "stop") stop.mockReturnValue(hung);
+      else deleteScratch.mockReturnValue(hung);
+      const settled = vi.fn();
+      void checked.then(settled);
+      launcher.last.say({ type: "status", state: "idle" });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith({
+        ok: true,
+        state: "ready",
+        detail: "Claude is signed in and ready.",
+      });
+      // A failure after the answer is handled, and its text is not logged.
+      fail(new Error(secret));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("private");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["exit", "hang", "rejection", "throw"])(
+    "stops safely on %s without disclosing diagnostics",
+    async (failure) => {
+      const { verify, launcher, logger } = verifier(10);
+      if (failure === "throw")
+        vi.spyOn(launcher, "launch").mockImplementation(() => {
+          throw new Error(secret);
+        });
+      if (failure === "rejection") launcher.failStart = secret;
+      const checked = verify("claude");
+      if (failure === "exit") {
+        launcher.last.stderr = secret;
+        launcher.last.exit(1);
+      }
+      expect(await checked).toEqual({
+        ok: false,
+        state: "unknown",
+        detail: "Claude check timed out or did not complete.",
+      });
+      if (failure !== "throw") {
+        expect(launcher.last.stopped).toBe(true);
+        expect(launcher.last.written).toEqual([]);
+      }
+      expect(logger.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["none", "claude.ai"])(
+    "waits for the real runner's Claude account response (%s)",
+    async (tokenSource) => {
+      const { db } = setup();
+      const cwd = makeTempDir();
+      const command = join(cwd, "claude");
+      writeFileSync(
+        command,
+        `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const msg = JSON.parse(line);
+  if (msg.type !== "control_request") process.exit(1);
+  const response = { account: { tokenSource: ${JSON.stringify(tokenSource)} }, models: [{ value: "live" }] };
+  console.log(JSON.stringify({ type: "control_response", response: { request_id: msg.request_id, subtype: "success", response } }));
+});
+`,
+        { mode: 0o755 },
+      );
+      const providers = loadProviders({ claude: provider(command) });
+      const models = new ChatModelRegistry(db, providers);
+      const runner = fileURLToPath(new URL("../../agent-runner/runner.mjs", import.meta.url));
+      const launcher = createChatLauncher({
+        spawn: (_file, args) =>
+          spawn(process.execPath, [runner], {
+            cwd,
+            env: {
+              PATH: process.env.PATH,
+              HOME: cwd,
+              HOLT_SESSION_ID: args.at(-2),
+              HOLT_GENERAL_CHAT: "1",
+            },
+          }),
+      });
+      const verify = createProviderVerifier({
+        models,
+        providers,
+        launcher,
+        logger: { warn: vi.fn() },
+      });
+      const checked = await verify("claude");
+      if (tokenSource === "none") {
+        expect(checked).toMatchObject({ ok: false, state: "signed_out" });
+        expect(models.findModel("claude", "live")).toBeUndefined();
+      } else {
+        expect(checked).toMatchObject({ ok: true, state: "ready", modelsCount: 1 });
+        expect(models.findModel("claude", "live")).toBeDefined();
+      }
+    },
+  );
 });
 
 describe("the default probe", () => {

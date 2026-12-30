@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Sets Holt up on an Ubuntu machine from your laptop, over SSH:
+# Sets Holt up on an Ubuntu machine from your laptop, over SSH. With no checkout:
+#
+#     curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/remote-setup.sh | bash -s -- you@machine
+#
+# or from a checkout:
 #
 #     deploy/remote-setup.sh you@machine
 #
@@ -10,25 +14,39 @@
 # Runs on Linux and macOS, so it stays within what bash 3.2 and BSD tools know.
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+# The repository to download from, as owner/name. The release workflow writes it into
+# the copy on the releases page (.github/workflows/release.yml).
+DEFAULT_REPO=''
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+
+# The folder this script is in. Both stay empty when bash reads it from a pipe
+# (curl ... | bash), so no file of the current folder is taken for one that came with it.
+SCRIPT_DIR='' ROOT_DIR=''
+if [[ -f ${BASH_SOURCE[0]:-} ]]; then
+  SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  ROOT_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+fi
 # The folder on the machine, in the home of the user there. It is deleted at the end.
 REMOTE_DIR=.cache/holt-setup
 
 usage() {
   cat <<'EOF'
-usage: deploy/remote-setup.sh <user@host> [options] [-- <options of deploy/setup.sh>]
+usage: remote-setup.sh <user@host> [options] [-- <options of deploy/setup.sh>]
 
   <user@host>            your own login user on the machine, which can use sudo there.
                          A name from your ~/.ssh/config works too
   --release <version>    download this release on the machine (default: the latest one)
+  --version <version>    the same as --release
   --archive <tar.gz>     use this release file from your laptop
   --from-source          send this checkout, and build it on the machine (Ubuntu 24.04)
-  --repo <owner/name>    the GitHub repository the release comes from
+  --repo <owner/name>    the GitHub repository the release comes from (default:
+                         $HOLT_REPO, or the one this script came from)
+  --dry-run              show what would be done over SSH, and do nothing
   -h, --help             this text
 
 If the connection drops, run the same command again: it goes on where it stopped.
-Example: deploy/remote-setup.sh you@machine -- --latex
+Example: remote-setup.sh you@machine -- --latex
+Piped: curl -fsSL <release address>/remote-setup.sh | bash -s -- you@machine
 EOF
 }
 
@@ -50,22 +68,46 @@ in_sh() {
   printf '%s' "$line"
 }
 
-MODE=release TARGET='' VERSION='' ARCHIVE='' REPO=${HOLT_REPO:-}
+MODE=release TARGET='' VERSION='' ARCHIVE='' REPO=${HOLT_REPO:-} DRY_RUN=0
 SETUP_ARGS=()
 AGAIN=''
 CONTROL_DIR=''
 SSH=()
 
+check_repo() {
+  [[ $1 =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && $1 != */. && $1 != */.. ]] ||
+    die "--repo: '$1' is not a repository as owner/name"
+}
+
+# set_again ARGS...: the command that runs this again, however it was started
+set_again() {
+  local word from=${DEFAULT_REPO:-$REPO}
+  if [[ -n $SCRIPT_DIR ]]; then
+    AGAIN=$(printf '%q' "$0")
+    [[ $0 == */* && -x $0 ]] || AGAIN="bash $AGAIN"
+  elif [[ -n $from ]]; then
+    AGAIN="curl -fsSL https://github.com/$from/releases/latest/download/remote-setup.sh | bash -s --"
+  else
+    AGAIN='bash remote-setup.sh'
+  fi
+  for word in "$@"; do
+    [[ $word == --dry-run ]] || AGAIN="$AGAIN $(printf '%q' "$word")"
+  done
+}
+
 parse_arguments() {
-  local word chosen=0
-  AGAIN=$(printf '%q' "$0")
-  for word in "$@"; do AGAIN="$AGAIN $(printf '%q' "$word")"; done
+  local chosen=0
+  local all=("$@")
   while (($#)); do
     case $1 in
-    --release | --archive | --repo)
+    --release | --version | --archive | --repo)
       [[ -n ${2:-} ]] || die "$1 takes a value"
       case $1 in
-      --release) MODE=release VERSION=${2#v} chosen=$((chosen + 1)) ;;
+      --release | --version)
+        MODE=release VERSION=${2#v} chosen=$((chosen + 1))
+        # Here and not later, where an empty one means the latest release.
+        [[ -n $VERSION && $VERSION =~ $VERSION_PATTERN ]] || die "$1: '$2' is not a version, such as 0.3.0"
+        ;;
       --archive) MODE=archive ARCHIVE=$2 chosen=$((chosen + 1)) ;;
       *) REPO=$2 ;;
       esac
@@ -73,6 +115,10 @@ parse_arguments() {
       ;;
     --from-source)
       MODE=source chosen=$((chosen + 1))
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
       shift
       ;;
     -h | --help)
@@ -103,8 +149,8 @@ parse_arguments() {
   [[ $TARGET =~ ^([A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9._:][A-Za-z0-9._:-]*$ ]] ||
     die "'$TARGET' is not a machine as user@host"
   ((chosen <= 1)) || die "choose one of --release, --archive and --from-source"
-  [[ -z $VERSION || $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "--release: '$VERSION' is not a version"
-  [[ -z $REPO || $REPO =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || die "--repo: '$REPO' is not a repository as owner/name"
+  [[ -z $REPO ]] || check_repo "$REPO"
+  set_again ${all[@]+"${all[@]}"}
 }
 
 # --- on the laptop -----------------------------------------------------------
@@ -117,9 +163,19 @@ sha256_of() {
   fi
 }
 
+has_get_holt() { [[ -n $SCRIPT_DIR && -f $SCRIPT_DIR/get-holt.sh ]]; }
+
+# --repo or $HOLT_REPO, else the one written into this copy, else the unit file of
+# the checkout.
+resolve_repo() {
+  REPO=${REPO:-$DEFAULT_REPO}
+  [[ -z $REPO && -n $SCRIPT_DIR && -f $SCRIPT_DIR/systemd/holt.service ]] || return 0
+  REPO=$(sed -n 's|^Documentation=https://github\.com/||p' "$SCRIPT_DIR/systemd/holt.service" | head -n1)
+}
+
 check_what_to_send() {
   local name
-  command -v ssh >/dev/null || die "needs ssh on this computer"
+  ((DRY_RUN)) || command -v ssh >/dev/null || die "needs ssh on this computer"
   case $MODE in
   archive)
     name=$(basename "$ARCHIVE")
@@ -134,15 +190,15 @@ check_what_to_send() {
     fi
     ;;
   source)
-    if [[ ! -f $ROOT_DIR/scripts/build-release.sh ]] || ! git -C "$ROOT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
-      die "--from-source needs a git checkout of Holt, and $ROOT_DIR is none"
+    if [[ -z $ROOT_DIR || ! -f $ROOT_DIR/scripts/build-release.sh ]] ||
+      ! git -C "$ROOT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+      die "--from-source needs a git checkout of Holt, and ${ROOT_DIR:-a piped script} is none"
     fi
     ;;
   release)
-    # The address of the project, from the unit file that comes with this script.
-    [[ -n $REPO || ! -f $SCRIPT_DIR/systemd/holt.service ]] ||
-      REPO=$(sed -n 's|^Documentation=https://github\.com/||p' "$SCRIPT_DIR/systemd/holt.service" | head -n1)
-    [[ -f $SCRIPT_DIR/get-holt.sh ]] || die "$SCRIPT_DIR/get-holt.sh is missing"
+    resolve_repo
+    has_get_holt || [[ -n $REPO ]] || die "which repository is the release in? Add --repo <owner/name>"
+    [[ -z $REPO ]] || check_repo "$REPO"
     ;;
   esac
 }
@@ -156,9 +212,10 @@ open_ssh() {
     -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
 }
 
+# shellcheck disable=SC2317,SC2329 # the EXIT trap calls it
 cleanup() {
   [[ -n $CONTROL_DIR ]] || return 0
-  "${SSH[@]}" -O exit "$TARGET" >/dev/null 2>&1 || true
+  "${SSH[@]}" -O exit "$TARGET" </dev/null >/dev/null 2>&1 || true
   rm -rf "$CONTROL_DIR"
 }
 
@@ -260,32 +317,126 @@ stop_here() {
   exit 1
 }
 
-# Starts setup.sh in this terminal: -t gives it one there, for its questions, the
-# sign-in links and the QR codes.
-run_setup() {
-  local script status=0
-  local arguments=(--resume-command "$AGAIN" ${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"})
+get_holt_url() {
+  local path=latest/download
+  [[ -z $VERSION ]] || path=download/v$VERSION
+  printf 'https://github.com/%s/releases/%s/get-holt.sh' "$REPO" "$path"
+}
+
+# Without a get-holt.sh here, the machine downloads that of the release itself.
+# Ubuntu Desktop comes without curl. Its wget is no way out: with --https-only it still
+# follows a redirect to plain http. The Python part is that of get-holt.sh (a test compares them).
+# shellcheck disable=SC2016 # it expands on the machine, not here
+DOWNLOAD='umask 077; mkdir -p "$1" && cd "$1" || exit 1
+url=$2; shift 2
+if command -v curl >/dev/null; then curl -fsSL --proto "=https" --proto-redir "=https" --retry 3 -o get-holt.sh.part "$url"
+elif [ -x /usr/bin/python3 ]; then /usr/bin/python3 -I - "$url" get-holt.sh.part <<"PY"
+import shutil
+import sys
+import urllib.parse
+import urllib.request
+
+
+def https_only(url):
+    if urllib.parse.urlsplit(url).scheme != "https":
+        sys.exit("refused, as it is not https: " + url)
+
+
+class Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        https_only(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+url, path = sys.argv[1:]
+https_only(url)
+try:
+    with urllib.request.build_opener(Redirects).open(url, timeout=60) as answer, open(path, "wb") as file:
+        shutil.copyfileobj(answer, file)
+        length = answer.headers.get("Content-Length")
+        if length and file.tell() != int(length):
+            sys.exit("the download was cut off")
+except OSError as error:
+    sys.exit("the download failed: " + str(error))
+PY
+else echo "remote-setup: needs curl or python3 here: sudo apt-get install -y curl" >&2; false
+fi && mv get-holt.sh.part get-holt.sh || { echo "remote-setup: could not download $url" >&2; exit 1; }
+exec bash get-holt.sh "$@"'
+
+# The command line for the machine that starts setup.sh.
+remote_command() {
+  local script
+  local arguments=(--resume-command "$AGAIN")
+  # get-holt.sh reads its own options up to "--", so none of these can name another
+  # repository or version. setup.sh, which the other modes start, takes them as they are.
+  [[ $MODE != release ]] || arguments+=(--)
+  arguments+=(${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"})
   # shellcheck disable=SC2016 # these expand on the machine, not here
   case $MODE in
   release)
-    say "sending get-holt.sh, which downloads and checks the release there"
-    send "$SCRIPT_DIR/get-holt.sh" get-holt.sh
     [[ -z $VERSION ]] || arguments=(--version "$VERSION" "${arguments[@]}")
     [[ -z $REPO ]] || arguments=(--repo "$REPO" "${arguments[@]}")
-    script='cd "$1" && shift && exec bash get-holt.sh "$@"'
+    if has_get_holt; then
+      script='cd "$1" && shift && exec bash get-holt.sh "$@"'
+    else
+      script=$DOWNLOAD
+      arguments=("$(get_holt_url)" "${arguments[@]}")
+    fi
     ;;
   archive)
-    send_archive
     script='cd "$1/unpacked" && shift && if [ "$(id -u)" = 0 ]; then exec "$PWD/deploy/setup.sh" "$@"; else exec sudo "$PWD/deploy/setup.sh" "$@"; fi'
     ;;
   source)
-    send_source
     script='cd "$1/source" && shift && if [ "$(id -u)" = 0 ]; then exec "$PWD/deploy/setup.sh" "$@"; else exec sudo "$PWD/deploy/setup.sh" "$@"; fi'
     ;;
   esac
-  "${SSH[@]}" -t "$TARGET" "$(in_sh "$script" "$REMOTE_DIR" "${arguments[@]}")" || status=$?
+  in_sh "$script" "$REMOTE_DIR" "${arguments[@]}"
+}
+
+# Starts setup.sh in this terminal: -t gives it one there, for its questions, the
+# sign-in links and the QR codes.
+run_setup() {
+  local line status=0
+  case $MODE in
+  release)
+    if has_get_holt; then
+      say "sending get-holt.sh, which downloads and checks the release there"
+      send "$SCRIPT_DIR/get-holt.sh" get-holt.sh
+    else
+      say "$TARGET downloads get-holt.sh, which downloads and checks the release there"
+    fi
+    ;;
+  archive) send_archive ;;
+  source) send_source ;;
+  esac
+  line=$(remote_command)
+  # With "curl ... | bash", stdin is the pipe: what you type comes from the terminal.
+  # Opened to test it, as /dev/tty looks readable where there is no terminal.
+  if [[ ! -t 0 ]] && (: </dev/tty) 2>/dev/null; then
+    "${SSH[@]}" -t "$TARGET" "$line" </dev/tty || status=$?
+  else
+    "${SSH[@]}" -t "$TARGET" "$line" || status=$?
+  fi
   if ((status == 255)); then stop_here "the connection to $TARGET ended"; fi
   if ((status)); then stop_here "setup did not finish on $TARGET"; fi
+}
+
+show_plan() {
+  say "dry run: nothing is run, sent or changed"
+  say "would check over SSH that $TARGET runs Ubuntu 24.04 or newer on x86-64, with sudo"
+  case $MODE in
+  release)
+    if has_get_holt; then
+      say "would send $SCRIPT_DIR/get-holt.sh to $REMOTE_DIR in your home folder on $TARGET"
+    else
+      say "would have $TARGET download $(get_holt_url)"
+    fi
+    ;;
+  archive) say "would send $ARCHIVE to $TARGET, check it and unpack it" ;;
+  source) say "would send the checkout in $ROOT_DIR to $TARGET" ;;
+  esac
+  say "would then run this on $TARGET, in your terminal (ssh -t):"
+  printf '\n%s\n' "$(remote_command)"
 }
 
 # Prints https://<machine>.<tailnet>.ts.net, or nothing. Asked over the open connection.
@@ -301,6 +452,10 @@ main() {
   local url
   parse_arguments "$@"
   check_what_to_send
+  if ((DRY_RUN)); then
+    show_plan
+    return
+  fi
   trap cleanup EXIT
   trap 'show_again; exit 130' INT TERM HUP
   open_ssh
@@ -316,4 +471,6 @@ main() {
   fi
 }
 
-main "$@"
+# The last line, so a file that was cut off in the download does nothing. With exit on
+# the same line, bash reads no more of a pipe after main.
+main "$@"; exit

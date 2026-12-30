@@ -84,7 +84,17 @@ jobs:
         run: |
           sed "s|^DEFAULT_REPO=''\$|DEFAULT_REPO='$GITHUB_REPOSITORY'|" deploy/get-holt.sh >release/get-holt.sh
           grep -qxF "DEFAULT_REPO='$GITHUB_REPOSITORY'" release/get-holt.sh
+          chmod 0755 release/get-holt.sh
           bash release/get-holt.sh --version 0.0.0 --dry-run
+
+      # The same for the script that sets a machine up from a laptop, with no checkout.
+      - name: Add remote-setup.sh
+        run: |
+          sed "s|^DEFAULT_REPO=''\$|DEFAULT_REPO='$GITHUB_REPOSITORY'|" deploy/remote-setup.sh >release/remote-setup.sh
+          grep -qxF "DEFAULT_REPO='$GITHUB_REPOSITORY'" release/remote-setup.sh
+          chmod 0755 release/remote-setup.sh
+          bash release/remote-setup.sh --help >/dev/null
+          bash release/remote-setup.sh --dry-run --version 0.0.0 user@example.com >/dev/null
 
       - uses: actions/upload-artifact@v7
         with:

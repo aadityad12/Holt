@@ -5,6 +5,16 @@ after you fix it. This page covers what is not obvious from that message.
 
 ## Look first
 
+Run this first, as your own user (no `sudo`):
+
+```bash
+holt doctor
+```
+
+It runs `holt-admin check`, `verify-boundary.sh` and the provider sign-in checks.
+`holt status` and `holt logs` show the service and its log. Without the `holt`
+command (an older or unfinished install), use:
+
 ```bash
 systemctl status holt
 journalctl -u holt -n 50 -o cat     # the server's own log, one JSON line per event
@@ -60,16 +70,18 @@ the services of the machine.
    sudo HOLT_FIREWALL_CONFIRMED=yes /opt/holt/app/deploy/provision.sh --only firewall
    ```
 
-Setup looks for the connection in the sockets of OpenSSH (`sshd`). A session
-through Tailscale's own SSH feature does not show there, so setup keeps waiting:
-type `s`, and use the second command once you have checked that you can get in.
+Setup sees both OpenSSH connections over Tailscale and sessions of Tailscale's own
+SSH feature. If it still keeps waiting although you are logged in that way, type
+`s`, and use the second command once you have checked that you can get in.
 
 **"not confirmed" after the trial.** Setup put the firewall back as it was. Check
 step 1, then run it again.
 
 ### Port 443 is in use, or Funnel is on
 
-Holt is opened on port 443 of the machine's tailnet address. Setup and the
+Holt is opened on port 443 of the machine's tailnet address, and phone alerts on
+port 8443. When Tailscale is signed in, setup checks both before it installs
+anything. For 8443, follow the steps below with that port number. Setup and the
 installer never replace what is there, and never accept Tailscale Funnel, which
 opens a port to the whole internet. See what is there:
 
@@ -152,8 +164,10 @@ publishing its socket (see [Port 443](#port-443-is-in-use-or-funnel-is-on), and
 
 ## Providers
 
-**System → Providers** shows each chat provider, and **Check** asks again. Sign-in
-commands run on the host as the `agent` user:
+**System → Providers** shows each chat provider, and **Check** asks again. On the
+host, `holt providers` shows the same sign-in states and
+`holt providers login <claude|codex|gemini>` signs one in. Or run the sign-in
+commands as the `agent` user:
 
 ```bash
 sudo -u agent -i
@@ -198,7 +212,7 @@ who is behind such a device. Use another one, or stop it from offering routes an
 an exit node.
 
 **"That code did not work".** A code works once, for 5 minutes. Make a new one in
-**System → Devices**, or run `sudo -u holt holt-admin pair --qr` again. A code made
+**System → Devices**, or run `holt pair` again on the host. A code made
 in a browser also stops working when that browser is signed out, or when it makes a
 newer code.
 

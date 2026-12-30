@@ -20,6 +20,11 @@ ROOT_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 SETUP_LOCK=/run/holt-setup.lock
 AGENTCTL=/usr/local/libexec/holt/agentctl
 AGENT_HOME=/home/agent
+PROC_DIR=/proc
+HOLT_COMMAND=/usr/local/bin/holt
+NTFY_TOPIC_FILE=/etc/holt/ntfy-topic
+NTFY_PORT=2586
+NTFY_SERVE_PORT=8443
 AGENT_CLI_BIN=/opt/holt/agent-cli/bin
 DNS_PAGE=https://login.tailscale.com/admin/dns
 # What puts the firewall back when nobody confirms that they can still get in.
@@ -189,7 +194,7 @@ as_owner() {
 }
 
 # --- who is connected --------------------------------------------------------
-# All but ssh_tailnet_peers are provision.sh's, word for word (a test compares them), so
+# Up to ssh_non_tailnet_peers these are provision.sh's, word for word (a test compares them), so
 # that this script and step_firewall there never judge one connection differently.
 
 # tailnet_or_local ADDRESS: true for loopback and for the addresses Tailscale gives
@@ -227,11 +232,55 @@ through_tailscale() {
   [[ -z $3 || $here =~ ^127\.[0-9.]+$ || $here == ::1 || $'\n'$3$'\n' == *$'\n'"$here"$'\n'* ]]
 }
 
+# The user id that a process runs as. A function of its own, so that the tests can stand in for it.
+process_owner() { stat -c %u "$PROC_DIR/$1" 2>/dev/null; }
+
+# is_tailscaled PID: true for the system's own tailscaled. Any user can give a process that
+# name, so it must also run as root and from the place where the package puts it.
+is_tailscaled() {
+  [[ $1 =~ ^[0-9]+$ && $(cat "$PROC_DIR/$1/comm" 2>/dev/null) == tailscaled && $(process_owner "$1") == 0 ]] || return 1
+  case $(readlink "$PROC_DIR/$1/exe" 2>/dev/null) in
+  /usr/sbin/tailscaled | /usr/bin/tailscaled) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# True when this shell, or somebody else, is connected over Tailscale SSH. tailscaled
+# answers that itself, without sshd, so ssh_connections does not see it: this shell then
+# descends from tailscaled, or tailscaled holds a connection to port 22 of tailscale0.
+has_tailscale_ssh_session() {
+  local pid=$$ depth=0 stat own sockets here peer holder
+  while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1 && depth++ < 64)); do
+    ! is_tailscaled "$pid" || return 0
+    stat=$(cat "$PROC_DIR/$pid/stat" 2>/dev/null) || break
+    # "pid (name) state parent ...", and the name may hold spaces and brackets too.
+    read -r _ pid _ <<<"${stat##*) }"
+  done
+  own=$(tailscale0_addresses)
+  [[ -n $own ]] || return 1
+  sockets=$(ss -Htnp 2>/dev/null) || return 1
+  # One line for each process that calls itself tailscaled and holds the socket, with its id.
+  sockets=$(awk '$1 == "ESTAB" && $4 ~ /:22$/ {
+      rest = $0
+      while (match(rest, /\("tailscaled",pid=[0-9]+/)) {
+        print $4, $5, substr(rest, RSTART + 18, RLENGTH - 18)
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+    }' <<<"$sockets" |
+    sed -E 's/:[0-9]+( |$)/\1/g; s/[][]//g; s/%[^ ]*//g')
+  while read -r here peer holder; do
+    [[ -n $peer && $here != 127.* && $here != ::1 && ${here,,} != ::ffff:127.* ]] || continue
+    ! through_tailscale "$here" "$peer" "$own" || ! is_tailscaled "$holder" || return 0
+  done <<<"$sockets"
+  return 1
+}
+
 # Prints "unknown" when it cannot be told who is connected.
 ssh_non_tailnet_peers() {
   local connections own here peer
   if ! connections=$(ssh_connections); then
-    # Nothing to judge by is no proof that nobody is connected.
+    # Nothing to judge by is no proof that nobody is connected. That this shell came in over
+    # Tailscale SSH would not help: somebody else may still be connected from elsewhere.
     if [[ -z ${SSH_CONNECTION:-} ]]; then
       echo unknown
       return
@@ -257,6 +306,26 @@ ssh_tailnet_peers() {
       printf '%s\n' "$peer"
     fi
   done <<<"$connections" | sort -u
+}
+
+# True when somebody has a terminal here over Tailscale SSH, also one that this shell does
+# not descend from. Its processes are children of tailscaled with a terminal; the helpers
+# that tailscaled runs for itself have none.
+tailscale_ssh_terminal() {
+  local file line parent terminal
+  for file in "$PROC_DIR"/[0-9]*/stat; do
+    # Processes come and go while this looks at them.
+    { IFS= read -r line <"$file"; } 2>/dev/null || continue
+    read -r _ parent _ _ terminal _ <<<"${line##*) }"
+    [[ $terminal =~ ^-?[0-9]+$ && $terminal != 0 ]] || continue
+    ! is_tailscaled "$parent" || return 0
+  done
+  return 1
+}
+
+# True when somebody is in over Tailscale now, which proves that this way in works.
+way_in_over_tailscale() {
+  [[ -n $(ssh_tailnet_peers) ]] || has_tailscale_ssh_session || tailscale_ssh_terminal
 }
 
 # peers_text PEERS: the answer of ssh_non_tailnet_peers, for a sentence
@@ -322,30 +391,105 @@ check_source_build() {
   need_space "$ROOT_DIR" 1500 "Building Holt from source"
 }
 
-# Port 443 of the tailnet address is what Holt is opened at.
-check_port_443() {
-  local state
+# ntfy_serve_state DNS: what port $NTFY_SERVE_PORT of this machine's tailnet address does now.
+# As serve_state in install-common.sh does for port 443, and word for word the same in
+# setup.sh and provision.sh (a test compares them).
+#   ntfy            it hands / to ntfy on the tailnet only, and does nothing else
+#   free            nothing uses it
+#   funnel          it is open to the whole internet
+#   other <what>    something else uses it, alone or next to ntfy
+#   unknown         Tailscale did not say, so nothing may be changed
+ntfy_serve_state() {
+  local config
+  config=$(tailscale serve status --json 2>/dev/null) || {
+    echo unknown
+    return
+  }
+  /usr/bin/python3 -I -c '
+import json
+import sys
+
+dns, port, target = sys.argv[1:]
+
+
+def state(config):
+    # A "tailscale serve" without --bg keeps its settings apart, for as long as it runs.
+    running = [part or {} for part in (config.get("Foreground") or {}).values()]
+    configs = [config, *running]
+    if any(on and name.endswith(":" + port)
+           for part in configs for name, on in (part.get("AllowFunnel") or {}).items()):
+        return "funnel"
+    sites = tcp = 0
+    for part in configs:
+        for name, site in (part.get("Web") or {}).items():
+            if not name.endswith(":" + port):
+                continue
+            sites += 1
+            handlers = (site or {}).get("Handlers") or {}
+            for path, handler in handlers.items():
+                handler = handler or {}
+                if name != f"{dns}:{port}" or path != "/" or handler != {"Proxy": target}:
+                    what = handler.get("Proxy") or handler.get("Path") or "a fixed text"
+                    if name == f"{dns}:{port}" and path == "/" and what == target:
+                        what += " with more settings"
+                    return "other https://" + name + path + " -> " + what
+            if not handlers:
+                return "other https://" + name + " -> nothing"
+        entry = (part.get("TCP") or {}).get(port)
+        if entry is not None:
+            tcp += 1
+            if entry != {"HTTPS": True}:
+                return f"other TCP port {port} -> " + (entry.get("TCPForward") or "HTTP")
+    if not sites and not tcp:
+        return "free"
+    # What is left is ntfy alone, if both halves are there and stay when a terminal closes.
+    if any(port in (part.get("TCP") or {}) or
+           any(name.endswith(":" + port) for name in part.get("Web") or {}) for part in running):
+        return f"other port {port} -> a \"tailscale serve\" that runs in a terminal"
+    if not sites or not tcp:
+        return f"other port {port} -> an incomplete setting"
+    return "ntfy"
+
+
+try:
+    print("".join(c if c.isprintable() else "?" for c in state(json.loads(sys.stdin.read()) or {})))
+except (ValueError, AttributeError, TypeError):
+    print("unknown")
+' "$1" "$NTFY_SERVE_PORT" "http://127.0.0.1:$NTFY_PORT" <<<"$config"
+}
+
+# check_serve_port PORT STATE USE: stops a first install when something else has the port. With
+# Holt there already it warns, and later steps leave the port as it is.
+check_serve_port() {
+  local port=$1 state=$2 use=$3
+  case $state in
+  free | holt | ntfy)
+    report "port $port" ok
+    return
+    ;;
+  unknown)
+    report "port $port" "unknown: 'tailscale serve status' could not be read, so setup will leave this port as it is"
+    return
+    ;;
+  funnel) state="it is open to the whole internet through Tailscale Funnel, and Holt must never be" ;;
+  *) state="it is already in use by Tailscale: ${state#other }" ;;
+  esac
+  if [[ -f $CONFIG ]]; then
+    report "port $port" "needs you: $state"
+    say "WARNING: Holt needs port $port of this machine's Tailscale address for $use, and $state. Setup leaves it as it is, and $use will not work there until you free it (tailscale serve status) and run this again." >&2
+  else
+    die "Holt needs port $port of this machine's Tailscale address for $use, and $state. Free it first (tailscale serve status shows what is there), then run this again. Nothing was changed."
+  fi
+}
+
+# Both ports of the tailnet address that Holt uses, before anything is installed.
+check_serve_ports() {
   if ! tailscale_running; then
-    report "port 443" "free as far as can be told (Tailscale is not signed in yet)"
+    report "ports 443 and 8443" "free as far as can be told (Tailscale is not signed in yet)"
     return
   fi
-  state=$(serve_state "$(tailscale_field dns)")
-  case $state in
-  free | holt) report "port 443" ok ;;
-  unknown) report "port 443" "'tailscale serve status' could not be read: checked again later" ;;
-  *)
-    if [[ $state == funnel ]]; then
-      state="it is open to the whole internet through Tailscale Funnel, and Holt must never be"
-    else
-      state="it is already in use by Tailscale: ${state#other }"
-    fi
-    if [[ -f $CONFIG ]]; then
-      report "port 443" "needs you: $state"
-    else
-      die "Holt needs port 443 of this machine's Tailscale address, and $state. Free it first (tailscale serve status shows what is there), then run this again. Nothing was changed."
-    fi
-    ;;
-  esac
+  check_serve_port 443 "$(serve_state "$(tailscale_field dns)")" "its own page"
+  check_serve_port 8443 "$(ntfy_serve_state "$(tailscale_field dns)")" "phone alerts (ntfy)"
 }
 
 stage_preflight() {
@@ -385,11 +529,13 @@ stage_preflight() {
   else
     report memory "$memory MB"
   fi
-  check_port_443
+  check_serve_ports
   peers=$(ssh_non_tailnet_peers | paste -sd ' ')
   if [[ -n $peers ]]; then
     report ssh "from $(peers_text "$peers"), not known to be through Tailscale: the firewall step will ask you about it"
-  elif [[ -n $(ssh_tailnet_peers) ]]; then
+  elif has_tailscale_ssh_session; then
+    report ssh "connected over Tailscale SSH"
+  elif way_in_over_tailscale; then
     report ssh "through Tailscale"
   else
     report ssh "no SSH connection"
@@ -688,7 +834,7 @@ and leave it open. Setup goes on by itself when it sees that connection.
 
 EOF
   while :; do
-    if [[ -n $(ssh_tailnet_peers) ]]; then
+    if way_in_over_tailscale; then
       report "ssh over tailscale" "works"
       FIREWALL_CONFIRMED=1
       return
@@ -761,7 +907,7 @@ stage_firewall() {
   fi
 
   # At the machine itself, or with nobody to answer, there is nothing to confirm afterwards.
-  if ((YES)) || [[ -z $peers && -z $(ssh_tailnet_peers) ]]; then
+  if ((YES)) || { [[ -z $peers ]] && ! way_in_over_tailscale; }; then
     turn_firewall_on || die "the firewall did not come on: the lines above say why. $(resume_text)"
     FIREWALL=on
     return
@@ -1004,7 +1150,8 @@ check_boundary() {
   fi
 }
 
-holt_address() { sed -n 's/^public_origin *= *"\([^"]*\)".*/\1/p' "$CONFIG" 2>/dev/null | head -n1; }
+# Nothing when there is no config yet, which must not end setup before its summary.
+holt_address() { { sed -n 's/^public_origin *= *"\([^"]*\)".*/\1/p' "$CONFIG" 2>/dev/null || true; } | head -n1; }
 
 # Says what keeps Holt from being opened, or nothing when a browser can reach it.
 unreachable_because() {
@@ -1030,11 +1177,11 @@ pair_browser() {
   why=$(unreachable_because)
   if [[ -n $why ]]; then
     todo "$why"
-    todo "Then pair your browser: run this again, or sudo -u holt holt-admin pair --qr"
+    todo "Then pair your browser: run this again, or holt pair"
     return
   fi
   if ((YES)); then
-    todo "Pair your browser: sudo -u holt holt-admin pair --qr"
+    todo "Pair your browser: holt pair"
     return
   fi
   echo
@@ -1043,7 +1190,37 @@ pair_browser() {
   ask "Press Enter to generate your 5-minute pairing code and QR code... "
   echo
   (cd / && sudo -u holt holt-admin pair --qr) ||
-    todo "Pair your browser: sudo -u holt holt-admin pair --qr"
+    todo "Pair your browser: holt pair"
+}
+
+# Says what else is on the port of phone alerts, or nothing when that is ntfy or not known.
+ntfy_port_taken() {
+  local state
+  state=$(ntfy_serve_state "$(tailscale_field dns)")
+  case $state in
+  funnel) echo "Port $NTFY_SERVE_PORT of this machine is open to the whole internet through Tailscale Funnel, and phone alerts (ntfy) must never be. Turn Funnel off for it (tailscale funnel status)" ;;
+  other*) echo "Port $NTFY_SERVE_PORT of this machine is used by something else: ${state#other }. Phone alerts (ntfy) need it. Free it (tailscale serve status)" ;;
+  esac
+}
+
+# Optional, so a no, a Ctrl-C or a failure changes nothing about the setup.
+offer_notifications() {
+  local program=$HOLT_COMMAND taken
+  taken=$(ntfy_port_taken)
+  if [[ -n $taken ]]; then
+    # Not offered either: the phone would send its password to whatever answers there.
+    todo "$taken, then run this again"
+    return
+  fi
+  [[ -s $NTFY_TOPIC_FILE ]] && ((!YES)) || return 0
+  [[ -x $program ]] || program=$SCRIPT_DIR/files/holt
+  echo
+  yes_no "Set up phone notifications (ntfy) now?" n || return 0
+  echo
+  # Ctrl-C there keeps the password hidden, and must not stop setup before its summary.
+  trap : INT
+  "$program" notifications || echo "That did not work. To try again: holt notifications"
+  trap on_stop INT
 }
 
 summary() {
@@ -1064,13 +1241,17 @@ summary() {
   fi
   cat <<EOF
 
-Optional, at any time:
-  - Another device: sudo -u holt holt-admin pair --qr
-  - Phone alerts: deploy/README.md, "Phone notifications (ntfy)"
-  - OSS Scout, which finds issues to work on: docs/install.md, "Connect OSS Scout"
+At any time:
+
+    holt doctor          check that everything works
+    holt pair            pair another phone or browser
+    holt notifications   set up alerts on your phone
 EOF
   [[ $LATEX == yes ]] ||
-    echo "  - LaTeX for Applier's resumes: sudo $APP_DIR/deploy/setup.sh --latex"
+    echo "    holt add latex       add the LaTeX compiler, for Applier's resumes"
+  echo "    holt help            everything else"
+  echo
+  echo "To connect OSS Scout, which finds issues to work on: docs/install.md, \"Connect OSS Scout\""
 }
 
 stage_finish() {
@@ -1081,6 +1262,7 @@ stage_finish() {
     todo "The firewall is OFF, so your home network can reach the services of this machine. Turn it on by running this again"
   fi
   pair_browser
+  offer_notifications
   summary
 }
 

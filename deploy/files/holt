@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# The one command of a Holt machine, for its owner: `holt help` lists what it does.
+# provision.sh installs it as /usr/local/bin/holt. It holds no rights of its own: each
+# command runs an installed Holt program through sudo, as the user that program needs.
+set -euo pipefail
+
+APP_DIR=/opt/holt/app
+AGENTCTL=/usr/local/libexec/holt/agentctl
+AGENT_HOME=/home/agent
+AGENT_CLI_BIN=/opt/holt/agent-cli/bin
+NTFY_TOPIC_FILE=/etc/holt/ntfy-topic
+NTFY_PASSWORD_FILE=/etc/holt/credentials/ntfy-phone-password
+NTFY_SERVE_PORT=8443
+NODE=/usr/bin/node
+PROVIDERS=(claude codex gemini)
+EXIT_USAGE=64
+
+usage() {
+  cat <<'EOF'
+usage: holt <command>
+
+  setup [options]            set up Holt, or go on with a setup that stopped
+  doctor                     check Holt, the walls between its users, and the sign-ins
+  status                     show the Holt service and its Tailscale address
+  logs [options]             show the last lines of Holt's log (options of journalctl)
+
+  pair [options]             pair a phone or browser, with a QR code
+  sessions                   list the paired devices
+  revoke <id> | --all        sign a device out
+
+  providers                  show which providers are signed in
+  providers login <name>     sign in to claude, codex or gemini
+  notifications [--show-password] [--no-qr]
+                             set up alerts on your phone (ntfy)
+
+  add latex                  add the LaTeX compiler, for Applier's resumes (about 580 MB)
+  upgrade <release file>     change to another version of Holt
+  help                       this text
+
+It asks for your sudo password when a command needs it.
+EOF
+}
+
+die() {
+  printf 'holt: %s\n' "$*" >&2
+  exit 1
+}
+
+usage_error() {
+  printf 'holt: %s\nRun "holt help" for the list of commands.\n' "$*" >&2
+  exit "$EXIT_USAGE"
+}
+
+no_arguments() {
+  local name=$1
+  shift
+  (($# == 0)) || usage_error "'holt $name' takes no arguments"
+}
+
+# Functions of their own, so that the tests can stand in for them.
+is_root() { ((EUID == 0)); }
+on_terminal() { [[ -t 1 ]]; }
+can_ask() { [[ -t 0 && -t 1 ]]; }
+
+# as_root CMD...: through sudo, unless this is root already
+as_root() {
+  if is_root; then "$@"; else sudo "$@"; fi
+}
+
+# As the service user. From /, as holt and agent may not enter the owner's home folder.
+holt_admin() (cd / && exec sudo -u holt holt-admin "$@")
+
+# --- commands ----------------------------------------------------------------
+
+cmd_pair() {
+  local word plain=1
+  for word in "$@"; do
+    case $word in
+    # A code of a limited scope is typed into a command, so it never gets a QR code.
+    --qr | --no-qr | --scope | --scope=*) plain=0 ;;
+    esac
+  done
+  if ((plain)) && on_terminal; then set -- --qr "$@"; fi
+  holt_admin pair "$@"
+}
+
+provider_name() {
+  case $1 in
+  claude) echo "Claude Code" ;;
+  codex) echo "Codex (ChatGPT)" ;;
+  gemini) echo "Gemini (Antigravity)" ;;
+  esac
+}
+
+# show_provider KIND: one line with its state. False when Holt could not find out.
+show_provider() {
+  local answer state=unknown label
+  answer=$(cd / && sudo -u agent "$AGENTCTL" provider-status "$1" 2>/dev/null) || answer=''
+  [[ ! $answer =~ \"state\":\ *\"([a-z_]+)\" ]] || state=${BASH_REMATCH[1]}
+  case $state in
+  ready) label="Ready" ;;
+  signed_out) label="Sign in required" ;;
+  not_installed) label="Not installed" ;;
+  unsupported_account) label="Unsupported account" ;;
+  *) state=unknown label="Unknown" ;;
+  esac
+  printf '  %-22s %s\n' "$(provider_name "$1")" "$label"
+  [[ $state != unknown ]]
+}
+
+show_providers() {
+  local kind rc=0
+  for kind in "${PROVIDERS[@]}"; do show_provider "$kind" || rc=1; done
+  return "$rc"
+}
+
+# The provider's own program, as the agent user, straight on this terminal. Its output is
+# not read, kept or logged here: it shows sign-in links and codes, and its login is its own.
+provider_login() {
+  local command
+  case $1 in
+  claude) command=("$AGENT_CLI_BIN/claude" auth login) ;;
+  codex) command=("$AGENT_CLI_BIN/codex" login --device-auth) ;;
+  gemini) command=("$AGENT_CLI_BIN/agy" login --no-browser) ;;
+  *) return "$EXIT_USAGE" ;;
+  esac
+  cd /
+  as_root runuser --pty -u agent -- env -i HOME="$AGENT_HOME" \
+    PATH="$AGENT_CLI_BIN:/usr/local/bin:/usr/bin:/bin" TERM="${TERM:-xterm-256color}" "${command[@]}"
+}
+
+cmd_providers() {
+  local rc=0
+  if (($# == 0)); then
+    show_providers
+    return
+  fi
+  [[ $1 == login ]] || usage_error "'holt providers' has no command '$1'"
+  (($# == 2)) || usage_error "usage: holt providers login <claude|codex|gemini>"
+  case $2 in
+  claude | codex | gemini) ;;
+  *) usage_error "there is no provider '$2': use claude, codex or gemini" ;;
+  esac
+  provider_login "$2" || rc=$?
+  echo
+  show_provider "$2" || true
+  return "$rc"
+}
+
+cmd_doctor() {
+  local failed=0 skipped=0
+  echo "== Holt =="
+  holt_admin check || failed=1
+  echo
+  echo "== Walls between the users =="
+  if is_root; then
+    skipped=1
+    echo "WARNING: not checked. These checks look at the owner's own login, so root cannot run"
+    echo "them. Run 'holt doctor' as yourself, without sudo."
+  else
+    "$APP_DIR/deploy/verify-boundary.sh" || failed=1
+  fi
+  echo
+  echo "== Providers =="
+  show_providers || failed=1
+  echo
+  if ((failed)); then
+    echo "Something needs a look: see the lines above, and docs/troubleshooting.md."
+  elif ((skipped)); then
+    echo "No problem found, but not everything was checked."
+  else
+    echo "All checks passed."
+  fi
+  return "$failed"
+}
+
+cmd_status() {
+  local rc=0
+  systemctl status --no-pager holt || rc=$?
+  echo
+  tailscale serve status || rc=$?
+  return "$rc"
+}
+
+# --- phone notifications -----------------------------------------------------
+
+tailnet_name() {
+  local name
+  name=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' 2>/dev/null) || name=''
+  name=${name%.}
+  [[ $name =~ ^[A-Za-z0-9.-]+$ ]] || return 1
+  printf '%s\n' "$name"
+}
+
+# draw_qr URL COLOR(yes|no): a QR code of it, or nothing when it cannot be drawn. The URL
+# goes in on stdin: every user could read the topic in it from the process list otherwise.
+draw_qr() {
+  # White on black, as `holt-admin pair` draws it, so it scans on any theme.
+  # shellcheck disable=SC2016 # ${line} belongs to JavaScript
+  printf '%s' "$1" | "$NODE" --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [module, color] = process.argv.slice(1);
+const { encodeQr, qrTerminal } = await import(pathToFileURL(module).href);
+const text = qrTerminal(encodeQr(readFileSync(0, "utf8")));
+process.stdout.write(
+  color === "yes" ? text.replace(/^.+$/gm, (line) => `\u001b[48;5;16;38;5;231m${line}\u001b[0m`) : text,
+);
+' "$APP_DIR/shared/dist/qr.js" "$2" 2>/dev/null
+}
+
+# Only ever called after --show-password or a yes at the terminal.
+print_password() {
+  local password
+  password=$(as_root cat "$NTFY_PASSWORD_FILE") || password=''
+  [[ -n $password ]] ||
+    die "the phone password could not be read from $NTFY_PASSWORD_FILE. 'holt setup' makes it"
+  printf 'Password: %s\n' "$password"
+}
+
+hide_password() {
+  printf '\nThe password stays hidden. To see it: holt notifications --show-password\n'
+  exit 0
+}
+
+cmd_notifications() {
+  local show=0 qr=1 topic dns server code color=no answer=''
+  while (($#)); do
+    case $1 in
+    --show-password) show=1 ;;
+    --no-qr) qr=0 ;;
+    *) usage_error "usage: holt notifications [--show-password] [--no-qr]" ;;
+    esac
+    shift
+  done
+  topic=$(as_root cat "$NTFY_TOPIC_FILE") || topic=''
+  [[ $topic =~ ^[A-Za-z0-9_-]+$ ]] ||
+    die "phone notifications are not set up here yet ($NTFY_TOPIC_FILE could not be read): run 'holt setup'"
+  dns=$(tailnet_name) || die "this machine has no Tailscale name yet: run 'holt setup'"
+  server=https://$dns:$NTFY_SERVE_PORT
+
+  cat <<EOF
+Alerts on your phone, through the ntfy app. The phone needs Tailscale on.
+
+  Server    $server
+  Topic     $topic
+  Username  phone
+
+Android
+  1. Install ntfy from Google Play or F-Droid.
+  2. In ntfy, open Settings > Manage users and add the server, the username and the password.
+  3. Tap +, enter the topic, choose "Use another server" and enter the server.
+  4. In Android's settings, set Battery to Unrestricted for ntfy and Tailscale, or alerts
+     can come late.
+
+iPhone
+  1. Install ntfy from the App Store.
+  2. In ntfy, open Settings > Users and add the server, the username and the password.
+  3. Tap +, enter the topic, choose "Use another server" and enter the server.
+  4. Alerts that arrive while ntfy is closed need one more setting on this machine: see
+     deploy/README.md, "Phone notifications (ntfy)".
+EOF
+  if ((qr)); then
+    ! on_terminal || color=yes
+    if code=$(draw_qr "$server/$topic" "$color") && [[ -n $code ]]; then
+      printf '\nScan this to open the topic on your phone. The password is not in it.\n\n%s\n' "$code"
+    else
+      printf '\n(No QR code could be drawn here. The server and topic above are all it holds.)\n'
+    fi
+  fi
+  echo
+  if ((!show)); then
+    can_ask || hide_password
+    trap hide_password INT
+    printf 'Show the phone password on this screen? [y/N] '
+    read -r answer || hide_password
+    trap - INT
+    [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || hide_password
+  fi
+  print_password
+}
+
+# --- main --------------------------------------------------------------------
+
+main() {
+  local name=${1-help}
+  (($# == 0)) || shift
+  case $name in
+  help | -h | --help) usage ;;
+  setup) as_root "$APP_DIR/deploy/setup.sh" "$@" ;;
+  doctor)
+    no_arguments doctor "$@"
+    cmd_doctor
+    ;;
+  status)
+    no_arguments status "$@"
+    cmd_status
+    ;;
+  logs) journalctl -u holt -n 50 --no-pager "$@" ;;
+  pair) cmd_pair "$@" ;;
+  sessions)
+    no_arguments sessions "$@"
+    holt_admin sessions
+    ;;
+  revoke)
+    (($#)) || usage_error "usage: holt revoke <id> | --all ('holt sessions' lists the ids)"
+    holt_admin revoke "$@"
+    ;;
+  providers) cmd_providers "$@" ;;
+  notifications) cmd_notifications "$@" ;;
+  add)
+    [[ $# == 1 && $1 == latex ]] || usage_error "usage: holt add latex"
+    as_root "$APP_DIR/deploy/install.sh" --latex
+    ;;
+  upgrade)
+    (($#)) || usage_error "usage: holt upgrade <release file> (docs/upgrade.md)"
+    as_root "$APP_DIR/deploy/upgrade.sh" "$@"
+    ;;
+  *) usage_error "there is no command '$name'" ;;
+  esac
+}
+
+# Sourced by the tests, which run its functions with stand-ins.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

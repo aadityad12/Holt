@@ -1191,6 +1191,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
         self.assertIn("step holt-service step_holt_service", source)
         self.assertIn('"$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644', source)
         self.assertIn("/usr/local/bin/holt-admin root root 0755", source)
+        self.assertIn('ensure_file "$FILES_DIR/holt" /usr/local/bin/holt root root 0755', source)
         self.assertIn("systemctl daemon-reload", source)
         self.assertIn(
             '"$SCRIPT_DIR/bin/holt-askpass" /usr/local/libexec/holt/holt-askpass root holt 0750',
@@ -9048,6 +9049,8 @@ class FirewallProvisionTest(unittest.TestCase):
         ss = "return 1" if sockets is None else "printf '%s\\n' \"$STUB_SOCKETS\""
         return (
             "set -euo pipefail\nSTATUS=unchanged\nWARNINGS=()\nOWNER=sam\n"
+            # Not the real one, as the tests may themselves run over Tailscale SSH.
+            "PROC_DIR=${STUB_PROC:-/nonexistent}\n"
             f"ss() {{ {ss}; }}\n"
             "tailscale_running() { :; }\nip() { :; }\ntailscale_dns_name() { echo holt.example.ts.net; }\n"
             "changed() { [[ $STATUS == skipped ]] || STATUS=changed; }\n"
@@ -9055,7 +9058,9 @@ class FirewallProvisionTest(unittest.TestCase):
             "exec 3>&1\n"
             'ufw() { if [[ $1 == status ]]; then echo "$STUB_UFW"; else echo "ufw $*" >&3; fi; }\n'
             + bash_functions(PROVISION, "tailnet_or_local", "ssh_connections", "tailscale0_addresses",
-                             "through_tailscale", "ssh_non_tailnet_peers", "step_firewall")
+                             "through_tailscale", "process_owner", "is_tailscaled", "has_tailscale_ssh_session",
+                             "ssh_non_tailnet_peers",
+                             "step_firewall")
             + body
         )
 
@@ -9140,6 +9145,15 @@ class FirewallProvisionTest(unittest.TestCase):
         self.assertIn("it is unknown whether somebody is connected", lines[1])
         self.assertEqual(len(lines), 2)
         self.assertIn("ufw --force enable", self.firewall(None, self.OFF, HOLT_FIREWALL_CONFIRMED="yes"))
+
+    def test_without_ss_a_shell_from_tailscale_ssh_does_not_speak_for_the_others(self) -> None:
+        with tempfile.TemporaryDirectory() as proc:
+            tree = ('mkdir "$PROC_DIR/$$"; echo tailscaled >"$PROC_DIR/$$/comm"\n'
+                    'ln -s /usr/sbin/tailscaled "$PROC_DIR/$$/exe"; process_owner() { echo 0; }\n'
+                    "has_tailscale_ssh_session && echo tailscale-ssh\n")
+            body = tree + 'step_firewall\necho "status $STATUS"\n'
+            lines = self.run_bash(None, body, STUB_UFW=self.OFF, STUB_PROC=proc)
+        self.assertEqual(lines, ["tailscale-ssh", "status skipped"])
 
     def test_a_tailnet_like_address_on_another_interface_is_not_the_tailnet(self) -> None:
         ip = "ip() { echo '4: tailscale0    inet 100.64.0.1/32 scope global tailscale0'; }\n"

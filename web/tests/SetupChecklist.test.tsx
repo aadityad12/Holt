@@ -9,6 +9,7 @@ import { stubApi } from "./fixtures/api.js";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -321,7 +322,7 @@ describe("the read-only task", () => {
 });
 
 describe("pairing the phone", () => {
-  it("makes a code only when asked", async () => {
+  it("makes a code only when asked and refreshes setup only when that code is redeemed", async () => {
     const { api } = show({
       "GET /api/setup": setup(),
       "GET /api/providers": ready,
@@ -331,6 +332,7 @@ describe("pairing the phone", () => {
         tailscale_login: "owner@example.com",
         can_pair_browsers: true,
       },
+      "GET /api/devices/pairing-codes/1": { id: 1, status: "pending" },
       "POST /api/devices/pairing-codes": () =>
         Response.json(
           {
@@ -346,9 +348,28 @@ describe("pairing the phone", () => {
     });
     await card();
     expect(api.of("POST", "/api/devices/pairing-codes")).toEqual([]);
+    vi.useFakeTimers();
     press("Show QR code");
-    const code = await within(step("Pair your phone")).findByRole("img", { name: /QR code/ });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    const code = within(step("Pair your phone")).getByRole("img", { name: /QR code/ });
     expect(code).toBeTruthy();
     expect(screen.getByText("7K3M-Q9XD-4HTA")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(api.of("GET", "/api/setup")).toHaveLength(1);
+    expect(api.of("GET", "/api/devices")).toHaveLength(1);
+    expect(screen.queryByText(/is paired\./)).toBeNull();
+    api.answers["GET /api/devices/pairing-codes/1"] = {
+      id: 1,
+      status: "redeemed",
+      device_label: "phone",
+      session_id: 3,
+    };
+    api.answers["GET /api/setup"] = setup({ has_paired_second_device: true });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(api.of("GET", "/api/devices/pairing-codes/1")).toHaveLength(2);
+    expect(api.of("GET", "/api/setup")).toHaveLength(2);
+    expect(step("Pair your phone").getAttribute("data-done")).toBe("true");
+    expect(screen.queryByText("7K3M-Q9XD-4HTA")).toBeNull();
   });
 });

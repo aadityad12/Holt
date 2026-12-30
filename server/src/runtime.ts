@@ -60,6 +60,7 @@ import {
 import { createOwnerctlRunner, type OwnerctlRunner } from "./publish/runner.js";
 import { ProjectService } from "./projects/service.js";
 import { ProviderReadinessService } from "./providers/readiness.js";
+import { createProviderVerifier } from "./providers/verify.js";
 import { createPublicFetch, type PublicFetch } from "./public-fetch.js";
 import { PublishService, type PublishServiceOptions } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
@@ -660,6 +661,14 @@ export async function startServer(
     const providerReadiness = new ProviderReadinessService({
       providers,
       models: chatModels,
+      verifyRunner: createProviderVerifier({
+        providers,
+        models: chatModels,
+        launcher: chatLauncher,
+        logger,
+        agentctl: clones,
+        sessionExists: (id) => sessions.get(id) !== undefined,
+      }),
     });
     const chatAttachments = new ChatAttachmentService({
       db,

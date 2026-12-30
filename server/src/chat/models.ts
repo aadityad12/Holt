@@ -19,6 +19,7 @@ import {
   type SessionMode,
 } from "@holt/shared";
 import type { Db } from "../db.js";
+import { REDACTED, redactText } from "../redact.js";
 import {
   chatLaunch,
   chatKind,
@@ -126,6 +127,38 @@ export function staticFlagValue(args: readonly string[], flag: string): string |
   return undefined;
 }
 
+const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+
+function scrubText(text: string, maxChars: number): string {
+  return redactText(text).replace(EMAIL_PATTERN, REDACTED).slice(0, maxChars);
+}
+
+/** Whether a model name holds a credential or an account: such a name cannot be scrubbed. */
+function unsafeName(name: string | undefined): boolean {
+  return name !== undefined && (name.includes("@") || redactText(name) !== name);
+}
+
+/**
+ * What may be kept of a list a CLI reported, which can name the owner's account. A model
+ * whose id or resolved model looks like a credential or an email address is left out; the
+ * texts lose theirs. Fields that Holt does not know are dropped.
+ */
+function sanitizeCliModels(models: readonly unknown[]): ChatModelOption[] {
+  const out: ChatModelOption[] = [];
+  for (const model of models) {
+    const parsed = chatModelOptionSchema.safeParse(model);
+    if (!parsed.success) continue;
+    const { data } = parsed;
+    if (unsafeName(data.id) || unsafeName(data.resolved_model)) continue;
+    out.push({
+      ...data,
+      display_name: scrubText(data.display_name, 120),
+      ...(data.description === undefined ? {} : { description: scrubText(data.description, 300) }),
+    });
+  }
+  return out;
+}
+
 export type ChoiceValidation =
   | { ok: true; choice: { provider: string; model: string; effort: ChatEffort | null } }
   | { ok: false; error: string };
@@ -182,13 +215,8 @@ export class ChatModelRegistry {
   private parseModelsJson(text: string): ChatModelOption[] {
     try {
       const raw = JSON.parse(text) as unknown;
-      if (!Array.isArray(raw)) return [];
-      const out: ChatModelOption[] = [];
-      for (const item of raw) {
-        const parsed = chatModelOptionSchema.safeParse(item);
-        if (parsed.success) out.push(parsed.data);
-      }
-      return out;
+      // Again on reading: an earlier version stored the list as the CLI gave it.
+      return Array.isArray(raw) ? sanitizeCliModels(raw) : [];
     } catch {
       return [];
     }
@@ -199,10 +227,13 @@ export class ChatModelRegistry {
     return this.chatProviders.has(provider);
   }
 
-  /** Updates the live CLI model list for a chat-capable provider and persists it. */
+  /**
+   * Updates the live CLI model list for a chat-capable provider and persists it, without
+   * credentials and email addresses. False when nothing of the list could be kept.
+   */
   updateCliModels(provider: string, models: readonly ChatModelOption[]): boolean {
     if (!this.chatProviders.has(provider) || models.length === 0) return false;
-    const valid = models.filter((m) => chatModelOptionSchema.safeParse(m).success);
+    const valid = sanitizeCliModels(models);
     if (valid.length === 0) return false;
     this.cliCache.set(provider, valid);
     this.db

@@ -91,6 +91,7 @@ SCOUT_DIR=/opt/oss-scout
 SCOUT_REPO_URL=https://github.com/$OSS_SCOUT_REPO
 SCOUT_UPDATE_UNIT_DIR=/etc/systemd/system
 AGENT_HOME=/home/agent
+PROC_DIR=/proc
 
 NTFY_PORT=2586
 NTFY_SERVE_PORT=8443
@@ -737,6 +738,49 @@ through_tailscale() {
   [[ -z $3 || $here =~ ^127\.[0-9.]+$ || $here == ::1 || $'\n'$3$'\n' == *$'\n'"$here"$'\n'* ]]
 }
 
+# The user id that a process runs as. A function of its own, so that the tests can stand in for it.
+process_owner() { stat -c %u "$PROC_DIR/$1" 2>/dev/null; }
+
+# is_tailscaled PID: true for the system's own tailscaled. Any user can give a process that
+# name, so it must also run as root and from the place where the package puts it.
+is_tailscaled() {
+  [[ $1 =~ ^[0-9]+$ && $(cat "$PROC_DIR/$1/comm" 2>/dev/null) == tailscaled && $(process_owner "$1") == 0 ]] || return 1
+  case $(readlink "$PROC_DIR/$1/exe" 2>/dev/null) in
+  /usr/sbin/tailscaled | /usr/bin/tailscaled) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# True when this shell, or somebody else, is connected over Tailscale SSH. tailscaled
+# answers that itself, without sshd, so ssh_connections does not see it: this shell then
+# descends from tailscaled, or tailscaled holds a connection to port 22 of tailscale0.
+has_tailscale_ssh_session() {
+  local pid=$$ depth=0 stat own sockets here peer holder
+  while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1 && depth++ < 64)); do
+    ! is_tailscaled "$pid" || return 0
+    stat=$(cat "$PROC_DIR/$pid/stat" 2>/dev/null) || break
+    # "pid (name) state parent ...", and the name may hold spaces and brackets too.
+    read -r _ pid _ <<<"${stat##*) }"
+  done
+  own=$(tailscale0_addresses)
+  [[ -n $own ]] || return 1
+  sockets=$(ss -Htnp 2>/dev/null) || return 1
+  # One line for each process that calls itself tailscaled and holds the socket, with its id.
+  sockets=$(awk '$1 == "ESTAB" && $4 ~ /:22$/ {
+      rest = $0
+      while (match(rest, /\("tailscaled",pid=[0-9]+/)) {
+        print $4, $5, substr(rest, RSTART + 18, RLENGTH - 18)
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+    }' <<<"$sockets" |
+    sed -E 's/:[0-9]+( |$)/\1/g; s/[][]//g; s/%[^ ]*//g')
+  while read -r here peer holder; do
+    [[ -n $peer && $here != 127.* && $here != ::1 && ${here,,} != ::ffff:127.* ]] || continue
+    ! through_tailscale "$here" "$peer" "$own" || ! is_tailscaled "$holder" || return 0
+  done <<<"$sockets"
+  return 1
+}
+
 # Prints each address, once, that has an SSH connection to this machine from outside
 # the tailnet. It reads the live sockets, as sudo takes $SSH_CONNECTION out of the
 # environment; that variable is only the fallback for a machine where ss does not work.
@@ -745,7 +789,8 @@ through_tailscale() {
 ssh_non_tailnet_peers() {
   local connections own here peer
   if ! connections=$(ssh_connections); then
-    # Nothing to judge by is no proof that nobody is connected.
+    # Nothing to judge by is no proof that nobody is connected. That this shell came in over
+    # Tailscale SSH would not help: somebody else may still be connected from elsewhere.
     if [[ -z ${SSH_CONNECTION:-} ]]; then
       echo unknown
       return
@@ -999,7 +1044,7 @@ step_workspaces() {
   fi
 }
 
-# Installs the systemd unit and the holt-admin command. It does not enable or
+# Installs the systemd unit and the holt and holt-admin commands. It does not enable or
 # start the service: that needs the app in /opt/holt/app and a config file
 # (docs/operations.md).
 step_holt_service() {
@@ -1074,6 +1119,7 @@ step_holt_service() {
     changed
   fi
   ensure_file "$FILES_DIR/holt-admin" /usr/local/bin/holt-admin root root 0755
+  ensure_file "$FILES_DIR/holt" /usr/local/bin/holt root root 0755
   # holt can run it; agent is not in group holt, so agent cannot read or run it.
   ensure_dir /usr/local/libexec/holt root root 755
   ensure_file "$SCRIPT_DIR/bin/holt-askpass" /usr/local/libexec/holt/holt-askpass root holt 0750
@@ -1815,6 +1861,75 @@ EOF
   fi
 }
 
+# ntfy_serve_state DNS: what port $NTFY_SERVE_PORT of this machine's tailnet address does now.
+# As serve_state in install-common.sh does for port 443, and word for word the same in
+# setup.sh and provision.sh (a test compares them).
+#   ntfy            it hands / to ntfy on the tailnet only, and does nothing else
+#   free            nothing uses it
+#   funnel          it is open to the whole internet
+#   other <what>    something else uses it, alone or next to ntfy
+#   unknown         Tailscale did not say, so nothing may be changed
+ntfy_serve_state() {
+  local config
+  config=$(tailscale serve status --json 2>/dev/null) || {
+    echo unknown
+    return
+  }
+  /usr/bin/python3 -I -c '
+import json
+import sys
+
+dns, port, target = sys.argv[1:]
+
+
+def state(config):
+    # A "tailscale serve" without --bg keeps its settings apart, for as long as it runs.
+    running = [part or {} for part in (config.get("Foreground") or {}).values()]
+    configs = [config, *running]
+    if any(on and name.endswith(":" + port)
+           for part in configs for name, on in (part.get("AllowFunnel") or {}).items()):
+        return "funnel"
+    sites = tcp = 0
+    for part in configs:
+        for name, site in (part.get("Web") or {}).items():
+            if not name.endswith(":" + port):
+                continue
+            sites += 1
+            handlers = (site or {}).get("Handlers") or {}
+            for path, handler in handlers.items():
+                handler = handler or {}
+                if name != f"{dns}:{port}" or path != "/" or handler != {"Proxy": target}:
+                    what = handler.get("Proxy") or handler.get("Path") or "a fixed text"
+                    if name == f"{dns}:{port}" and path == "/" and what == target:
+                        what += " with more settings"
+                    return "other https://" + name + path + " -> " + what
+            if not handlers:
+                return "other https://" + name + " -> nothing"
+        entry = (part.get("TCP") or {}).get(port)
+        if entry is not None:
+            tcp += 1
+            if entry != {"HTTPS": True}:
+                return f"other TCP port {port} -> " + (entry.get("TCPForward") or "HTTP")
+    if not sites and not tcp:
+        return "free"
+    # What is left is ntfy alone, if both halves are there and stay when a terminal closes.
+    if any(port in (part.get("TCP") or {}) or
+           any(name.endswith(":" + port) for name in part.get("Web") or {}) for part in running):
+        return f"other port {port} -> a \"tailscale serve\" that runs in a terminal"
+    if not sites or not tcp:
+        return f"other port {port} -> an incomplete setting"
+    return "ntfy"
+
+
+try:
+    print("".join(c if c.isprintable() else "?" for c in state(json.loads(sys.stdin.read()) or {})))
+except (ValueError, AttributeError, TypeError):
+    print("unknown")
+' "$1" "$NTFY_SERVE_PORT" "http://127.0.0.1:$NTFY_PORT" <<<"$config"
+}
+
+# What already uses the port is never replaced, and Funnel, which is open to the internet,
+# never accepted.
 step_ntfy_serve() {
   if ! tailscale_running; then
     skipped "ntfy is not on the tailnet yet: log in to Tailscale and run this script again"
@@ -1824,14 +1939,32 @@ step_ntfy_serve() {
     skipped "Tailscale HTTPS certificates are off: enable MagicDNS and HTTPS Certificates in the Tailscale admin page, then run this script again"
     return
   fi
-  if tailscale serve status --json 2>/dev/null |
-    jq -e --arg p "$NTFY_SERVE_PORT" --arg u "http://127.0.0.1:$NTFY_PORT" '
-      (.TCP[$p].HTTPS == true) and
-      ((.Web // {}) | to_entries | any((.key | endswith(":" + $p)) and (.value.Handlers["/"].Proxy == $u)))
-    ' >/dev/null; then
+  local dns state serve_err port="port $NTFY_SERVE_PORT of this machine's tailnet address"
+  if ! dns=$(tailscale_dns_name) || [[ -z $dns ]]; then
+    skipped "ntfy is not on the tailnet yet: Tailscale gave this machine no name. Turn on MagicDNS in the Tailscale admin page, then run this script again"
     return
   fi
-  local serve_err
+  state=$(ntfy_serve_state "$dns")
+  case $state in
+  ntfy) return ;;
+  free) ;;
+  funnel)
+    skipped "$port is open to the whole internet through Tailscale Funnel, and phone alerts (ntfy) must never be. Nothing was changed. Turn Funnel off for it (tailscale funnel status shows what uses it), then run this script again"
+    return
+    ;;
+  other*)
+    local free_it="sudo tailscale serve --https=$NTFY_SERVE_PORT off"
+    # "off" only finds what is served under the name this machine has now.
+    [[ $state != "other https://"* || $state == "other https://$dns:"* ]] ||
+      free_it="sudo tailscale serve reset (it clears the other ports too)"
+    skipped "$port is already in use by Tailscale: ${state#other }. It was left as it is, so phone alerts (ntfy) are not on the tailnet. Free the port, if you no longer need what is on it (tailscale serve status): $free_it, then run this script again"
+    return
+    ;;
+  *)
+    skipped "'tailscale serve status --json' could not be read, so $port was left as it is and phone alerts (ntfy) may not work. Look at 'tailscale serve status', then run this script again"
+    return
+    ;;
+  esac
   if serve_err=$(timeout 60 tailscale serve --bg --https="$NTFY_SERVE_PORT" "http://127.0.0.1:$NTFY_PORT" 2>&1); then
     changed
   else

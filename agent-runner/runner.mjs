@@ -8,7 +8,7 @@
  * It drives the unmodified `claude` CLI (chat-claude.mjs), `codex` CLI (chat-codex.mjs)
  * or `agy` CLI (chat-gemini.mjs) (docs/decisions/chat-auth.md, docs/decisions/gemini-provider.md)
  * and holds no SDK, no credential and no dependency: Node's built-ins only. The first stdin line is its startup config,
- * `{"mode","command","args","env","permission","provider?","model?","effort?","resume?","tools?"}`; no
+ * `{"mode","command","args","env","permission","provider?","model?","effort?","resume?","tools?","verify?"}`; no
  * prompt is ever an argument. Later lines are `user_message`, `permission_response`, `cancel`,
  * `initialize`, `set_model_choice`, `set_permission`, `holt_tool_result` and `shutdown`. Each stdout line is one normalized event
  * (shared/src/events.ts) or one internal control line (`permission_cancelled`, `assistant_delta`,
@@ -18,6 +18,7 @@
  * `conversation` names the CLI's own conversation once it holds what was said, so Holt can hand it
  * back as `resume` when a chat that ended is continued. `conversation_resumed` says, before the
  * first `idle`, whether the CLI picked it up; one that cannot starts afresh.
+ * A `verify` run takes no turns. It checks the account and asks for the model list before idle.
  *
  * `permission` is the chat's level (`read`, `edit`, `full`); a missing or unknown one is `read`.
  * The runner says which level it holds as it starts, which is how Holt knows that it holds one.
@@ -129,6 +130,8 @@ function main() {
   /** The conversation Holt was last told of. */
   let named;
   let stopping = false;
+  /** @type {(() => void) | undefined} */
+  let catalogReady;
 
   /** Ends the chat: every CLI first, so none outlives the runner. What one still says goes out. */
   const leave = async (code) => {
@@ -145,6 +148,7 @@ function main() {
       emit: (event) => {
         if (made !== driver) return;
         emit(event);
+        if (event.type === "models") catalogReady?.();
         const id = driver.resumeId;
         if (!TAKEN.includes(event.type) || id === named || !RESUME_ID_RE.test(id ?? "")) return;
         named = id;
@@ -270,7 +274,7 @@ function main() {
       return;
     }
     if (config !== undefined) {
-      handle(msg);
+      if (config.verify !== true) handle(msg);
       return;
     }
     if (msg !== null && typeof msg === "object") {
@@ -288,17 +292,37 @@ function main() {
     config = msg;
     driver = make(msg);
     emit({ type: "permission_applied", level: msg.permission, queued: false });
+    // Without announce, Claude waits for initialize and checks the account before resolving.
+    const start =
+      msg.verify === true
+        ? {}
+        : msg.resume === undefined
+          ? { announce: true }
+          : { resume: msg.resume };
     driver
       .start({
-        // With a conversation to pick up, the CLI must first say whether it has it.
-        ...(msg.resume === undefined ? { announce: true } : { resume: msg.resume }),
+        ...start,
         ...(typeof msg.model === "string" ? { model: msg.model } : {}),
         ...(typeof msg.effort === "string" ? { effort: msg.effort } : {}),
       })
-      .then(({ resumed }) => {
-        if (msg.resume === undefined || stopping) return;
-        emit({ type: "conversation_resumed", resumed });
-        emit({ type: "status", state: "idle" });
+      .then(async ({ resumed }) => {
+        if (stopping) return;
+        if (msg.verify === true) {
+          // Codex and Gemini answer from memory. Claude asks its CLI asynchronously.
+          // A CLI without a catalog emits nothing, but its sign-in still worked.
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 1000);
+            catalogReady = () => {
+              clearTimeout(timer);
+              resolve(undefined);
+            };
+            driver.handle({ type: "initialize" });
+          });
+          catalogReady = undefined;
+        } else if (msg.resume !== undefined) {
+          emit({ type: "conversation_resumed", resumed });
+        } else return;
+        if (!stopping) emit({ type: "status", state: "idle" });
       })
       .catch((error) => {
         if (stopping) return;

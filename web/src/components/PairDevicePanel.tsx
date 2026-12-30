@@ -1,13 +1,9 @@
-import type {
-  CreatedPairingCodeDto,
-  CreatePairingCodeRequestDto,
-  DeviceSessionDto,
-} from "@holt/shared";
+import type { CreatedPairingCodeDto, CreatePairingCodeRequestDto } from "@holt/shared";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ApiResponseError,
   deleteDevicePairingCode,
-  fetchDevices,
+  fetchDevicePairingCodeStatus,
   postDevicePairingCode,
   UnauthorizedError,
 } from "../api.js";
@@ -18,6 +14,8 @@ import "../styles/setup.css";
 const LOOK_MS = 3_000;
 /** How long a code works. Only used where this device's clock is wrong. */
 const CODE_MS = 5 * 60_000;
+/** How long the last look at an expired code may take. */
+const LAST_LOOK_MS = 5_000;
 
 /** One line to copy: a command, an address, a code. */
 export function CopyLine({ text, what }: { text: string; what: string }) {
@@ -50,9 +48,11 @@ export function CopyLine({ text, what }: { text: string; what: string }) {
 type Pairing =
   | { step: "idle" }
   | { step: "making" }
-  | { step: "waiting"; code: CreatedPairingCodeDto; before: ReadonlySet<number>; until: number }
-  | { step: "expired" }
-  | { step: "paired"; device: DeviceSessionDto }
+  | { step: "waiting"; code: CreatedPairingCodeDto; until: number }
+  /** `unsure`: the id of a code that ran out here, which may have been used at the last moment. */
+  | { step: "expired"; unsure?: number }
+  | { step: "cancelled" }
+  | { step: "paired"; device: { device_label: string } }
   | { step: "failed"; message: string };
 
 function refusal(error: unknown): string {
@@ -81,7 +81,7 @@ export function usePairing({
   onPaired,
   onUnauthorized,
 }: {
-  onPaired?: ((device: DeviceSessionDto) => void) | undefined;
+  onPaired?: (() => void) | undefined;
   onUnauthorized: () => void;
 }) {
   const [pairing, setPairing] = useState<Pairing>({ step: "idle" });
@@ -100,13 +100,11 @@ export function usePairing({
     setCancelError("");
     setPairing({ step: "making" });
     try {
-      // First, so that a device that is quick to pair is still seen as new.
-      const before = new Set((await fetchDevices({ signal })).devices.map(({ id }) => id));
       const code = await postDevicePairingCode(request, { signal });
       if (signal.aborted) return;
       const left = Date.parse(code.expires_at) - Date.now();
       const until = Date.now() + (left > 0 && left <= CODE_MS ? left : CODE_MS);
-      setPairing({ step: "waiting", code, before, until });
+      setPairing({ step: "waiting", code, until });
     } catch (error: unknown) {
       if (signal.aborted) return;
       if (error instanceof UnauthorizedError) latest.current.onUnauthorized();
@@ -116,42 +114,72 @@ export function usePairing({
 
   useEffect(() => {
     if (pairing.step !== "waiting") return undefined;
-    const { before, code, until } = pairing;
+    const { code, until } = pairing;
     const abort = new AbortController();
     const { signal } = abort;
-    let asking = false;
+    let asking: Promise<void> | undefined;
     const look = async (): Promise<void> => {
-      if (asking) return;
-      asking = true;
       try {
-        const { devices } = await fetchDevices({ signal });
-        const device = devices.find(({ id, scope }) => scope === code.scope && !before.has(id));
-        if (signal.aborted || device === undefined) return;
+        const status = await fetchDevicePairingCodeStatus(code.id, { signal });
+        if (signal.aborted || status.id !== code.id || status.status === "pending") return;
         abort.abort();
-        setPairing({ step: "paired", device });
-        latest.current.onPaired?.(device);
+        setCancelError("");
+        if (status.status === "redeemed") {
+          setPairing({ step: "paired", device: { device_label: status.device_label ?? "Device" } });
+          latest.current.onPaired?.();
+        } else {
+          setPairing({ step: status.status });
+        }
       } catch (error: unknown) {
         // Anything else may be a moment without a connection: it asks again.
         if (!signal.aborted && error instanceof UnauthorizedError) latest.current.onUnauthorized();
       } finally {
-        asking = false;
+        asking = undefined;
       }
     };
-    const stop = startVisibilityInterval(() => void look(), LOOK_MS);
-    const end = setTimeout(
-      () =>
-        // It may have been used in the last seconds.
-        void look().then(() => {
-          if (!signal.aborted) setPairing({ step: "expired" });
-        }),
-      Math.max(0, until - Date.now()),
-    );
+    // Hides the code at once: a look that hangs must not keep it on the screen.
+    const expire = () => {
+      if (signal.aborted) return;
+      abort.abort();
+      setPairing({ step: "expired", unsure: code.id });
+    };
+    const poll = () => {
+      // The timer below runs late on a device that was asleep.
+      if (Date.now() >= until) expire();
+      else asking ??= look();
+    };
+    const stop = startVisibilityInterval(poll, LOOK_MS);
+    const end = setTimeout(expire, Math.max(0, until - Date.now()));
     return () => {
       stop();
       clearTimeout(end);
       abort.abort();
     };
   }, [pairing]);
+
+  const unsure = pairing.step === "expired" ? pairing.unsure : undefined;
+  useEffect(() => {
+    if (unsure === undefined) return undefined;
+    const abort = new AbortController();
+    const { signal } = abort;
+    const timer = setTimeout(() => abort.abort(), LAST_LOOK_MS);
+    void fetchDevicePairingCodeStatus(unsure, { signal })
+      .then((status) => {
+        if (signal.aborted || status.id !== unsure || status.status !== "redeemed") return;
+        setCancelError("");
+        setPairing({ step: "paired", device: { device_label: status.device_label ?? "Device" } });
+        latest.current.onPaired?.();
+      })
+      .catch((error: unknown) => {
+        // Anything else leaves it expired.
+        if (!signal.aborted && error instanceof UnauthorizedError) latest.current.onUnauthorized();
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [unsure]);
 
   /** Whether the code is gone. */
   const cancel = useCallback(async (): Promise<boolean> => {
@@ -200,7 +228,7 @@ export interface PairDevicePanelProps {
   tailscaleLogin: string;
   /** False for a browser that was itself added by a browser. */
   canPairBrowsers: boolean;
-  onPaired?: (device: DeviceSessionDto) => void;
+  onPaired?: () => void;
   onUnauthorized: () => void;
   onClose?: () => void;
 }
@@ -295,6 +323,7 @@ export function PairDevicePanel({
       </div>
       {pairing.step === "making" ? <p role="status">Making a code…</p> : null}
       {pairing.step === "expired" ? <p role="status">The code has expired.</p> : null}
+      {pairing.step === "cancelled" ? <p role="status">The code was cancelled.</p> : null}
       {pairing.step === "failed" || cancelError !== "" ? (
         <p className="error-text" role="alert">
           {pairing.step === "failed" ? pairing.message : cancelError}

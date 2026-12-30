@@ -198,7 +198,8 @@ UTC reset time through their own ntfy budget (`server/tests/limits.test.ts`).
 ### Pairing a device from a signed-in browser
 
 A signed-in browser can add a device without the owner going back to the box. It
-makes a code (`POST /api/devices/pairing-codes`), cancels one it made
+makes a code (`POST /api/devices/pairing-codes`), asks how one it made ended
+(`GET /api/devices/pairing-codes/:id`), cancels one it made
 (`DELETE /api/devices/pairing-codes/:id`), and lists or signs out devices
 (`GET /api/devices`, `DELETE /api/devices/:id`; `server/src/devices/routes.ts`,
 `server/src/auth/pairing.ts`). These routes sit behind the same tailnet identity,
@@ -206,6 +207,11 @@ pairing cookie and exact `Origin` checks as every protected route, take a `full`
 session only and refuse the agent socket. The new device must still pass the
 owner's tailnet identity check: a code alone opens nothing to another login.
 
+- **Only the issuer learns a code's status.** `GET /api/devices/pairing-codes/:id`
+  answers `pending`, `redeemed`, `expired` or `cancelled` for that exact code, and
+  only to the session that made it; a redeemed code also names the new device's
+  session id and label. A code of any other session, one made on the box and an
+  unknown id all get the same `404` (`server/tests/devices-pairing.test.ts`).
 - **A browser's code is never fresher than its issuer.** The new session copies the
   issuer's `verified_at`, the time the box vouched for it by a code of
   `holt-admin pair`. The owner shell and Publish read `verified_at`, so pairing
@@ -257,23 +263,45 @@ provider and state only (`server/tests/providers-readiness.test.ts`,
 `server/tests/refusal-pages.test.ts`). The answer is a hint for the owner, not a
 security control: the login is `agent`'s own, so `agent` can change what it says.
 
+**Check** (`POST /api/providers/:name/check`) goes further when the answer above is
+`ready` or `unknown`. It starts the chat runner under the same guards, in a new and
+empty chat scratch folder, at Read only, with `verify: true`, no session token and
+no prompt (`server/src/providers/verify.ts`, `agent-runner/runner.mjs`). The runner
+takes no turn: it checks the account, asks for the model list and ignores later
+messages, so the check spends no billable tokens. Holt waits at most 15 seconds,
+then stops the runner and removes the scratch folder, never one that holds files.
+The owner gets fixed messages with no error text of the CLI in them. A check that
+works also refreshes the provider's live model list
+(`server/tests/providers-readiness.test.ts`).
+
 ### Guided setup
 
 `deploy/setup.sh` runs as root on the box, started by the owner.
 `deploy/get-holt.sh` downloads over HTTPS only and unpacks nothing until the
 archive matches its `.sha256`; that shows a whole file, not who built it.
 `deploy/remote-setup.sh` uses the laptop's own `ssh` and keys, keeps no password,
-and with `--from-source` sends no file that git ignores. A provider's sign-in
+and with `--from-source` sends no file that git ignores. Piped from a release
+(`curl … | bash`), the script itself is checked by nothing but HTTPS, and the
+machine downloads `get-holt.sh` from the same release. A provider's sign-in
 runs on the owner's terminal as `agent`, and setup neither captures nor logs it.
 
 Turning on the firewall from the wrong connection would lock the owner out. Setup,
 and `deploy/provision.sh` on its own, do not turn it on while an SSH connection
-from outside the tailnet is open unless the owner says so. Over SSH, unless run with `--yes`, setup first arms a systemd timer that puts the old rules back after 120 seconds, and keeps the
+from outside the tailnet is open unless the owner says so. A Tailscale SSH session
+is recognized as one through the tailnet (`deploy/tests/test_setup.py`). Over SSH, unless run with `--yes`, setup first arms a systemd timer that puts the old rules back after 120 seconds, and keeps the
 new ones only when the owner confirms. The owner can skip the firewall, and until
 it is on the home network can reach the box's services. The installer publishes
 Holt with `tailscale serve` on port 443, replaces nothing that is there and never
-accepts Funnel (`deploy/tests/test_setup.py`, `deploy/tests/test_install.py`,
+accepts Funnel. When Tailscale is signed in, setup checks ports 443 and 8443 (phone
+alerts) before it installs anything, and a first install stops on a conflict
+(`deploy/tests/test_setup.py`, `deploy/tests/test_install.py`,
 `deploy/tests/test_deploy.py`, `deploy/verify-boundary.sh`).
+
+`holt notifications` (`deploy/files/holt`) shows the owner what the phone needs.
+`/etc/holt/credentials/ntfy-phone-password` stays readable by root only: the command
+reads it through `sudo`, and prints it only after `--show-password` or a press of
+Enter at the terminal. The password is never put in a QR code, a URL or a command's
+arguments; the QR code holds the server and topic (`deploy/tests/test_holt_cli.py`).
 
 ### Reading a link
 

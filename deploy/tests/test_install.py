@@ -832,6 +832,26 @@ class PurgeTest(unittest.TestCase):
         # /etc/holt holds /etc/holt/local-browser certificates as well as config and credentials.
         self.assertIn("/etc/holt", data.group(1))
 
+    def test_removes_every_program_that_provision_puts_in_usr_local_bin(self) -> None:
+        files = re.search(r"^FILES=\((.*?)\)$", UNINSTALL.read_text(), re.MULTILINE | re.DOTALL)
+        assert files is not None
+        installed = set(re.findall(r"/usr/local/bin/holt[a-z-]*", PROVISION.read_text()))
+        self.assertIn("/usr/local/bin/holt", installed)
+        self.assertLessEqual(installed, set(files.group(1).split()))
+
+    def test_step_files_removes_the_holt_command_and_is_safe_to_repeat(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            command, other = Path(folder, "holt"), Path(folder, "holt-of-somebody-else")
+            command.write_text("")
+            other.write_text("")
+            script = (common() + function(UNINSTALL, "remove") + function(UNINSTALL, "step_files")
+                      + f"rmdir() {{ return 1; }}\nFILES=({command})\nstep_files\nstep_files\n")
+            result = bash(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([line.split()[1] for line in result.stdout.splitlines()], ["changed", "unchanged"])
+            self.assertFalse(command.exists())
+            self.assertTrue(other.exists())
+
     def test_every_systemd_unit_is_uninstalled_and_sockets_stop_before_their_services(self) -> None:
         match = re.search(r"^UNITS=\((.*?)\)$", UNINSTALL.read_text(), re.MULTILINE | re.DOTALL)
         assert match is not None
@@ -898,6 +918,20 @@ class PurgeTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("refusing to modify symlink", result.stderr)
             self.assertIn("holt.internal", target.read_text())
+
+
+class ProvisionHoltCommandTest(unittest.TestCase):
+    def test_the_service_step_installs_the_holt_command_as_roots_own(self) -> None:
+        body = (
+            "set -euo pipefail\nCHAT_BROKER_CHANGED=0 ARENA_BROKER_CHANGED=0 WARNINGS=()\n"
+            "CHAT_UNIT=/dev/null ARENA_UNIT=/dev/null FILES_DIR=files SYSTEMD_FILES_DIR=systemd SCRIPT_DIR=.\n"
+            "changed() { :; }\nensure_dir() { :; }\nrefuse_symlink() { :; }\nsystemctl() { :; }\ncmp() { :; }\n"
+            'ensure_file() { echo "$*"; }\n'
+        )
+        result = bash(body + function(PROVISION, "step_holt_service") + "step_holt_service\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("files/holt /usr/local/bin/holt root root 0755", result.stdout.splitlines())
+        self.assertIn("files/holt-admin /usr/local/bin/holt-admin root root 0755", result.stdout.splitlines())
 
 
 class ProvisionLocalBrowserDeferTest(unittest.TestCase):
@@ -1179,6 +1213,93 @@ tailscale() {{
 
     def test_runs_right_after_the_service(self) -> None:
         self.assertIn("\nstep_service\nstep_tailscale_serve\nstep_check\n", INSTALL.read_text())
+
+
+class ProvisionNtfyServeTest(unittest.TestCase):
+    """step_ntfy_serve of provision.sh never replaces or accepts what is not ntfy alone."""
+
+    HOST = "holt.example.ts.net:8443"
+    NTFY = {"Proxy": "http://127.0.0.1:2586"}
+    APP = {"Proxy": "http://127.0.0.1:3000"}
+
+    def web(self, handlers: dict[str, object], host: str = HOST, **more: object) -> dict[str, object]:
+        return {"TCP": {"8443": {"HTTPS": True}}, "Web": {host: {"Handlers": handlers}}, **more}
+
+    def step(self, serve: object, fails: bool = False) -> tuple[str, str, list[str]]:
+        """The status, the warnings and the calls that change something."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "serve").write_text(serve if isinstance(serve, str) else json.dumps(serve))
+            result = bash(
+                "set -euo pipefail\nSTATUS=unchanged WARNINGS=() NTFY_PORT=2586 NTFY_SERVE_PORT=8443\n"
+                "timeout() { shift; \"$@\"; }\ntailscale_running() { :; }\ntailscale_has_certs() { :; }\n"
+                "tailscale_dns_name() { echo holt.example.ts.net; }\n"
+                f"tailscale() {{ if [[ $* == 'serve status --json' ]]; then {'return 1' if fails else f'cat {folder}/serve'}; "
+                f"else echo \"$*\" >>{folder}/log; fi; }}\n"
+                + "".join(function(PROVISION, name) for name in ("changed", "skipped", "ntfy_serve_state", "step_ntfy_serve"))
+                + 'step_ntfy_serve; echo "$STATUS"; printf "%s\\n" "${WARNINGS[@]}"'
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            status, _, warnings = result.stdout.partition("\n")
+            log = Path(folder, "log")
+            return status, warnings.strip(), log.read_text().splitlines() if log.exists() else []
+
+    def test_takes_the_port_only_when_it_is_free(self) -> None:
+        holt = {"TCP": {"443": {"HTTPS": True}, "18443": {"HTTPS": True}},
+                "Web": {"holt.example.ts.net:443": {"Handlers": {"/": self.APP}},
+                        "holt.example.ts.net:18443": {"Handlers": {"/": self.APP}}},
+                "AllowFunnel": {"holt.example.ts.net:443": True}}
+        for serve in ({}, "null", holt):
+            with self.subTest(serve=serve):
+                self.assertEqual(self.step(serve), ("changed", "", ["serve --bg --https=8443 http://127.0.0.1:2586"]))
+
+    def test_is_unchanged_when_ntfy_is_there_alone(self) -> None:
+        for more in ({}, {"AllowFunnel": {"holt.example.ts.net:443": True, self.HOST: False}}, {"Foreground": None}):
+            self.assertEqual(self.step(self.web({"/": self.NTFY}, **more)), ("unchanged", "", []))
+
+    def test_never_accepts_funnel(self) -> None:
+        funnel = {"AllowFunnel": {self.HOST: True}}
+        for serve in (self.web({"/": self.NTFY}, **funnel), self.web({"/": self.APP}, **funnel), funnel,
+                      {**self.web({"/": self.NTFY}), "Foreground": {"x": funnel}}):
+            with self.subTest(serve=serve):
+                status, warnings, calls = self.step(serve)
+                self.assertEqual((status, calls), ("skipped", []))
+                self.assertIn("Tailscale Funnel", warnings)
+
+    def test_never_replaces_or_accepts_anything_else(self) -> None:
+        ntfy = self.web({"/": self.NTFY})
+        old = "old-name.example.ts.net:8443"
+        both = json.loads(json.dumps(ntfy))
+        both["Web"][old] = {"Handlers": {"/": self.NTFY}}
+        for serve, shown in [
+            (self.web({"/": self.APP}), "http://127.0.0.1:3000"),
+            (self.web({"/": self.NTFY, "/app": self.APP}), "/app -> http://127.0.0.1:3000"),
+            (self.web({"/app": self.APP, "/": self.NTFY}), "/app -> http://127.0.0.1:3000"),
+            (self.web({"/": {"Path": "/srv/files"}}), "/srv/files"),
+            (self.web({"/": {**self.NTFY, "Text": "x"}}), "with more settings"),
+            (self.web({}), "-> nothing"),
+            (self.web({"/": self.NTFY}, host=old), "sudo tailscale serve reset"),
+            (both, "sudo tailscale serve reset"),
+            ({"TCP": {"8443": {"TCPForward": "127.0.0.1:22"}}}, "127.0.0.1:22"),
+            ({**ntfy, "TCP": {"8443": {"HTTPS": True, "TCPForward": "127.0.0.1:22"}}}, "127.0.0.1:22"),
+            ({**ntfy, "TCP": {"8443": {"HTTP": True}}}, "TCP port 8443 -> HTTP"),
+            ({"TCP": {"8443": {"HTTPS": True}}}, "incomplete"),
+            ({"Web": ntfy["Web"]}, "incomplete"),
+            ({"Foreground": {"x": ntfy}}, "runs in a terminal"),
+            ({**ntfy, "Foreground": {"x": self.web({"/dev": self.APP})}}, "/dev -> http://127.0.0.1:3000"),
+        ]:
+            with self.subTest(serve=serve):
+                status, warnings, calls = self.step(serve)
+                self.assertEqual((status, calls), ("skipped", []))
+                self.assertIn("already in use by Tailscale", warnings)
+                self.assertIn(shown, warnings)
+
+    def test_what_cannot_be_read_is_left_alone(self) -> None:
+        for serve in ("", "garbage", "[1]", '{"Web": 1}', '{"TCP": {"8443": 1}}', '{"Web": {"a:8443": {"Handlers": [1]}}}'):
+            with self.subTest(serve=serve):
+                status, warnings, calls = self.step(serve)
+                self.assertEqual((status, calls), ("skipped", []))
+                self.assertIn("could not be read", warnings)
+        self.assertEqual(self.step({}, fails=True)[::2], ("skipped", []))
 
 
 class NextStepsTest(unittest.TestCase):

@@ -21,12 +21,31 @@ rest. The manual steps on this page are for a Holt set up from a checkout.
 | `provision.sh`       | `sudo deploy/provision.sh`               | Users, tools, firewall and services. Safe to run again: each step prints `changed`, `unchanged` or `skipped` |
 | `verify-boundary.sh` | `deploy/verify-boundary.sh`, as yourself | Checks the result and prints PASS or FAIL per check                                                          |
 
+`remote-setup.sh` needs no checkout: the copy on the releases page works when
+downloaded or piped (`curl -fsSL <release address>/remote-setup.sh | bash -s --
+user@host`).
+
+`setup.sh` and `provision.sh` detect Tailscale SSH sessions for the firewall step.
+`setup.sh` also checks ports 443 and 8443 in Tailscale Serve before it installs
+anything, when Tailscale is signed in: on a first install, another use of either
+port, or Funnel, stops it.
+
 `install-common.sh` is what `setup.sh`, `install.sh`, `upgrade.sh` and
 `uninstall.sh` share. `files/` holds the files that `provision.sh` installs.
 `systemd/holt.service` is the unit for the Holt server. `provision.sh` installs it
-and the `holt-admin` command but does not start the service. See
+and the `holt` and `holt-admin` commands but does not start the service. See
 [docs/operations.md](../docs/operations.md) for installing the app, running,
 checking and stopping it.
+
+### The `holt` command
+
+`files/holt` is installed as `/usr/local/bin/holt`, the owner's one command:
+`holt setup`, `holt doctor`, `holt status`, `holt logs`, `holt pair`,
+`holt sessions`, `holt revoke`, `holt providers`,
+`holt providers login <claude|codex|gemini>`, `holt notifications`,
+`holt add latex` and `holt upgrade <release file>`. `holt help` explains them, and
+so does [docs/install.md](../docs/install.md#the-holt-command). `setup`,
+`add latex` and `upgrade` run the scripts in `/opt/holt/app/deploy`.
 
 ### Provisioning options
 
@@ -308,6 +327,12 @@ Devices** in that browser. See `docs/operations.md` for sessions, revocation and
 the on-box test checklist.
 
 ## Phone notifications (ntfy)
+
+`holt notifications` prints what the phone needs: the server URL, the topic, the
+username and a terminal QR code of the topic's address. The password is in no QR
+code or URL; it is shown only with `--show-password` or after you press Enter at
+the prompt. The password file stays readable by root only. The rest of this section
+is the same by hand.
 
 ntfy runs on the box on `127.0.0.1:2586` and is reachable only over Tailscale at
 `https://<box>.<tailnet>.ts.net:8443`. Nobody can read or post without logging

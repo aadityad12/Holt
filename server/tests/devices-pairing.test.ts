@@ -3,6 +3,7 @@ import {
   createdPairingCodeSchema,
   devicesResponseSchema,
   encodeQr,
+  pairingCodeStatusSchema,
   qrTerminal,
   setupStatusSchema,
 } from "@holt/shared";
@@ -19,6 +20,7 @@ import {
   createBrowserPairingCode,
   createPairingCode,
   FULL_GRANT,
+  getBrowserPairingCodeStatus,
   PAIRING_CODE_TTL_MS,
   PairingCodeLabelError,
   redeemPairingCode,
@@ -507,6 +509,116 @@ describe("a code made in a browser", () => {
 });
 
 describe("the device routes", () => {
+  it("only tells the issuer which session redeemed this exact code", async () => {
+    await withRig(async (r) => {
+      const desk = await r.direct();
+      const other = await r.direct("other");
+      const base = "/api/devices/pairing-codes";
+      const made = createdPairingCodeSchema.parse((await r.send("POST", base, desk.cookie)).json());
+      const url = `${base}/${made.id}`;
+      const read = async () => {
+        const response = await r.send("GET", url, desk.cookie);
+        expect(response.statusCode).toBe(200);
+        expect(response.headers["cache-control"]).toBe("no-store");
+        return pairingCodeStatusSchema.parse(response.json());
+      };
+      expect(await read()).toEqual({ id: made.id, status: "pending" });
+      await r.viaBrowser(other, "another phone");
+      expect(await read()).toEqual({ id: made.id, status: "pending" });
+      expect(() => redeemPairingCode(r.db, made.code, "phone", r.now(), () => false)).toThrow(
+        /audit/,
+      );
+      expect(await read()).toEqual({ id: made.id, status: "pending" });
+      const paired = await r.redeem(made.code);
+      expect(paired.statusCode).toBe(200);
+      const secret = sessionSecretFromCookies(String(paired.headers["set-cookie"]));
+      const session = findSession(r.db, secret ?? "", r.now());
+      expect(session).toBeDefined();
+      const redeemed = {
+        id: made.id,
+        status: "redeemed",
+        device_label: "phone",
+        session_id: session?.id,
+      };
+      expect(await read()).toEqual(redeemed);
+      r.advance(PAIRING_CODE_TTL_MS);
+      expect(await read()).toEqual(redeemed);
+      for (const [cookie, id] of [
+        [other.cookie, String(made.id)],
+        [desk.cookie, "1"], // printed on the box
+        [desk.cookie, "9999"],
+        [desk.cookie, "0"],
+        [desk.cookie, "1e3"],
+        [desk.cookie, "9".repeat(16)],
+      ] as const) {
+        const missing = await r.send("GET", `${base}/${id}`, cookie);
+        expect(missing.statusCode).toBe(404);
+        expect(missing.json()).toEqual({ error: "not_found" });
+      }
+    });
+  });
+
+  it("reports replacement, cancellation and expiry independently", async () => {
+    await withRig(async (r) => {
+      const { cookie } = await r.direct();
+      const base = "/api/devices/pairing-codes";
+      const create = async () =>
+        createdPairingCodeSchema.parse((await r.send("POST", base, cookie)).json()).id;
+      const read = async (id: number) => (await r.send("GET", `${base}/${id}`, cookie)).json();
+      const replaced = await create();
+      const cancelled = await create();
+      expect(await read(replaced)).toEqual({ id: replaced, status: "cancelled" });
+      expect((await r.send("DELETE", `${base}/${cancelled}`, cookie)).statusCode).toBe(200);
+      expect(await read(cancelled)).toEqual({ id: cancelled, status: "cancelled" });
+      const expired = await create();
+      r.advance(PAIRING_CODE_TTL_MS);
+      expect(await read(expired)).toEqual({ id: expired, status: "expired" });
+      expect(await read(cancelled)).toEqual({ id: cancelled, status: "cancelled" });
+      expect(await read(replaced)).toEqual({ id: replaced, status: "cancelled" });
+    });
+  });
+
+  it("keeps an expired code expired when it is cancelled or replaced", async () => {
+    await withRig(async (r) => {
+      const { cookie, session } = await r.direct();
+      const base = "/api/devices/pairing-codes";
+      const { id } = createdPairingCodeSchema.parse((await r.send("POST", base, cookie)).json());
+      const read = async () => (await r.send("GET", `${base}/${id}`, cookie)).json();
+      r.advance(PAIRING_CODE_TTL_MS);
+      expect(cancelPairingCode(r.db, r.audit, id, session.id, "", r.now())).toBe(false);
+      expect((await r.send("DELETE", `${base}/${id}`, cookie)).statusCode).toBe(404);
+      expect(r.rows("pair.cancel")).toEqual([]);
+      expect(await read()).toEqual({ id, status: "expired" });
+      expect((await r.send("POST", base, cookie)).statusCode).toBe(201);
+      expect(await read()).toEqual({ id, status: "expired" });
+    });
+  });
+
+  it.each([
+    ["one session", (r: Rig, id: number) => revokeSession(r.db, id, r.now())],
+    ["all sessions", (r: Rig) => revokeAllSessions(r.db, r.now())],
+  ])("cancels pending codes and keeps expired ones when %s end", async (_what, revoke) => {
+    await withRig(async (r) => {
+      const desk = await r.direct();
+      const idOf = (made: ReturnType<typeof make>): number => {
+        if (!made.ok) throw new Error(made.error);
+        return made.id;
+      };
+      const expired = idOf(make(r, desk));
+      r.advance(PAIRING_CODE_TTL_MS);
+      const pending = idOf(make(r, desk));
+      revoke(r, desk.session.id);
+      const status = (id: number) =>
+        getBrowserPairingCodeStatus(r.db, id, desk.session.id, r.now())?.status;
+      expect(status(pending)).toBe("cancelled");
+      expect(status(expired)).toBe("expired");
+      const row = (id: number) =>
+        r.db.prepare("SELECT used_at, cancelled_at FROM pairing_codes WHERE id = ?").get(id);
+      expect(row(pending)).toEqual({ used_at: iso(r.now()), cancelled_at: iso(r.now()) });
+      expect(row(expired)).toEqual({ used_at: null, cancelled_at: null });
+    });
+  });
+
   it("list the signed-in devices without their secrets", async () => {
     await withRig(async (r) => {
       const desk = await r.direct();
@@ -663,6 +775,7 @@ describe("the device routes", () => {
 
   const EVERY_ROUTE = [
     ["GET", "/api/devices"],
+    ["GET", "/api/devices/pairing-codes/1"],
     ["POST", "/api/devices/pairing-codes"],
     ["DELETE", "/api/devices/pairing-codes/1"],
     ["DELETE", "/api/devices/1"],

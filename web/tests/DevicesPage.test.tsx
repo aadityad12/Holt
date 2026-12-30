@@ -47,6 +47,7 @@ const list = (
 });
 
 const CODE = "7K3M-Q9XD-4HTA";
+const STATUS = "/api/devices/pairing-codes/9";
 const made = (scope: "full" | "usage:push" = "full") =>
   Response.json(
     {
@@ -180,6 +181,7 @@ describe("pairing a phone", () => {
     const { api } = show({
       "GET /api/devices": () => Response.json(list(signedIn)),
       "POST /api/devices/pairing-codes": () => made(),
+      [`GET ${STATUS}`]: { id: 9, status: "pending" },
     });
     await browsers();
     vi.useFakeTimers();
@@ -206,12 +208,21 @@ describe("pairing a phone", () => {
     expect(screen.getByRole("timer").textContent).toBe("Expires in 4:57");
     expect(screen.getByText(CODE)).toBeTruthy();
 
-    // A laptop that pairs meanwhile is not the phone.
-    signedIn = [desk, device(7, { scope: "usage:push" })];
+    // A browser that pairs independently has the same scope.
+    signedIn = [desk, device(7)];
     await act(() => vi.advanceTimersByTimeAsync(3_000));
     expect(screen.getByText(CODE)).toBeTruthy();
+    expect(screen.queryByText(/is paired\./)).toBeNull();
+    expect(api.of("GET", STATUS)).toHaveLength(2);
+    expect(api.of("GET", "/api/devices")).toHaveLength(1);
 
-    signedIn = [desk, phone];
+    signedIn = [...signedIn, phone];
+    api.answers[`GET ${STATUS}`] = {
+      id: 9,
+      status: "redeemed",
+      device_label: "phone",
+      session_id: 2,
+    };
     await act(() => vi.advanceTimersByTimeAsync(3_000));
     expect(screen.getByText("phone is paired.")).toBeTruthy();
     expect(screen.queryByText(CODE)).toBeNull();
@@ -220,9 +231,9 @@ describe("pairing a phone", () => {
       within(screen.getByRole("list", { name: "Signed-in browsers" })).getByText("phone"),
     ).toBeTruthy();
 
-    const asked = api.of("GET", "/api/devices").length;
     await act(() => vi.advanceTimersByTimeAsync(9_000));
-    expect(api.of("GET", "/api/devices")).toHaveLength(asked);
+    expect(api.of("GET", "/api/devices")).toHaveLength(2);
+    expect(api.of("GET", STATUS)).toHaveLength(3);
   });
 
   function panel(
@@ -230,7 +241,7 @@ describe("pairing a phone", () => {
     props: Partial<Parameters<typeof PairDevicePanel>[0]> = {},
   ) {
     vi.useFakeTimers();
-    const api = stubApi({ "GET /api/devices": list([desk]), ...answers });
+    const api = stubApi({ [`GET ${STATUS}`]: { id: 9, status: "pending" }, ...answers });
     const view = render(
       <PairDevicePanel
         publicOrigin={ORIGIN}
@@ -242,6 +253,29 @@ describe("pairing a phone", () => {
     );
     return { api, ...view, wait: (ms = 10) => act(() => vi.advanceTimersByTimeAsync(ms)) };
   }
+
+  it.each([
+    ["cancelled", "The code was cancelled."],
+    ["expired", "The code has expired."],
+    ["redeemed", "Device is paired."],
+  ])("clears the QR code and stops polling when the code is %s", async (status, message) => {
+    const onPaired = vi.fn();
+    const { api, wait } = panel(
+      {
+        "POST /api/devices/pairing-codes": () => made(),
+        [`GET ${STATUS}`]: { id: 9, status },
+      },
+      { onPaired },
+    );
+    await wait();
+    await wait(3_000);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText(CODE)).toBeNull();
+    expect(screen.queryByRole("img", { name: /QR code/ })).toBeNull();
+    await wait(6_000);
+    expect(api.of("GET", STATUS)).toHaveLength(1);
+    expect(onPaired).toHaveBeenCalledTimes(status === "redeemed" ? 1 : 0);
+  });
 
   it("cancels the code and closes", async () => {
     const onClose = vi.fn();
@@ -280,12 +314,88 @@ describe("pairing a phone", () => {
     expect(api.of("POST", "/api/devices/pairing-codes")).toHaveLength(2);
   });
 
+  it("hides the code at expiry although a look hangs, and still finds a late pairing", async () => {
+    const onPaired = vi.fn();
+    const { api, wait } = panel(
+      {
+        "POST /api/devices/pairing-codes": () => made(),
+        [`GET ${STATUS}`]: () => new Promise<Response>(() => undefined),
+      },
+      { onPaired },
+    );
+    await wait();
+    await wait(5 * 60_000 - 20);
+    expect(screen.getByRole("img", { name: /QR code/ })).toBeTruthy();
+    expect(api.of("GET", STATUS)).toHaveLength(1);
+
+    let answer: (response: Response) => void = () => undefined;
+    api.answers[`GET ${STATUS}`] = () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+    await wait(20);
+    expect(screen.queryByRole("img", { name: /QR code/ })).toBeNull();
+    expect(screen.queryByText(CODE)).toBeNull();
+    expect(screen.getByText("The code has expired.")).toBeTruthy();
+    expect(api.of("GET", STATUS)).toHaveLength(2);
+    expect(onPaired).not.toHaveBeenCalled();
+
+    answer(Response.json({ id: 9, status: "redeemed", device_label: "late phone", session_id: 2 }));
+    await wait();
+    expect(screen.getByText("late phone is paired.")).toBeTruthy();
+    expect(onPaired).toHaveBeenCalledOnce();
+    await wait(9_000);
+    expect(api.of("GET", STATUS)).toHaveLength(2);
+  });
+
+  it("gives the last look five seconds, and drops it for a new code", async () => {
+    const onPaired = vi.fn();
+    const answers: ((response: Response) => void)[] = [];
+    const { api, wait } = panel({ "POST /api/devices/pairing-codes": () => made() }, { onPaired });
+    const late = () =>
+      Response.json({ id: 9, status: "redeemed", device_label: "late phone", session_id: 2 });
+    const expire = async () => {
+      api.answers[`GET ${STATUS}`] = { id: 9, status: "pending" };
+      await wait(5 * 60_000 - 20);
+      api.answers[`GET ${STATUS}`] = () =>
+        new Promise<Response>((resolve) => answers.push(resolve));
+      await wait(20);
+      expect(screen.getByText("The code has expired.")).toBeTruthy();
+    };
+    await wait();
+    await expire();
+    await wait(5_000);
+    answers.at(-1)!(late());
+    await wait();
+    expect(screen.getByText("The code has expired.")).toBeTruthy();
+
+    press("Make a new code");
+    await wait();
+    await expire();
+    press("Make a new code");
+    await wait();
+    answers.at(-1)!(late());
+    await wait();
+    expect(screen.getByText(CODE)).toBeTruthy();
+    expect(answers).toHaveLength(2);
+    expect(onPaired).not.toHaveBeenCalled();
+  });
+
+  it("hides the code of a device that slept past its end as soon as it looks again", async () => {
+    const { wait } = panel({ "POST /api/devices/pairing-codes": () => made() });
+    await wait();
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    await wait(3_000);
+    expect(screen.queryByRole("img", { name: /QR code/ })).toBeNull();
+    expect(screen.getByText("The code has expired.")).toBeTruthy();
+  });
+
   it("does not ask while the page is hidden, or after it is closed", async () => {
     const { api, wait, unmount } = panel({
       "POST /api/devices/pairing-codes": () => made(),
     });
     await wait();
-    const asked = () => api.of("GET", "/api/devices").length;
+    const asked = () => api.of("GET", STATUS).length;
     const before = asked();
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     fireEvent(document, new Event("visibilitychange"));
@@ -345,10 +455,10 @@ describe("laptops that send usage", () => {
   });
 
   it("makes a code for one here, and keeps the way from the host", async () => {
-    let signedIn = [desk];
     const { api } = show({
-      "GET /api/devices": () => Response.json(list(signedIn)),
+      "GET /api/devices": list([desk]),
       "POST /api/devices/pairing-codes": () => made("usage:push"),
+      [`GET ${STATUS}`]: { id: 9, status: "redeemed", device_label: "work", session_id: 5 },
     });
     await browsers();
     const steps = screen.getByText("Connect a laptop").closest("details")!;
@@ -367,7 +477,6 @@ describe("laptops that send usage", () => {
     ]);
     expect(within(steps).getByText(CODE)).toBeTruthy();
 
-    signedIn = [desk, device(5, { device_label: "work", scope: "usage:push" })];
     await act(() => vi.advanceTimersByTimeAsync(3_000));
     expect(screen.getByText(/^work is paired\./)).toBeTruthy();
     expect(api.of("GET", "/api/usage/devices")).toHaveLength(2);

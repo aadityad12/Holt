@@ -67,21 +67,28 @@ bash get-holt.sh
 It downloads the latest release, checks its checksum and starts `deploy/setup.sh`
 with `sudo`. If `curl` is missing, run `sudo apt-get install -y curl` first.
 
-Or start from your laptop, in a checkout of Holt, and let it connect over SSH:
+Or start from your laptop and let it connect over SSH. No clone is needed:
 
 ```bash
-deploy/remote-setup.sh you@machine
+curl -fsSL https://github.com/aadityad12/Holt/releases/latest/download/remote-setup.sh | bash -s -- you@machine
 ```
+
+You can also download `remote-setup.sh` from the release and run it with `bash`,
+or run `deploy/remote-setup.sh you@machine` in a checkout.
 
 Setup asks its questions first:
 
 1. It checks the machine and shows what it will change.
+   If Tailscale is already signed in, it also checks that nothing else uses port
+   443 (Holt's page) or port 8443 (phone alerts) in Tailscale Serve. On a first
+   install, a conflict stops setup before anything changes.
 2. It offers the LaTeX compiler (about 580 MB). Only Applier's resumes need it, so
    the default is no. You can add it later, or pass `--latex`. Nothing has changed
    yet: it starts when you press Enter.
 3. It signs the machine in to Tailscale with a link and QR code, confirms which
    login may open Holt and checks for HTTPS certificates.
-4. It turns on the firewall. If you are connected over SSH, you get 120 seconds to
+4. It turns on the firewall. If you are connected over SSH (OpenSSH or Tailscale
+   SSH, which setup detects), you get 120 seconds to
    confirm that a new connection over Tailscale works. Without your answer, the
    firewall goes back to how it was.
 
@@ -89,12 +96,35 @@ Then it installs by itself for about 10 to 15 minutes, including
 `tailscale serve` on port 443. At the end it helps you sign in to Claude or
 ChatGPT, offers to close your home folder to the agents, runs the boundary checks
 and shows a pairing code and QR code for your first browser. Scan it or type the
-code on a laptop or phone that is on your tailnet.
+code on a laptop or phone that is on your tailnet. It also offers to set up
+[phone notifications](../deploy/README.md#phone-notifications-ntfy).
 
 If anything is interrupted or left undone, run the same command again. Setup looks
 at what the machine has now and continues with what is missing. See
 [troubleshooting](troubleshooting.md#setup-and-the-installer) for the common
 stops.
+
+### The `holt` command
+
+Setup installs `/usr/local/bin/holt` on the host. Run it as yourself; it asks for
+your `sudo` password when a command needs it.
+
+```bash
+holt doctor                        # check Holt, the walls between users and the sign-ins
+holt status                        # the service and its Tailscale address
+holt logs                          # the last lines of Holt's log
+holt pair                          # pair a phone or browser
+holt sessions                      # list paired devices
+holt revoke <id>                   # sign a device out (or --all)
+holt providers                     # which providers are signed in
+holt providers login <claude|codex>
+holt notifications                 # set up alerts on your phone
+holt add latex                     # add the LaTeX compiler
+holt upgrade <release file>        # change to another version
+holt setup                         # run setup again, or go on with one that stopped
+```
+
+`holt help` lists them all. Releases up to 0.2.2 do not include this command.
 
 ### Build from source instead
 
@@ -160,12 +190,12 @@ A browser added this way cannot add another browser, and it does not count as a
 fresh sign-in for the owner shell or Publish. For either, pair from the host:
 
 ```bash
-sudo -u holt holt-admin pair --qr
+holt pair
 ```
 
 ## Optional next steps
 
 - [Phone notifications](../deploy/README.md#phone-notifications-ntfy), so you know
-  when an agent needs you.
+  when an agent needs you: run `holt notifications` on the host.
 - [OSS Scout](operations.md#scout-data) finds open-source issues to work on. It
   needs its own data repository and two GitHub tokens. Holt works without it.

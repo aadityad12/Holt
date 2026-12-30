@@ -43,7 +43,7 @@ LOCAL_BROWSER_HOSTS=(
   "::1 holt.internal # added by Holt's provision.sh"
 )
 # Programs and settings outside /opt/holt that only Holt uses.
-FILES=(/usr/local/bin/holt-admin /usr/local/bin/holtgit /usr/local/bin/holt-latex-check
+FILES=(/usr/local/bin/holt /usr/local/bin/holt-admin /usr/local/bin/holtgit /usr/local/bin/holt-latex-check
   /usr/local/libexec/holt /usr/local/lib/holt
   /etc/sudoers.d/holt-agentctl /etc/sudoers.d/holt-ownerctl /etc/sudoers.d/holt-ownerctl-publish
   /etc/claude-code/managed-settings.d/50-holt-guard.json /etc/holt/tmux.conf

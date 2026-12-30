@@ -135,12 +135,14 @@ import {
   type UsageSessionResponse,
   createdPairingCodeSchema,
   devicesResponseSchema,
+  pairingCodeStatusSchema,
   providerCheckResultSchema,
   providersStatusResponseSchema,
   setupStatusSchema,
   type CreatedPairingCodeDto,
   type CreatePairingCodeRequestDto,
   type DevicesResponseDto,
+  type PairingCodeStatusDto,
   type ProviderCheckResultDto,
   type ProvidersStatusResponseDto,
   type SetupStatusDto,
@@ -1231,6 +1233,16 @@ export function postDevicePairingCode(
     method: "POST",
     json: body,
     schema: createdPairingCodeSchema,
+    ...options,
+  });
+}
+
+export function fetchDevicePairingCodeStatus(
+  id: number,
+  options: FetchStatusOptions = {},
+): Promise<PairingCodeStatusDto> {
+  return apiRequest(`/api/devices/pairing-codes/${id}`, {
+    schema: pairingCodeStatusSchema,
     ...options,
   });
 }
