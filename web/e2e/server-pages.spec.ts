@@ -85,15 +85,52 @@ for (const width of [390, 1280]) {
       route.fulfill({ contentType: "text/javascript", body: buildPairScript("/") }),
     );
     await page.goto("/pair");
+    const command = page.getByText("sudo -u holt holt-admin pair");
+    await expect(command).toBeHidden();
+    await page.getByText("Need a new code?").click();
+    await expect(command).toBeVisible();
+    await page.getByText("Need a new code?").click();
+    await page.getByLabel("Pairing code").fill("7K3M");
+    await page.getByRole("button", { name: "Pair" }).click();
+    await expect(page.getByRole("status")).toContainText("Enter all 12 characters");
+    await expect(command).toBeHidden();
     await page.getByLabel("Pairing code").fill("7K3M-Q9XD-4HTA");
     await page.getByRole("button", { name: "Pair" }).click();
     await expect(page.getByRole("status")).toContainText(
       "It may be mistyped, already used or older than 5 minutes.",
     );
     await expectNothingPastTheEdge(page);
+    await expect(command).toBeVisible();
     status = 429;
     await page.getByRole("button", { name: "Pair" }).click();
     await expect(page.getByRole("status")).toContainText("Wait 10 minutes");
     await expectNothingPastTheEdge(page);
   });
 }
+
+test("pairing submits once and lets the owner retry after a network failure", async ({ page }) => {
+  await page.route("**/pair", (route) =>
+    route.fulfill({ contentType: "text/html", body: renderPairPage() }),
+  );
+  await page.route("**/pair.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: buildPairScript("/") }),
+  );
+  let requests = 0;
+  await page.route("**/api/pair", (route) => {
+    requests++;
+    return requests === 1 ? route.abort() : route.fulfill({ status: 503 });
+  });
+  await page.goto("/pair");
+  await page.getByLabel("Pairing code").fill("7k3m q9xd 4hta");
+  await page.locator("form").evaluate((form: HTMLFormElement) => {
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await expect(page.getByRole("status")).toContainText("could not be reached");
+  expect(requests).toBe(1);
+  await page.getByRole("button", { name: "Pair" }).click();
+  await expect(page.getByRole("status")).toContainText("could not check the code");
+  await expect(page.getByRole("button", { name: "Pair" })).toBeEnabled();
+  await expect(page.getByText("sudo -u holt holt-admin pair")).toBeHidden();
+  expect(requests).toBe(2);
+});

@@ -4,6 +4,7 @@ import { holtLogo } from "../brand.js";
 import type { Db } from "../db.js";
 import { markup } from "../html.js";
 import { PAGE_BASE_STYLE } from "../page-style.js";
+import { PAIRING_CODE_LENGTH } from "./codes.js";
 import { PairingLimiter, redeemPairingCode, type RedeemResult } from "./pairing.js";
 import { peerOf } from "./rules.js";
 import { isSessionScope, sessionCookie, type SessionScope } from "./sessions.js";
@@ -72,17 +73,26 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
 (function () {
   var form = document.getElementById("pair");
   var status = document.getElementById("status");
-  if (!form || !status) return;
+  var help = document.getElementById("new-code");
+  var button = form && form.querySelector("button");
+  if (!form || !status || !button) return;
   form.addEventListener("submit", function (event) {
     event.preventDefault();
+    if (button.disabled) return;
     var data = new FormData(form);
+    var code = String(data.get("code") || "");
+    if (code.replace(/[\\s-]/g, "").length !== ${PAIRING_CODE_LENGTH}) {
+      status.textContent = "Enter all ${PAIRING_CODE_LENGTH} characters. Spaces and dashes are optional.";
+      return;
+    }
+    button.disabled = true;
     status.textContent = "Checking the code\\u2026";
     fetch("/api/pair", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        code: String(data.get("code") || ""),
+        code: code,
         device_label: String(data.get("device_label") || "")
       })
     }).then(function (response) {
@@ -93,19 +103,27 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
           ? next
           : ${JSON.stringify(redirectTarget)};
         window.location.assign(dest + (window.location.hash || ""));
-      } else if (response.status === 429) {
-        status.textContent = "Too many failed attempts. Wait 10 minutes, then run holt-admin pair for a new code.";
+        return;
+      }
+      button.disabled = false;
+      if (response.status >= 500) {
+        status.textContent = "Holt could not check the code. Try again.";
+        return;
+      }
+      if (help) help.open = true;
+      if (response.status === 429) {
+        status.textContent = "Too many failed attempts. Wait 10 minutes, then request a new code.";
       } else {
-        status.textContent = "That code did not work. It may be mistyped, already used or older than 5 minutes. Run holt-admin pair for a new one.";
+        status.textContent = "That code did not work. It may be mistyped, already used or older than 5 minutes. Check the code or request a new one.";
       }
     }, function () {
+      button.disabled = false;
       status.textContent = "Holt could not be reached. Try again.";
     });
   });
   // The button starts disabled, so the form cannot be sent (and the code
   // cannot end up in a GET query string) before this listener is in place.
-  var button = form.querySelector("button");
-  if (button) button.disabled = false;
+  button.disabled = false;
 })();
 `;
 }
@@ -119,8 +137,8 @@ const PAGE_STYLE =
   "main{max-width:30rem;margin:10vh auto 2rem;padding:2rem;border:1px solid var(--line);" +
   "border-radius:var(--radius-l);background:var(--surface)}" +
   ".brand{margin-bottom:1rem;line-height:0}" +
-  "ol{margin:0 0 1.5rem;padding-left:1.25rem}li{margin-bottom:0.75rem}" +
-  "li code{display:block;margin-top:0.375rem;padding:0.5rem 0.75rem;border-radius:var(--radius-s);" +
+  "details{margin:1rem 0 1.5rem}summary{cursor:pointer;color:var(--accent);font-weight:600}" +
+  "details code{display:block;margin-top:0.375rem;padding:0.5rem 0.75rem;border-radius:var(--radius-s);" +
   "background:var(--surface-alt);overflow-wrap:anywhere;user-select:all}" +
   "input{margin-bottom:1.25rem}" +
   "#code{min-height:4rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
@@ -148,11 +166,13 @@ export function renderPairPage(): string {
 <main>
 <p class="brand">${holtLogo}</p>
 <h1>Pair this device</h1>
-<p>To use Holt in this browser, enter a code from the mini PC that Holt runs on.</p>
-<ol>
-<li>On the mini PC, open a terminal and run <code>sudo -u holt holt-admin pair</code></li>
-<li>Enter the code it prints. A code works once, for 5 minutes.</li>
-</ol>
+<p>Enter the code printed by Holt setup. A code works once, for 5 minutes.</p>
+<details id="new-code">
+<summary>Need a new code?</summary>
+<p>On the computer running Holt, open a terminal and run</p>
+<code>sudo -u holt holt-admin pair</code>
+<p>Keep the code private. Enter it here on the device you want to pair.</p>
+</details>
 <form id="pair" method="post" action="/api/pair">
 <label for="code">Pairing code</label>
 <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="32" placeholder="XXXX-XXXX-XXXX">

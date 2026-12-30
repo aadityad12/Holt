@@ -161,6 +161,17 @@ test("the owner pairs, loads the app, opens a WebSocket and writes", async () =>
       }),
     ).toBe(201);
     expect(db.prepare("SELECT count(*) AS n FROM inbox_items").get()).toEqual({ n: 1 });
+
+    // A second browser starts without a cookie and should get back to the shared chat.
+    const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+    const chat = `/work/${SESSION}/chat`;
+    await phone.goto(ORIGIN + chat);
+    await expect(phone).toHaveURL(`${ORIGIN}/pair?next=${encodeURIComponent(chat)}`);
+    const code = createPairingCode(db, audit, "admin:test", {}).code;
+    await phone.getByLabel("Pairing code").fill(code);
+    await phone.getByRole("button", { name: "Pair" }).click();
+    await expect(phone).toHaveURL(ORIGIN + chat);
+    await phone.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => server!.close(resolve));
