@@ -3,20 +3,22 @@ import { readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { createClaudeDriver } from "./chat-claude.mjs";
 import { createCodexDriver } from "./chat-codex.mjs";
+import { createGeminiDriver } from "./chat-gemini.mjs";
 
 const ANSWER = "Use your best judgment and continue with the task as written.";
 const REFUSAL = "Arena does not approve permission requests.";
 const CLI = "/opt/holt/agent-cli/bin";
 
-/** @param {{tool: "claude" | "codex", model: string, effort: string | null, instructions: string, prompt: string, helpers: boolean}} request */
+/** @param {{tool: "claude" | "codex" | "gemini", model: string, effort: string | null, instructions: string, prompt: string, helpers: boolean, session_id?: string}} request */
 export async function runArena(request, cli = CLI) {
   const event = (name) => writeSync(1, `${name}\n`);
   let finish;
   const done = new Promise((resolve) => {
     finish = resolve;
   });
+  const binary = request.tool === "gemini" ? "agy" : request.tool;
   const config = {
-    command: join(cli, request.tool),
+    command: join(cli, binary),
     mode: "draft",
     permission: "edit",
     args:
@@ -29,7 +31,10 @@ export async function runArena(request, cli = CLI) {
               : []),
           ]
         : [],
-    env: {},
+    env:
+      typeof request.session_id === "string" && request.session_id !== ""
+        ? { HOLT_SESSION_ID: request.session_id }
+        : {},
   };
   const host = {
     brokered: true,
@@ -57,7 +62,11 @@ export async function runArena(request, cli = CLI) {
   };
 
   const driver =
-    request.tool === "claude" ? createClaudeDriver(config, host) : createCodexDriver(config, host);
+    request.tool === "claude"
+      ? createClaudeDriver(config, host)
+      : request.tool === "gemini"
+        ? createGeminiDriver(config, host)
+        : createCodexDriver(config, host);
   try {
     await driver.start({
       model: request.model,

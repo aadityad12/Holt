@@ -1,0 +1,16 @@
+{
+  "holt-managed-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/holt/gemini/run-guard",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

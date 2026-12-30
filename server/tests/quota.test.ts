@@ -454,6 +454,64 @@ it("moves, holds and lets go the summaries of Inbox, but not one the owner asked
   expect(inbox.get(last)).toMatchObject({ summary_status: "failed", summary_error: "interrupted" });
 });
 
+it("routes a summary that waited for a free session once there is one, and holds it if all are full", async () => {
+  const s = setup();
+  const sessions = documents();
+  const inbox = InboxService.open({
+    db: s.db,
+    sessions,
+    audit: s.audit,
+    quota: s.quota,
+    now: s.now,
+  })!;
+  const save = (text: string) => {
+    const made = inbox.create({ text, note: "" }, "");
+    if (!made.ok) throw new Error(made.error);
+    return made.item.id;
+  };
+  s.quota.saveRule({ app: "inbox", when_low: "wait", also: ["quarry"] });
+  s.read("claude", "5h", 90);
+  sessions.busy = true;
+  const first = save("one");
+  expect(s.choices()).toEqual([]);
+  sessions.busy = false;
+  await vi.waitFor(() => expect(inbox.get(first)?.summary_status).toBe("failed"));
+  expect(sessions.runs).toEqual(["quarry"]);
+  expect(s.choices()).toMatchObject([{ target: first, outcome: "start", provider: "quarry" }]);
+
+  s.read("codex", "7d", 90);
+  sessions.busy = true;
+  const removed = save("two");
+  const held = save("three");
+  inbox.remove(removed, "");
+  sessions.busy = false;
+  await vi.waitFor(() => expect(inbox.list().held).toEqual([held]));
+  sessions.busy = true;
+  const last = save("four");
+  expect(inbox.list().held).toEqual([held, last]);
+  expect(inbox.get(held)?.summary_status).toBe("pending");
+  expect(sessions.runs).toEqual(["quarry"]);
+  expect(s.choices().map(({ target }) => target)).toEqual([first, held]);
+
+  sessions.busy = false;
+  s.pass(MINUTE);
+  s.read("claude", "5h", 5);
+  s.quota.tick();
+  await vi.waitFor(() => expect(inbox.get(last)?.summary_status).toBe("failed"));
+  expect(sessions.runs).toEqual(["quarry", "orchard", "orchard"]);
+
+  // One that found no free session, and then no room, goes back to wait.
+  s.pass(MINUTE);
+  s.read("claude", "5h", 90);
+  sessions.busy = true;
+  const back = save("five");
+  expect(inbox.list().held).toEqual([]);
+  sessions.busy = false;
+  await vi.waitFor(() => expect(inbox.list().held).toEqual([back]));
+  expect(sessions.runs).toHaveLength(3);
+  await inbox.drain();
+});
+
 it("holds Prepare all in the app, tells why, and starts it when the owner says so", async () => {
   const { app, inject, add, prepare, get, index, call, answer, ended } = await fixture();
   const { cookie } = await app.pair();

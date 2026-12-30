@@ -218,7 +218,15 @@ export function ingestPushedUsage(
           counts[existed ? "updated" : "inserted"] += 1;
         }
       }
-      const readings = storeCodexReadings(db, body.limits, latest, label);
+      // Clamp slight forward laptop clock skew (within PUSH_CLOCK_SKEW_MS) to server `nowMs`
+      // so alerts, unattended quota, and the active Limits chart immediately see the reading,
+      // while leaving >latest readings unclamped so storeCodexReadings rejects them as future.
+      const clampedLimits = body.limits.map((item) =>
+        item.observed_at > context.nowMs && item.observed_at <= latest
+          ? { ...item, observed_at: context.nowMs }
+          : item,
+      );
+      const readings = storeCodexReadings(db, clampedLimits, latest, label);
       counts.inserted += readings.stored;
       counts.duplicate += readings.duplicate;
       counts.rejected += readings.future;

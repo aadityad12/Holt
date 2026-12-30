@@ -6,8 +6,10 @@ import { LoadFailure, Loading, useLoad, type AuthProps } from "./common.js";
 import type { Catalog } from "./format.js";
 import { MatchPage } from "./MatchPage.js";
 import { NewMatch } from "./NewMatch.js";
-import { NewSetup } from "./NewSetup.js";
+import { EditSetup, NewSetup } from "./NewSetup.js";
 import { Overview } from "./Overview.js";
+import { SetupsPage } from "./SetupsPage.js";
+import "../styles/arena.css";
 
 async function loadCatalog(options: {
   signal: AbortSignal;
@@ -57,6 +59,7 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
       <Routes>
         <Route index element={<Overview {...props} />} />
         <Route path="new" element={<NewMatch {...props} />} />
+        <Route path="setups" element={<SetupsPage catalog={catalog} />} />
         <Route
           path="setups/new"
           element={
@@ -64,6 +67,22 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
               {...props}
               onAdded={(recipe) =>
                 setData({ ...catalog, recipes: [...(catalog.recipes ?? []), recipe] })
+              }
+            />
+          }
+        />
+        <Route
+          path="setups/:id"
+          element={
+            <EditSetup
+              {...props}
+              onUpdated={(recipe) =>
+                setData({
+                  ...catalog,
+                  recipes: (catalog.recipes ?? []).map((entry) =>
+                    entry.id === recipe.id ? recipe : entry,
+                  ),
+                })
               }
             />
           }

@@ -240,8 +240,8 @@ test("shows running work across desktop and 390px, light and dark, reload, stop 
     ),
   ).toBeVisible();
 
-  // Sidebar shows spinner on this chat.
-  const navActive = page.locator(".nav-session.active");
+  // The list of chats beside it shows the spinner on this one. A repository chat has Scout's list.
+  const navActive = page.locator('.scout-chat[aria-current="page"]');
   await expect(navActive.locator(".work-spinner")).toBeVisible();
 
   // Strip above composer shows command, time, Stop, progress bar, latest line, "182 of 289".

@@ -28,16 +28,22 @@ function launchArena(id: string) {
   });
 }
 
+function cliBinary(tool: string): string {
+  return tool === "gemini" ? "agy" : tool;
+}
+
 function recipeProblem(providers: Providers, recipe: StoredRecipe): string | null {
   const tool = recipe.tool;
-  if (tool !== "claude" && tool !== "codex") return "Arena supports Claude Code and Codex";
+  if (tool !== "claude" && tool !== "codex" && tool !== "gemini")
+    return "Arena supports Claude Code, Codex and Gemini";
   const provider = providers.get(recipe.provider_account);
   if (provider === undefined) return "Provider account is not configured";
   const launch = chatLaunch(provider);
+  const bin = cliBinary(tool);
   if (
     !launch.ok ||
     launch.kind !== tool ||
-    ![tool, `${CLI}/${tool}`].includes(launch.command) ||
+    ![bin, `${CLI}/${bin}`].includes(launch.command) ||
     launch.args.some((arg, index, args) => {
       const flag = /^(--model|--effort)(?:=[A-Za-z0-9][A-Za-z0-9_.-]{0,127})?$/;
       return (
@@ -55,8 +61,10 @@ function recipeProblem(providers: Providers, recipe: StoredRecipe): string | nul
     return "Arena needs one provider name per installed CLI login";
   }
   if (recipe.model === "default") return "Arena recipes must identify a model";
-  if (recipe.helper_agents.length > 0 && tool === "codex") {
-    return "Holt's managed Codex policy disables helper agents";
+  if (recipe.helper_agents.length > 0 && tool !== "claude") {
+    return tool === "codex"
+      ? "Holt's managed Codex policy disables helper agents"
+      : "Arena helper agents are only supported for Claude Code setups";
   }
   for (const helper of recipe.helper_agents) {
     if (
@@ -128,7 +136,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
   const unavailable = (recipe: StoredRecipe) => {
     const problem = recipeProblem(options.providers, recipe);
     if (problem !== null || options.launch !== undefined) return problem;
-    if (!existsSync(join(CLI, recipe.tool))) return "The provider CLI is unavailable";
+    if (!existsSync(join(CLI, cliBinary(recipe.tool)))) return "The provider CLI is unavailable";
     if (!existsSync("/usr/bin/bwrap")) return "Bubblewrap is unavailable";
     return null;
   };
@@ -290,8 +298,9 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
           try {
             await rm(stage, { recursive: true, force: true });
           } catch {
-            result.outcome = "failed";
-            result.failure = "cleanup_failed";
+            if (result.outcome === "failed") {
+              result.failure = "cleanup_failed";
+            }
           }
         }
         result.endedAt = new Date().toISOString();

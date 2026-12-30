@@ -9,12 +9,14 @@ import {
   type ApplierApplicationSummary,
   type ApplierColumn,
   type ApplierIndex,
+  type ApplierStatus,
   type ApplierUpdate,
   type ChatModelChoice,
 } from "@holt/shared";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { apiRequest } from "../api.js";
+import { apiRequest, patchInboxItem } from "../api.js";
+import { SearchIcon } from "../components/icons.js";
 import { AddRole, type NewRole } from "./AddRole.js";
 import { ColumnsEditor } from "./ColumnsEditor.js";
 import {
@@ -28,6 +30,7 @@ import {
   roleTitle,
   scoreText,
   STAGE_GROUPS,
+  STAGE_LABELS,
   useApplierData,
   useNarrow,
   type AuthProps,
@@ -219,6 +222,7 @@ function Row({
   columns,
   index,
   isCard,
+  hidden,
   onChange,
   onUnauthorized,
 }: AuthProps & {
@@ -226,6 +230,8 @@ function Row({
   columns: readonly ApplierColumn[];
   index: ApplierIndex;
   isCard: boolean;
+  /** Filtered out. The row stays mounted, so that what is half filled in is kept. */
+  hidden: boolean;
   onChange: (next: ApplierApplication) => void;
 }) {
   const navigate = useNavigate();
@@ -289,9 +295,9 @@ function Row({
   if (isCard) {
     const company = columns.find(({ id }) => id === "company");
     return (
-      <li className="applier-card" data-stage={role.status}>
+      <li className="applier-card" data-stage={role.status} hidden={hidden}>
         <div className="applier-card-head">
-          <h2>{cell({ id: "role", label: null, shown: true })}</h2>
+          <h3>{cell({ id: "role", label: null, shown: true })}</h3>
           {company && <p>{cell(company)}</p>}
         </div>
         <dl>
@@ -312,7 +318,7 @@ function Row({
     );
   }
   return (
-    <tbody data-stage={role.status} aria-label={roleTitle(role)}>
+    <tbody data-stage={role.status} aria-label={roleTitle(role)} hidden={hidden}>
       <tr>
         {columns.map((column) =>
           column.id === "role" ? (
@@ -337,10 +343,12 @@ function Row({
 function PrepareAll({
   ids,
   index,
+  isFiltered,
   onIndex,
   onClose,
   onUnauthorized,
 }: AuthProps & {
+  isFiltered: boolean;
   ids: readonly string[];
   index: ApplierIndex & { choice: ChatModelChoice };
   onIndex: (next: ApplierIndex) => void;
@@ -372,8 +380,9 @@ function PrepareAll({
         Prepare {roles(ids.length)} with {modelText(index.choice, index.models)}?
       </h2>
       <p>
-        These are the roles in Queued. Holt works on {APPLIER_PARALLEL} at a time, and the others
-        wait for their turn. You can stop each one.
+        These are the roles in Queued{isFiltered && ", including roles hidden by filters"}. Holt
+        works on {APPLIER_PARALLEL} at a time, and the others wait for their turn. You can stop each
+        one.
       </p>
       {error && (
         <p className="applier-error" role="alert">
@@ -418,10 +427,44 @@ function ProfileGap({ profile }: { profile: ApplierIndex["profile"] }) {
 }
 
 function prefillOf(state: unknown): NewRole | undefined {
-  const text = (state as { prefillPosting?: unknown } | null)?.prefillPosting;
+  const rec = state as { prefillLink?: unknown; prefillPosting?: unknown } | null;
+  if (typeof rec?.prefillLink === "string" && rec.prefillLink !== "") {
+    return { link: rec.prefillLink, posting: "" };
+  }
+  const text = rec?.prefillPosting;
   if (typeof text !== "string" || text === "") return undefined;
   const link = extractFirstHttpUrl(text);
   return { link: link ?? "", posting: isLinkOnlyText(text, link) ? "" : text };
+}
+
+function inboxItemIdOf(state: unknown): string | undefined {
+  const id = (state as { inboxItemId?: unknown } | null)?.inboxItemId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+type SortBy = "" | "score" | "deadline";
+
+function sortRoles(list: ApplierApplicationSummary[], sortBy: SortBy): ApplierApplicationSummary[] {
+  if (sortBy === "") return list;
+  const copy = [...list];
+  if (sortBy === "score") {
+    copy.sort((a, b) => {
+      const sa = a.score_override ?? a.score;
+      const sb = b.score_override ?? b.score;
+      if (sa === sb) return 0;
+      if (sa === null) return 1;
+      if (sb === null) return -1;
+      return sb - sa;
+    });
+  } else {
+    copy.sort((a, b) => {
+      if (a.deadline === b.deadline) return 0;
+      if (a.deadline === null) return 1;
+      if (b.deadline === null) return -1;
+      return a.deadline.localeCompare(b.deadline);
+    });
+  }
+  return copy;
 }
 
 export function TrackerPage({ onUnauthorized }: AuthProps) {
@@ -430,17 +473,26 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
   const { state, hash } = useLocation();
   const navigate = useNavigate();
   const [saved] = useState(() => savedPosting(hash));
-  const [prefill] = useState(() => saved ?? prefillOf(state));
+  const [prefill, setPrefill] = useState(() => saved ?? prefillOf(state));
+  const [inboxItemId, setInboxItemId] = useState(() => inboxItemIdOf(state));
   const [panel, setPanel] = useState<"add" | "columns" | "prepare" | "save" | undefined>(
     prefill === undefined ? undefined : "add",
   );
   const [notice, setNotice] = useState(
     saved === undefined ? "" : "This is the text of the page you were on. Check it, then add it.",
   );
-  // The posting leaves the address, and with it the browser's history.
+  const [query, setQuery] = useState("");
+  const [stageGroup, setStageGroup] = useState("");
+  const [sortBy, setSortBy] = useState<SortBy>("");
+  // A narrow page keeps its first screen for the roles, and shows the filter when asked.
+  const [findOpen, setFindOpen] = useState(false);
+  // Wait until authenticated data has loaded before stripping the bookmarklet fragment,
+  // so a 401 redirect to /pair keeps #save= intact across sign-in.
   useEffect(() => {
-    if (hash !== "") void navigate({ hash: "" }, { replace: true, state });
-  }, [hash, state, navigate]);
+    if (hash !== "" && tracker.data !== undefined) {
+      void navigate({ hash: "" }, { replace: true, state });
+    }
+  }, [hash, state, navigate, tracker.data]);
   const index = tracker.data;
   if (index === undefined) return <Loading error={tracker.error} retry={tracker.reload} />;
 
@@ -462,25 +514,68 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         },
     );
   };
+  const markInboxDone = () => {
+    if (inboxItemId === undefined) return;
+    const id = inboxItemId;
+    setInboxItemId(undefined);
+    void patchInboxItem(id, { status: "done" }, { onUnauthorized }).catch(() => undefined);
+  };
   const close = () => {
+    setPrefill(undefined);
     setNotice("");
     setPanel(undefined);
   };
+  const clearFilters = () => {
+    setQuery("");
+    setStageGroup("");
+  };
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const isFiltered = words.length > 0 || stageGroup !== "";
+  const found = applications.filter((role) => {
+    const text = [
+      roleTitle(role),
+      role.company ?? "",
+      role.location,
+      role.source,
+      role.deadline ?? "",
+      STAGE_LABELS[role.status],
+      ...Object.values(role.cells),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+  const visible = new Set(found);
+  const countIn = (stages: readonly ApplierStatus[]) =>
+    found.filter(({ status }) => stages.includes(status)).length;
+  const picked = STAGE_GROUPS.find(({ title }) => title === stageGroup);
+  const matches = picked === undefined ? found.length : countIn(picked.stages);
   const rows = STAGE_GROUPS.flatMap(({ title, stages }) => {
-    const group = stages.flatMap((stage) => applications.filter(({ status }) => status === stage));
-    if (group.length === 0) return [];
+    const rawGroup = stages.flatMap((stage) =>
+      applications.filter(({ status }) => status === stage),
+    );
+    if (rawGroup.length === 0) return [];
+    const group = sortRoles(rawGroup, sortBy);
+    const count = picked === undefined || picked.title === title ? countIn(stages) : 0;
+    const heading = (
+      <>
+        {title} <span className="applier-group-count">{count}</span>
+      </>
+    );
     return [
-      ...(isCard
-        ? []
-        : [
-            <tbody key={title} className="applier-group">
-              <tr>
-                <th scope="colgroup" colSpan={columns.length + 1}>
-                  {title} <span className="applier-group-count">{group.length}</span>
-                </th>
-              </tr>
-            </tbody>,
-          ]),
+      isCard ? (
+        <li key={title} className="applier-card-group" hidden={count === 0}>
+          <h2>{heading}</h2>
+        </li>
+      ) : (
+        <tbody key={title} className="applier-group" hidden={count === 0}>
+          <tr>
+            <th scope="colgroup" colSpan={columns.length + 1}>
+              {heading}
+            </th>
+          </tr>
+        </tbody>
+      ),
       ...group.map((role) => (
         <Row
           key={role.id}
@@ -488,23 +583,41 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           columns={columns}
           index={index}
           isCard={isCard}
+          hidden={count === 0 || !visible.has(role)}
           onChange={change}
           onUnauthorized={onUnauthorized}
         />
       )),
     ];
   });
+  const isFindShown = applications.length > 0 && (!isCard || findOpen || isFiltered);
 
   return (
     <div className="applier-stack">
       <div className="applier-toolbar">
         <ModelBar index={index} onIndex={tracker.setData} onUnauthorized={onUnauthorized} />
         <div className="applier-toolbar-actions">
+          {isCard && applications.length > 0 && (
+            <button
+              type="button"
+              className="applier-icon-btn applier-find"
+              aria-label="Find roles"
+              aria-expanded={isFindShown}
+              onClick={() => {
+                // Closing also clears: nothing stays filtered out of sight.
+                if (isFindShown) clearFilters();
+                setFindOpen(!isFindShown);
+              }}
+            >
+              <SearchIcon />
+            </button>
+          )}
           <button
             type="button"
             className="btn-primary"
             aria-expanded={panel === "add"}
             onClick={() => {
+              setPrefill(undefined);
               setNotice("");
               setPanel("add");
             }}
@@ -539,9 +652,16 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           initial={prefill ?? { link: "", posting: "" }}
           onUnauthorized={onUnauthorized}
           onCancel={close}
-          onLinkAdded={change}
-          onAdded={(role) => {
+          onLinkAdded={(role) => {
+            clearFilters();
             change(role);
+            markInboxDone();
+          }}
+          onAdded={(role) => {
+            // A new role must not arrive hidden.
+            clearFilters();
+            change(role);
+            markInboxDone();
             close();
             setNotice(`${roleTitle(role)} was added.`);
           }}
@@ -560,6 +680,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         <PrepareAll
           ids={queued}
           index={{ ...index, choice }}
+          isFiltered={isFiltered}
           onIndex={tracker.setData}
           onClose={close}
           onUnauthorized={onUnauthorized}
@@ -569,6 +690,57 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         <p className="applier-error" role="alert">
           {tracker.error} The list may be out of date.
         </p>
+      )}
+      {isFindShown && (
+        <div className="applier-filter" role="search">
+          <input
+            type="search"
+            className="text-field"
+            aria-label="Search roles"
+            placeholder="Search role, company, location, or notes"
+            autoComplete="off"
+            autoFocus={isCard && findOpen}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <select
+            className="text-field"
+            aria-label="Filter by stage"
+            value={stageGroup}
+            onChange={(event) => setStageGroup(event.target.value)}
+          >
+            <option value="">All stages ({found.length})</option>
+            {STAGE_GROUPS.map(({ title, stages }) => (
+              <option key={title} value={title}>
+                {title} ({countIn(stages)})
+              </option>
+            ))}
+          </select>
+          <select
+            className="text-field"
+            aria-label="Sort roles"
+            value={sortBy}
+            onChange={(event) => setSortBy(event.target.value as SortBy)}
+          >
+            <option value="">Sort: Default</option>
+            <option value="score">Sort: Highest fit</option>
+            <option value="deadline">Sort: Soonest deadline</option>
+          </select>
+          {isFiltered && (
+            <button type="button" className="btn-quiet" onClick={clearFilters}>
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
+      <p className={isFiltered ? "applier-meta" : "visually-hidden"} role="status">
+        {isFiltered ? `Showing ${matches} of ${roles(applications.length)}` : ""}
+      </p>
+      {isFiltered && matches === 0 && (
+        <div className="applier-empty">
+          <h2>No matching roles</h2>
+          <p>Try another word or stage, or clear the filters.</p>
+        </div>
       )}
       {applications.length === 0 ? (
         panel !== "add" && (
@@ -585,7 +757,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           {rows}
         </ul>
       ) : (
-        <div className="applier-table-frame">
+        <div className="applier-table-frame" hidden={matches === 0}>
           <table className="applier-table">
             <caption className="visually-hidden">Roles</caption>
             <thead>

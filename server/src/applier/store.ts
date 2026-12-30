@@ -117,8 +117,63 @@ function sameLink(link: string): string {
   return `${url.host.replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}${url.search}`;
 }
 
+interface DuplicateIndex {
+  stamp: string;
+  byLink: Map<string, ApplierDuplicate>;
+  byTitle: Map<string, ApplierDuplicate>;
+  byPosting: Map<string, ApplierDuplicate>;
+}
+
 export class ApplierStore {
+  private dupIndex: DuplicateIndex | undefined;
+
   constructor(private readonly db: Db) {}
+
+  private invalidateDuplicates(): void {
+    this.dupIndex = undefined;
+  }
+
+  private duplicateStamp(): string {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS m, COUNT(removed_at) AS r " +
+          "FROM applier_applications",
+      )
+      .get() as { n: number; m: number; r: number };
+    return `${row.n}:${row.m}:${row.r}`;
+  }
+
+  private ensureDuplicateIndex(): DuplicateIndex {
+    const stamp = this.duplicateStamp();
+    if (this.dupIndex !== undefined && this.dupIndex.stamp === stamp) {
+      return this.dupIndex;
+    }
+    const byLink = new Map<string, ApplierDuplicate>();
+    const byTitle = new Map<string, ApplierDuplicate>();
+    const byPosting = new Map<string, ApplierDuplicate>();
+    const rows = this.db
+      .prepare(
+        "SELECT id, company, role, status, link, posting FROM applier_applications " +
+          "WHERE removed_at IS NULL ORDER BY rowid DESC",
+      )
+      .iterate() as IterableIterator<ApplierDuplicate & { link: string | null; posting: string }>;
+    for (const { link: other, posting: text, ...row } of rows) {
+      if (other !== null) {
+        const normalizedLink = sameLink(other);
+        if (!byLink.has(normalizedLink)) byLink.set(normalizedLink, row);
+      }
+      if (row.company !== "" && row.role !== "") {
+        const title = titleOf(row);
+        if (!byTitle.has(title)) byTitle.set(title, row);
+      }
+      const normalizedPosting = plain(text);
+      if (normalizedPosting !== "" && !byPosting.has(normalizedPosting)) {
+        byPosting.set(normalizedPosting, row);
+      }
+    }
+    this.dupIndex = { stamp, byLink, byTitle, byPosting };
+    return this.dupIndex;
+  }
 
   /** Ends every run of an earlier start and takes its role out of `preparing`. */
   interruptRuns(): void {
@@ -139,38 +194,64 @@ export class ApplierStore {
 
   list(): ApplierApplicationSummary[] {
     const rows = this.db
-      .prepare(`${SUMMARY} ORDER BY a.date DESC, a.rowid DESC`)
+      .prepare(`${SUMMARY} WHERE a.removed_at IS NULL ORDER BY a.date DESC, a.rowid DESC`)
       .all() as RoleRow[];
     return this.summaries(rows);
   }
 
   summary(id: string): ApplierApplicationSummary | undefined {
-    const row = this.db.prepare(`${SUMMARY} WHERE a.id = ?`).get(id) as RoleRow | undefined;
+    const row = this.db.prepare(`${SUMMARY} WHERE a.id = ? AND a.removed_at IS NULL`).get(id) as
+      RoleRow | undefined;
     return row === undefined ? undefined : this.summaries([row])[0];
   }
 
   private summaries(rows: readonly RoleRow[]): ApplierApplicationSummary[] {
-    const run = this.db.prepare(`SELECT ${RUN} FROM applier_runs WHERE id = ?`);
-    const cells = this.db.prepare(
-      "SELECT column_id, value FROM applier_cells WHERE application_id = ?",
-    );
+    if (rows.length === 0) return [];
+    const runIds = [
+      ...new Set(rows.map((row) => row.latest_run).filter((id): id is string => id !== null)),
+    ];
+    const runsById = new Map<string, ApplierRun>();
+    if (runIds.length > 0) {
+      const marks = runIds.map(() => "?").join(", ");
+      const runRows = this.db
+        .prepare(`SELECT ${RUN} FROM applier_runs WHERE id IN (${marks})`)
+        .all(...runIds) as RunRow[];
+      for (const runRow of runRows) {
+        runsById.set(runRow.id, runOf(runRow));
+      }
+    }
+
+    const appIds = rows.map((row) => row.id);
+    const cellsByApp = new Map<string, Record<string, string>>();
+    const cellMarks = appIds.map(() => "?").join(", ");
+    const cellRows = this.db
+      .prepare(
+        `SELECT application_id, column_id, value FROM applier_cells WHERE application_id IN (${cellMarks})`,
+      )
+      .all(...appIds) as { application_id: string; column_id: string; value: string }[];
+    for (const cell of cellRows) {
+      let bucket = cellsByApp.get(cell.application_id);
+      if (bucket === undefined) {
+        bucket = {};
+        cellsByApp.set(cell.application_id, bucket);
+      }
+      bucket[cell.column_id] = cell.value;
+    }
+
     return rows.map(({ sent, sent_version, sent_on, recorded_at, latest_run, ...row }) => ({
       ...row,
       needs_posting: row.needs_posting === 1,
-      cells: Object.fromEntries(
-        (cells.all(row.id) as { column_id: string; value: string }[]).map((cell) => [
-          cell.column_id,
-          cell.value,
-        ]),
-      ),
+      cells: cellsByApp.get(row.id) ?? {},
       sent: sent === 1 ? { version: sent_version, date: sent_on, recorded_at } : null,
-      latest_run: latest_run === null ? null : runOf(run.get(latest_run) as RunRow),
+      latest_run: latest_run === null ? null : (runsById.get(latest_run) ?? null),
     }));
   }
 
   role(id: string): Role | undefined {
     return this.db
-      .prepare(`SELECT ${ROLE}, a.posting FROM applier_applications a WHERE a.id = ?`)
+      .prepare(
+        `SELECT ${ROLE}, a.posting FROM applier_applications a WHERE a.id = ? AND a.removed_at IS NULL`,
+      )
       .get(id) as Role | undefined;
   }
 
@@ -179,20 +260,19 @@ export class ApplierStore {
     const link = input.link === null ? undefined : sameLink(input.link);
     const posting = plain(input.posting);
     const title = input.company === "" || input.role === "" ? undefined : titleOf(input);
-    const rows = this.db
-      .prepare(
-        "SELECT id, company, role, status, link, posting FROM applier_applications ORDER BY rowid DESC",
-      )
-      .iterate() as IterableIterator<ApplierDuplicate & { link: string | null; posting: string }>;
-    for (const { link: other, posting: text, ...row } of rows) {
-      if (
-        (link !== undefined && other !== null && sameLink(other) === link) ||
-        (title !== undefined && titleOf(row) === title) ||
-        // Two roles that both wait for their posting are not the same for it.
-        (posting !== "" && plain(text) === posting)
-      ) {
-        return row;
-      }
+    const index = this.ensureDuplicateIndex();
+    if (link !== undefined) {
+      const hit = index.byLink.get(link);
+      if (hit !== undefined) return hit;
+    }
+    if (title !== undefined) {
+      const hit = index.byTitle.get(title);
+      if (hit !== undefined) return hit;
+    }
+    // Two roles that both wait for their posting are not the same for it.
+    if (posting !== "") {
+      const hit = index.byPosting.get(posting);
+      if (hit !== undefined) return hit;
     }
     return undefined;
   }
@@ -213,6 +293,7 @@ export class ApplierStore {
         input.link,
         input.location ?? "",
       );
+    this.invalidateDuplicates();
     return id;
   }
 
@@ -245,6 +326,18 @@ export class ApplierStore {
           .run(id, column, value);
       }
     })();
+    this.invalidateDuplicates();
+  }
+
+  remove(id: string): boolean {
+    const removed =
+      this.db
+        .prepare(
+          "UPDATE applier_applications SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+        )
+        .run(now(), id).changes === 1;
+    if (removed) this.invalidateDuplicates();
+    return removed;
   }
 
   // Columns.
@@ -378,7 +471,7 @@ export class ApplierStore {
         .prepare(
           "INSERT INTO applier_runs (id, application_id, kind, provider, model, effort, anyway, state, " +
             "previous_status, created_at) SELECT ?, id, ?, ?, ?, ?, ?, 'queued', status, ? " +
-            "FROM applier_applications WHERE id = ? ON CONFLICT DO NOTHING",
+            "FROM applier_applications WHERE id = ? AND removed_at IS NULL ON CONFLICT DO NOTHING",
         )
         .run(
           runId,
@@ -469,6 +562,7 @@ export class ApplierStore {
           .run(names[column], runId);
       }
     })();
+    this.invalidateDuplicates();
   }
 
   saveFit(runId: string, score: number | null, requirements: readonly ApplierRequirement[]): void {

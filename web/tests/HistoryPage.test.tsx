@@ -131,6 +131,45 @@ describe("history list", () => {
     expect(titles()).toHaveLength(3);
   });
 
+  it("finds an entry by the provider name as it is shown", () => {
+    const entries = [ENTRY, { ...ENTRY, id: 2, key: "o/r#8", provider: "open-code-chat" }];
+    render(<HistoryPage onRetry={() => undefined} entries={entries} onView={vi.fn()} />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search history" }), {
+      target: { value: "open code" },
+    });
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+      "o/r#8",
+    ]);
+  });
+
+  it("narrows to entries with a transcript, counts them, and clears when none match", () => {
+    const entries = [ENTRY, { ...ENTRY, id: 2, key: "o/r#8", transcript_available: false }];
+    render(<HistoryPage onRetry={() => undefined} entries={entries} onView={vi.fn()} />);
+    const toggle = screen.getByRole("button", { name: "With transcript 1" });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("heading", { name: "o/r#8" })).toBeNull();
+    const box = screen.getByRole("searchbox", { name: "Search history" });
+    fireEvent.change(box, { target: { value: "o/r#8" } });
+    expect(toggle.textContent).toBe("With transcript 0");
+    expect(screen.getByRole("status").textContent).toContain("with a transcript");
+    fireEvent.click(screen.getByRole("button", { name: "Clear search and filter" }));
+    expect((box as HTMLInputElement).value).toBe("");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(2);
+  });
+
+  it("marks a session that failed", () => {
+    render(
+      <HistoryPage
+        onRetry={() => undefined}
+        entries={[{ ...ENTRY, exit_code: 2 }]}
+        onView={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/ended with an error \(code 2\)/).className).toBe("history-error");
+  });
+
   it("shows the transcript's own loading and error state, and hides it again", () => {
     const onView = vi.fn();
     const view = render(

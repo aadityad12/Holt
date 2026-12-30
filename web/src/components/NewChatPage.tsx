@@ -1,5 +1,6 @@
 import {
   CHAT_MAX_USER_MESSAGE_BYTES,
+  currentLogo,
   fullAccessProblem,
   isInboxId,
   limitPermission,
@@ -21,12 +22,14 @@ import {
 } from "../api.js";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { AttachButton, AttachmentList, useAttachments } from "./AttachmentComposer.js";
-import { isSendKey } from "./ChatView.js";
+import { isSendKey } from "../chat/send-key.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft } from "../new-chat-draft.js";
+import { useMediaQuery } from "../use-media-query.js";
 import { useProjects } from "../use-projects.js";
+import { keepIssue } from "../scout/layout.js";
 import { LoadError } from "./LoadError.js";
 
 const LAST_PROJECT = "holt-last-project";
@@ -58,17 +61,22 @@ function pullOfState(value: unknown): { key: string; number: number; material: s
 
 export function NewChatPage({
   catalog,
+  onCatalogRefresh,
   sessions = [],
   onPreference,
   onStarted,
   onUnauthorized,
+  repoOnly = false,
   children,
 }: {
   catalog: ChatModelsResponse | null;
+  onCatalogRefresh?: (value: ChatModelsResponse) => void;
   sessions?: readonly SessionDto[];
   onPreference: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
+  /** In Scout, where every chat works in a repository. */
+  repoOnly?: boolean;
   /** Shown below the message. */
   children?: ReactNode;
 }) {
@@ -77,13 +85,22 @@ export function NewChatPage({
     prefillMessage?: unknown;
     inboxItemId?: unknown;
     pull?: unknown;
+    newProject?: unknown;
+    issue?: unknown;
   } | null;
+  /** What the chat is about, shown beside it. */
+  const [issue] = useState(() => (typeof navState?.issue === "string" ? navState.issue : null));
   /** The pull request the chat is for, with what was written on it as a file. */
   const [pull] = useState(() => pullOfState(navState?.pull));
   const inboxItemId = useRef<string | undefined>(
     isInboxId(navState?.inboxItemId) ? navState.inboxItemId : undefined,
   );
-  const [localCatalog, setLocalCatalog] = useState<ChatModelsResponse | null>(null);
+  // What was fetched here, and the catalog it was fetched over: a newer one from above wins.
+  const [fetched, setFetched] = useState<{
+    over: ChatModelsResponse | null;
+    value: ChatModelsResponse;
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
   const [modelsError, setModelsError] = useState("");
   const [modelsAttempt, setModelsAttempt] = useState(0);
   // A message that comes from an Inbox item is not the draft, and leaves the draft as it is.
@@ -95,18 +112,28 @@ export function NewChatPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
+  // As `isSendKey`: by touch, Enter is a new line.
+  const touch = useMediaQuery("(pointer: coarse)");
   const request = useRef<{ id: string; key: string } | null>(null);
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const {
-    projects,
+    projects: allProjects,
     failed: projectsFailed,
     put,
     retry: retryProjects,
   } = useProjects(onUnauthorized);
+  const projects =
+    repoOnly && allProjects !== null
+      ? allProjects.filter(({ repo }) => repo !== null)
+      : allProjects;
   const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
-  const [adding, setAdding] = useState(false);
+  // Asked for by the link that led here.
+  const [openAdding] = useState(() => navState?.newProject === true);
+  const [adding, setAdding] = useState(openAdding);
   const project = projects?.find(({ id }) => id === projectId);
+  /** What a chat may do depends on its repository, which is still to be chosen. */
+  const unchosen = repoOnly && project === undefined;
   // The owner's choice holds for the project it was made in, and is not kept anywhere.
   const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
   // The owner's own pull request is like a pick: they chose to work on it, whoever's project it is.
@@ -129,7 +156,6 @@ export function NewChatPage({
       : fullAccessProblem({ mode });
   const attachments = useAttachments({ disabled: busy, onUnauthorized });
 
-  useEffect(() => input.current?.focus(), []);
   const { addFiles } = attachments;
   useEffect(() => {
     if (pull === null) return undefined;
@@ -141,18 +167,50 @@ export function NewChatPage({
     // Once: the owner may take the file off again.
   }, []);
   useEffect(() => {
-    if (catalog !== null) return;
+    // Otherwise the name of the new project has the focus.
+    if (!openAdding) input.current?.focus();
+  }, [openAdding]);
+  // It holds once: not again after a reload, or on coming back.
+  useEffect(() => {
+    if (navState?.newProject === undefined) return;
+    navigate(location, { replace: true, state: { ...navState, newProject: undefined } });
+  }, [location, navState, navigate]);
+  useEffect(() => {
+    // A retry asks the server even when there is a catalog from above.
+    if (catalog !== null && modelsAttempt === 0) return;
     const abort = new AbortController();
-    void fetchChatModels({ signal: abort.signal }).then(setLocalCatalog, (failure: unknown) => {
-      if (abort.signal.aborted) return;
-      if (failure instanceof UnauthorizedError) onUnauthorized();
-      else setModelsError("Unable to load chat models.");
-    });
+    void fetchChatModels({ signal: abort.signal }).then(
+      (value) => {
+        if (abort.signal.aborted) return;
+        setFetched({ over: catalog, value });
+        onCatalogRefresh?.(value);
+        if (catalog !== null || onCatalogRefresh) setModelsAttempt(0);
+        setChecking(false);
+      },
+      (failure: unknown) => {
+        if (abort.signal.aborted) return;
+        setChecking(false);
+        if (failure instanceof UnauthorizedError) onUnauthorized();
+        else setModelsError("Unable to load chat models.");
+      },
+    );
     return () => abort.abort();
-  }, [catalog, onUnauthorized, modelsAttempt]);
+  }, [catalog, onUnauthorized, modelsAttempt, onCatalogRefresh]);
 
-  const available = catalog ?? localCatalog;
-  const providers = available?.providers ?? [];
+  const available = fetched !== null && fetched.over === catalog ? fetched.value : catalog;
+  const rawProviders = available?.providers ?? [];
+  const providers =
+    mode === "own"
+      ? rawProviders.map((group) =>
+          group.kind === "codex" || group.provider === "codex"
+            ? {
+                ...group,
+                unavailable:
+                  group.unavailable ?? "Codex cannot run in an own-repository read-only chat.",
+              }
+            : group,
+        )
+      : rawProviders;
   const first = providers.find((group) => group.unavailable === undefined);
   const saved = selected ?? available?.last_choice;
   const choice = providers.some(
@@ -167,18 +225,41 @@ export function NewChatPage({
           effort: first.default_effort,
         };
 
+  const fullShown =
+    choice != null &&
+    !adding &&
+    !unchosen &&
+    permission === "full" &&
+    fullProblem === undefined &&
+    (projects !== null || projectsFailed);
+  const retryModels = () => {
+    setModelsError("");
+    setChecking(true);
+    setModelsAttempt((value) => value + 1);
+  };
+
   const canSubmit =
     !busy &&
     choice != null &&
     // Not before it is known whether the project last used is still there.
     (projects !== null || projectsFailed) &&
     !adding &&
+    !unchosen &&
     !attachments.hasFailed &&
     (message.trim() !== "" || attachments.items.length > 0);
 
   return (
     <section className="new-chat" aria-labelledby="new-chat-heading">
       <h1 id="new-chat-heading" className="page-title">
+        <svg
+          className="new-chat-mark"
+          aria-hidden="true"
+          width="38"
+          height="34"
+          viewBox="0 0 120 108"
+        >
+          <path fill="currentColor" fillRule="evenodd" d={currentLogo.symbol} />
+        </svg>
         New chat
       </h1>
       <form
@@ -202,7 +283,12 @@ export function NewChatPage({
               setBusy(false);
               return;
             }
-            const requestKey = `${message}\0${uploaded.ids.join(",")}\0${project?.id ?? ""}\0${permission}`;
+            // Keep the same request_id across retries when attachments are already uploaded so
+            // editing message text or permission after a start_failed does not trigger HTTP 409.
+            const requestKey =
+              uploaded.ids.length > 0
+                ? `att:${uploaded.ids.join(",")}`
+                : `${message}\0${project?.id ?? ""}\0${permission}`;
             if (request.current?.key !== requestKey) {
               request.current = { id: crypto.randomUUID(), key: requestKey };
             }
@@ -224,6 +310,7 @@ export function NewChatPage({
                   { onUnauthorized },
                 ).catch(() => undefined);
               }
+              if (issue !== null) keepIssue(session.id, issue);
               if (pull !== null) {
                 await postPull(
                   "/chats",
@@ -256,6 +343,7 @@ export function NewChatPage({
           sessions={sessions}
           disabled={busy}
           adding={adding}
+          repoOnly={repoOnly}
           onAdding={setAdding}
           onChoose={(id) => {
             setProjectId(id);
@@ -291,8 +379,13 @@ export function NewChatPage({
             id="new-chat-message"
             ref={input}
             className="chat-input"
-            placeholder="Ask a question or describe some work"
+            placeholder={
+              repoOnly
+                ? "Ask about the code, or say what to work on"
+                : "Ask a question or describe some work"
+            }
             rows={3}
+            aria-describedby={touch ? undefined : "new-chat-keys"}
             value={message}
             readOnly={busy}
             onChange={(event) => {
@@ -320,7 +413,7 @@ export function NewChatPage({
                 }}
               />
             )}
-            {projects === null && !projectsFailed ? null : (
+            {(projects === null && !projectsFailed) || unchosen ? null : (
               <PermissionPicker
                 level={permission}
                 mode={mode ?? "draft"}
@@ -332,11 +425,26 @@ export function NewChatPage({
                 }
               />
             )}
-            <button className="btn-primary new-chat-send" type="submit" disabled={!canSubmit}>
+            <button
+              className="btn-primary new-chat-send"
+              type="submit"
+              disabled={!canSubmit}
+              aria-describedby={fullShown ? "new-chat-full" : undefined}
+            >
               {busy ? (attachments.hasUploading ? "Uploading…" : "Starting…") : "Send"}
             </button>
           </div>
         </div>
+        {fullShown ? (
+          <p id="new-chat-full" className="new-chat-full">
+            Full access: scripts can run and go online without asking.
+          </p>
+        ) : null}
+        {touch ? null : (
+          <p id="new-chat-keys" className="new-chat-keys">
+            Enter to send · Shift+Enter for a new line
+          </p>
+        )}
         {project?.repo != null && startsAt === "read" && permission === "read" ? (
           <p className="field-hint">
             {project.repo} is not known to be your own repository, so its chats start at Read only.
@@ -348,24 +456,46 @@ export function NewChatPage({
           </p>
         ) : null}
         {available === null && modelsError === "" ? <p role="status">Loading models…</p> : null}
-        {available !== null && first === undefined ? (
-          <p role="status">No chat provider is available.</p>
+        {available !== null && first === undefined && modelsError === "" ? (
+          <div className="new-chat-unavailable">
+            <div role="status">
+              {providers.length === 0 ? (
+                <p>
+                  Chat is not set up. Add a Claude, Codex or Gemini provider that supports chat to
+                  Holt’s config file (usually <code>/etc/holt/config.toml</code>), then restart
+                  Holt.
+                </p>
+              ) : (
+                providers.map((group) => (
+                  <p key={group.provider}>
+                    {group.label}: {group.unavailable}
+                  </p>
+                ))
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={checking}
+              onClick={retryModels}
+            >
+              {checking ? "Checking…" : "Try again"}
+            </button>
+          </div>
         ) : null}
         {error !== "" ? (
           <p className="error-text" role="alert">
             {error}
           </p>
         ) : modelsError !== "" ? (
-          <LoadError
-            message={modelsError}
-            onRetry={() => {
-              setModelsError("");
-              setModelsAttempt((value) => value + 1);
-            }}
-          />
+          <LoadError message={modelsError} onRetry={retryModels} />
         ) : projectsFailed ? (
           <LoadError
-            message="Unable to load your projects. This chat will start without one."
+            message={
+              repoOnly
+                ? "Unable to load your projects."
+                : "Unable to load your projects. This chat will start without one."
+            }
             onRetry={retryProjects}
           />
         ) : null}

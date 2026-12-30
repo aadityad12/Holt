@@ -1,9 +1,11 @@
 import type { UsageDevice, UsageDevicesResponse } from "@holt/shared";
 import { useEffect, useState } from "react";
 import { fetchUsageDevices, UnauthorizedError } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
-import { formatTokens } from "./UsagePage.js";
+import { formatTokens } from "./usage-format.js";
+import "../styles/usage.css";
 
 const DEVICES_POLL_MS = 60_000;
 
@@ -23,7 +25,90 @@ export interface UsageDevicesPageProps {
   loadDevices?: (signal: AbortSignal) => Promise<UsageDevicesResponse>;
 }
 
+/** The address another device can reach: an HTTPS origin, never loopback or local-only hosts. */
+export function pairingUrl(origin: string): string | null {
+  const { protocol, hostname } = new URL(origin);
+  const localOnly =
+    /^(localhost|127(\.\d+){3}|\[::1\]|holt\.internal)$|\.(localhost|internal)$/.test(hostname);
+  return protocol === "https:" && !localOnly ? `${origin}/pair` : null;
+}
+
+/** The steps to add a device, closed until asked for. From docs/usage-import.md. */
+function ConnectDevice({ origin }: { origin: string }) {
+  const url = pairingUrl(origin);
+  return (
+    <div className="usage-disclosures usage-connect">
+      <details className="usage-disclosure">
+        <summary>Connect a device</summary>
+        <div>
+          <p>
+            You need a macOS or Linux computer with Python 3.9 or newer, a copy of the Holt
+            repository on it, and Tailscale signed in as the owner.
+          </p>
+          <ol className="usage-steps">
+            <li>
+              <h2>On the laptop: install the command</h2>
+              <p>
+                With the repository in <code>~/src/Holt</code>, and <code>~/bin</code> on your PATH:
+              </p>
+              <pre>
+                <code>{"mkdir -p ~/bin\nln -s ~/src/Holt/deploy/usage-push/holt ~/bin/holt"}</code>
+              </pre>
+            </li>
+            <li>
+              <h2>On the mini PC (host): make a code</h2>
+              <pre>
+                <code>sudo -u holt holt-admin pair --scope usage:push --label laptop</code>
+              </pre>
+              <p>
+                Give each device its own label. The code works once, for 5 minutes, and only lets
+                that device upload usage.
+              </p>
+            </li>
+            <li>
+              <h2>On the laptop: pair</h2>
+              <pre>
+                <code>{`holt usage pair ${url ?? "https://holt.example.ts.net/pair"}`}</code>
+              </pre>
+              <p>
+                {url === null
+                  ? "Replace the example with the HTTPS address your other devices use to open Holt. "
+                  : ""}
+                Enter the code when asked.
+              </p>
+            </li>
+            <li>
+              <h2>On the laptop: check, then send</h2>
+              <p>
+                If it also holds logs from a work or client account, first exclude them in{" "}
+                <code>~/.holt/usage.toml</code>.
+              </p>
+              <pre>
+                <code>holt usage push --dry-run</code>
+              </pre>
+              <p>The dry run sends nothing. Check the totals before uploading the last 35 days.</p>
+              <pre>
+                <code>holt usage push</code>
+              </pre>
+            </li>
+          </ol>
+          <p>
+            Sent: token and search counts, times, model names, service tier, the provider&apos;s
+            session and message ids, and Codex limit readings. Never prompts, answers, paths or
+            project names.
+          </p>
+          <p className="usage-note">
+            Each push sends only once. To schedule it, exclude logs or revoke a device, see{" "}
+            <code>docs/usage-import.md</code> in the repository.
+          </p>
+        </div>
+      </details>
+    </div>
+  );
+}
+
 function DeviceRow({ device, detail }: { device: UsageDevice; detail: boolean }) {
+  const status = device.paired ? "Paired" : device.revoked ? "Revoked" : "Signed out";
   return (
     <>
       <tr>
@@ -35,8 +120,10 @@ function DeviceRow({ device, detail }: { device: UsageDevice; detail: boolean })
             </span>
           )}
         </th>
-        <td data-label="Status">
-          {device.paired ? "Paired" : device.revoked ? "Revoked" : "Signed out"}
+        <td className="usage-status-cell">
+          <span className="usage-status" data-status={status.toLowerCase().replace(" ", "-")}>
+            {status}
+          </span>
         </td>
         <td data-label="Last sent">
           <time dateTime={device.last_push_at ?? undefined}>{when(device.last_push_at)}</time>
@@ -96,9 +183,9 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       );
     };
     load();
-    const timer = window.setInterval(load, DEVICES_POLL_MS);
+    const stopPoll = startVisibilityInterval(load, DEVICES_POLL_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [loadDevices, onUnauthorized, attempt]);
@@ -112,9 +199,10 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       </h1>
       <UsageNav />
       <p className="page-lead">
-        Devices that send their usage to Holt. They send counts and Codex limits only, never
-        prompts, paths or project names.
+        Track usage from other computers. Holt receives counts, session metadata and Codex limit
+        readings. Prompts, paths and project names stay on the device.
       </p>
+      <ConnectDevice origin={window.location.origin} />
 
       {error ? (
         <LoadError
@@ -139,9 +227,7 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
         <div className="card">
           {data.devices.length === 0 ? (
             <p className="usage-empty">
-              No device sends usage yet. On the mini PC run{" "}
-              <code>sudo -u holt holt-admin pair --scope usage:push --label laptop</code>, then
-              follow docs/usage-import.md on the laptop.
+              No device sends usage yet. Open “Connect a device” above to add one.
             </p>
           ) : (
             <>

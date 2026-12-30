@@ -25,13 +25,15 @@ ATTACHMENT_NAME = re.compile(r'att_[0-9a-f]{24}\.[a-z0-9]{1,10}')
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 scratch_lock = threading.Condition()
 scratch_busy = set()
+# How many helpers run in the folder of another chat, by that chat's id.
+scratch_helpers = {}
 att_busy = {}
 att_deleting = set()
 SOCKET_DIR = '/srv/holt/chat'
 NODE = '/usr/bin/node'
 RUNNER = '/usr/local/libexec/holt/agent-chat-runner'
 # What the chat runner imports from beside itself: held to the same rule as it.
-RUNNER_MODULES = ('chat-common.mjs', 'chat-commands.mjs', 'chat-claude.mjs', 'chat-codex.mjs')
+RUNNER_MODULES = ('chat-common.mjs', 'chat-commands.mjs', 'chat-claude.mjs', 'chat-codex.mjs', 'chat-gemini-tools.mjs', 'chat-gemini.mjs')
 DOCUMENT_RUNNER = '/usr/local/libexec/holt/agent-document-runner'
 WORKSPACES = '/tmp'
 TRUSTED_UID = 0
@@ -607,6 +609,7 @@ def handle(conn):
     workspace = None
     scratch_root = None
     locked_id = None
+    owner_id = None
     att_locked_id = None
     try:
         header = b''
@@ -666,18 +669,24 @@ def handle(conn):
                     att_deleting.discard(name)
             return
         scratch = set(msg) == {'session_id', 'scratch'} and msg['scratch'] is True
+        # A helper works in the private folder of the chat that started it (docs/decisions/helpers.md).
+        helping = set(msg) == {'session_id', 'scratch_of'} and isinstance(msg['scratch_of'], str) \
+            and re.fullmatch(r'holt-[0-9a-f]{8}', msg['scratch_of']) is not None and msg['scratch_of'] != name
         removing = set(msg) == {'session_id', 'delete_scratch'} and type(msg['delete_scratch']) is bool
-        if scratch or removing:
+        if scratch or helping or removing:
             with scratch_lock:
-                if removing and name in scratch_busy:
+                if removing and (name in scratch_busy or name in scratch_helpers):
                     conn.sendall(b'busy\n')
                     return
                 # The relay of the previous Holt process can close just before
                 # recovery tries to start. Let the old runner exit first.
-                if scratch and not scratch_lock.wait_for(lambda: name not in scratch_busy, timeout=2):
+                if not removing and not scratch_lock.wait_for(lambda: name not in scratch_busy, timeout=2):
                     return
                 scratch_busy.add(name)
                 locked_id = name
+                if helping:
+                    owner_id = msg['scratch_of']
+                    scratch_helpers[owner_id] = scratch_helpers.get(owner_id, 0) + 1
             scratch_root = os.open(SCRATCH_ROOT, DIRECTORY_FLAGS)
             private_directory(scratch_root)
             if removing:
@@ -710,12 +719,14 @@ def handle(conn):
             workspace = tempfile.TemporaryDirectory(prefix='session-', dir=WORKSPACES)
             cwd, fds = workspace.name, ()
         else:
-            fd = scratch_directory(scratch_root, name, create=True) if scratch else checked_directory(msg.get('dir'))
+            if scratch: fd = scratch_directory(scratch_root, name, create=True)
+            elif helping: fd = scratch_directory(scratch_root, owner_id)
+            else: fd = checked_directory(msg.get('dir'))
             cwd, fds = f'/proc/self/fd/{fd}', (fd,)
         env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'DISABLE_AUTOUPDATER': '1', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
         if not private:
             env['HOLT_ATTACHMENTS_DIR'] = f'{ATTACHMENTS_ROOT}/{name}'
-        if scratch or 'general' in msg:
+        if scratch or helping or 'general' in msg:
             env['HOLT_GENERAL_CHAT'] = '1'
         proc = subprocess.Popen([NODE, '--experimental-detect-module', runner], cwd=cwd, pass_fds=fds, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         work.add_runner(proc.pid)
@@ -767,6 +778,9 @@ def handle(conn):
             if scratch_root is not None: os.close(scratch_root)
             with scratch_lock:
                 scratch_busy.remove(locked_id)
+                if owner_id is not None:
+                    scratch_helpers[owner_id] -= 1
+                    if scratch_helpers[owner_id] == 0: del scratch_helpers[owner_id]
                 scratch_lock.notify_all()
             conn.close()
         if workspace is not None:

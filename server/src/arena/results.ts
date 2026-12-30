@@ -354,6 +354,24 @@ function comparePair(
   };
 }
 
+/** Failure codes caused by host/sandbox/harness issues rather than the agent's attempt. */
+const INFRA_FAILURES = new Set([
+  "start_failed",
+  "unavailable",
+  "task_permissions",
+  "login_unavailable",
+  "login_too_close_to_expiry",
+  "sandbox_unavailable",
+  "hidden_tests",
+  "cleanup_failed",
+  "aborted",
+  "runner_error",
+]);
+
+function isInfraFailure(run: ArenaRunRow): boolean {
+  return run.status === "failed" && run.failure !== null && INFRA_FAILURES.has(run.failure);
+}
+
 export interface QueryArenaResultsOptions {
   db: Db;
   catalog: PriceCatalog;
@@ -363,7 +381,60 @@ export interface QueryArenaResultsOptions {
   taskVersion?: string;
 }
 
+const ARENA_RESULTS_CACHE_MAX = 16;
+const arenaResultsCache = new WeakMap<
+  Db,
+  Map<string, { revisionKey: string; response: ArenaResultsResponse }>
+>();
+
+function arenaResultsRevisionKey(options: QueryArenaResultsOptions): string {
+  const row = options.db
+    .prepare(
+      "SELECT " +
+        "COUNT(*) AS n, " +
+        "COALESCE(MAX(ended_at), '') AS max_end, " +
+        "COALESCE(SUM(CASE WHEN status IN ('finished','timed_out','failed','cancelled','interrupted') THEN 1 ELSE 0 END), 0) AS done, " +
+        "COALESCE(SUM(COALESCE(check_passed, -1)), 0) AS pass_sum, " +
+        "COALESCE(SUM(COALESCE(duration_ms, 0)), 0) AS dur_sum, " +
+        "COALESCE((SELECT SUM(revision) FROM usage_revisions), 0) AS usage_rev " +
+        "FROM arena_runs",
+    )
+    .get() as {
+    n: number;
+    max_end: string;
+    done: number;
+    pass_sum: number;
+    dur_sum: number;
+    usage_rev: number;
+  };
+  let recipeStamp = "";
+  try {
+    recipeStamp = options.recipes
+      .list()
+      .map((r) => `${r.id}@${r.version}:${r.name}`)
+      .join("|");
+  } catch {
+    // Recipe directory absent or unreadable.
+  }
+  const titleStamp =
+    options.taskTitles === undefined
+      ? ""
+      : [...options.taskTitles.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v}`)
+          .join("|");
+  return `${options.catalog.hash}|${row.n}|${row.max_end}|${row.done}|${row.pass_sum}|${row.dur_sum}|${row.usage_rev}|${recipeStamp}|${titleStamp}`;
+}
+
 export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResultsResponse {
+  const cacheKey = `${options.taskId ?? ""}\0${options.taskVersion ?? ""}`;
+  const revisionKey = arenaResultsRevisionKey(options);
+  let dbCache = arenaResultsCache.get(options.db);
+  const cached = dbCache?.get(cacheKey);
+  if (cached !== undefined && cached.revisionKey === revisionKey) {
+    return cached.response;
+  }
+
   const store = new ArenaStore(options.db);
   const runs = store.listAllRuns({
     ...(options.taskId === undefined ? {} : { taskId: options.taskId }),
@@ -435,7 +506,7 @@ export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResul
         setupBuckets.set(setupKey, bucket);
       }
 
-      if (run.status === "interrupted") {
+      if (run.status === "interrupted" || isInfraFailure(run)) {
         groupExcluded.interrupted += 1;
         bucket.excluded.interrupted += 1;
         continue;
@@ -504,9 +575,19 @@ export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResul
     });
   }
 
-  return {
+  const response: ArenaResultsResponse = {
     min_comparison_samples: MIN_COMPARISON_SAMPLES,
     min_difference_samples: MIN_DIFFERENCE_SAMPLES,
     groups,
   };
+  if (dbCache === undefined) {
+    dbCache = new Map();
+    arenaResultsCache.set(options.db, dbCache);
+  }
+  if (dbCache.size >= ARENA_RESULTS_CACHE_MAX && !dbCache.has(cacheKey)) {
+    const oldest = dbCache.keys().next();
+    if (!oldest.done) dbCache.delete(oldest.value);
+  }
+  dbCache.set(cacheKey, { revisionKey, response });
+  return response;
 }

@@ -253,7 +253,8 @@ export class InboxService {
       let provider = first;
       if (entry.auto && quota !== undefined && first !== undefined) {
         if (isHeld) continue;
-        // Without a free session a new item fails, as it says, and one that waits goes on waiting.
+        // Without a free session a new item waits a little for one and is routed then
+        // (`summarizeOne`); one that waits for room goes on waiting.
         if (sessions.hasCapacity()) provider = quota.route("inbox", first, entry.id);
         else if (quota.heldUntil("inbox") !== undefined) provider = undefined;
         if (provider === undefined) {
@@ -267,19 +268,35 @@ export class InboxService {
     return undefined;
   }
 
-  private async summarizeOne(
-    { id, peer }: QueueEntry,
-    provider: string | undefined,
-  ): Promise<void> {
+  private async summarizeOne(entry: QueueEntry, picked: string | undefined): Promise<void> {
+    const { id, peer } = entry;
+    const { quota } = this.options;
+    let provider = picked;
     if (provider === undefined) {
       this.store.markSummaryFailed(id, "unavailable", "unavailable", this.now());
       this.audit("summary", id, peer, "error", { reason: "unavailable" });
       return;
     }
-    if (!this.options.sessions.hasCapacity()) {
-      this.store.markSummaryFailed(id, "failed", "busy", this.now());
-      this.audit("summary", id, peer, "error", { reason: "busy" });
-      return;
+    const waitUntil = this.now() + 30_000;
+    let hasWaited = false;
+    while (!this.options.sessions.hasCapacity()) {
+      if (this.closed || this.now() >= waitUntil) {
+        this.store.markSummaryFailed(id, "failed", "busy", this.now());
+        this.audit("summary", id, peer, "error", { reason: "busy" });
+        return;
+      }
+      hasWaited = true;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    // It was not routed while no session was free, and the readings may have changed since.
+    if (hasWaited && entry.auto && quota !== undefined) {
+      if (this.store.get(id, this.now()) === undefined) return;
+      provider = quota.route("inbox", provider, id);
+      if (provider === undefined) {
+        this.queued.add(id);
+        this.queue.unshift(entry);
+        return;
+      }
     }
     const item = this.store.claimForSummary(id, this.now());
     if (item === undefined) return;

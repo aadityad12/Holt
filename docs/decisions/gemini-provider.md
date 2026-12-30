@@ -101,3 +101,12 @@ Then:
 
 - **To full support**: `agy acp` ignores a repository's hooks until the folder is trusted or has a switch for it, **and** a personal account can have a hook that fails closed or a managed policy that carries one. If the checks above show that every call asks Holt first, "Can edit" is worth a fresh look even without that.
 - **To leaving it out**: a check fails, or the terms go back to what they were.
+
+## Implementation status (2026-12-25)
+
+Per owner direction for the post-v0.1 (`next`) release, Gemini via `agy acp` is implemented across chats, model/effort switching, Arena, Usage, and Limits alongside Claude Code and Codex:
+
+- `agent-runner/chat-gemini.mjs` drives `agy acp --stdio --disable-telemetry` in ACP mode `default`, runs `holt-gemini-guard` fail-closed on every `session/request_permission` before applying `read` / `edit` / `full` levels (never selecting `allow_always`), and records turn token usage to `~/.gemini/holt-usage/<sessionId>.jsonl`.
+- `server/src/sessions/providers.ts`, `server/src/chat/models.ts`, `server/src/arena/`, `server/src/usage/`, `server/src/limits/`, `shared/src/limits.ts`, `prices/models.toml`, and migration `0033_gemini_provider.sql` wire `gemini` across every surface Claude and Codex share.
+- `deploy/files/holt-gemini-guard`, `deploy/provision.sh`, `deploy/systemd/holt-chat.service`, `deploy/files/arena_broker.py`, `deploy/agentctl/usage_extract.py`, and `deploy/verify-boundary.sh` install and verify the guard, runner module, and usage extraction.
+- Live verification on the box with a signed-in `agy` account (the four checks in the Plan above) should still be run on a throwaway user before trusting Gemini on untrusted third-party repositories.

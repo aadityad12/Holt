@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import {
   USAGE_ESTIMATE_NOTICE,
   type UsageByKeyResponse,
@@ -134,7 +135,7 @@ export const OTHER_DEVICES_LABEL = "other devices";
 export interface StoredUsageEventRow {
   id: number;
   ts: number;
-  provider: "claude" | "codex";
+  provider: "claude" | "codex" | "gemini";
   model: string;
   session_id: string | null;
   source: string;
@@ -187,11 +188,47 @@ function emptyAcc(): MutableAccumulator {
   };
 }
 
+interface AggregatedUsageRow {
+  ts: number;
+  day_utc: string;
+  provider: "claude" | "codex" | "gemini";
+  model: string;
+  session_id: string | null;
+  source: string;
+  app: string | null;
+  service_tier: string;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_5m_tokens: number;
+  cache_write_1h_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  web_search_requests: number;
+  event_count: number;
+  session_key: string | null;
+  session_repo: string | null;
+  session_title: string | null;
+  session_status: string | null;
+  session_started_at: string | null;
+  session_ended_at: string | null;
+}
+
+interface TokenBucketRow {
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_5m_tokens: number;
+  cache_write_1h_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  web_search_requests: number;
+}
+
 function addEvent(
   acc: MutableAccumulator,
-  row: StoredUsageEventRow,
+  row: TokenBucketRow,
   costUsd: number | null,
   priceStatus: "known" | "unknown",
+  count = 1,
 ): void {
   acc.input_tokens += row.input_tokens;
   acc.cache_read_tokens += row.cache_read_tokens;
@@ -202,9 +239,9 @@ function addEvent(
   acc.web_search_requests += row.web_search_requests;
   if (priceStatus === "known" && costUsd !== null) {
     acc.known_cost += costUsd;
-    acc.known_count += 1;
+    acc.known_count += count;
   } else {
-    acc.unknown_count += 1;
+    acc.unknown_count += count;
   }
 }
 
@@ -260,7 +297,7 @@ export interface UsageQueryFilter {
   sessionId?: string;
 }
 
-function queryEventRows(db: Db, filter: UsageQueryFilter = {}): StoredUsageEventRow[] {
+function buildEventFilter(filter: UsageQueryFilter = {}): { where: string; params: unknown[] } {
   const clauses: string[] = [];
   const params: unknown[] = [];
   if (filter.fromMs !== undefined) {
@@ -275,7 +312,14 @@ function queryEventRows(db: Db, filter: UsageQueryFilter = {}): StoredUsageEvent
     clauses.push("e.session_id = ?");
     params.push(filter.sessionId);
   }
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  return { where: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", params };
+}
+
+function iterateEventRows(
+  db: Db,
+  filter: UsageQueryFilter = {},
+): IterableIterator<StoredUsageEventRow> {
+  const { where, params } = buildEventFilter(filter);
   return db
     .prepare(
       "SELECT e.*, s.key AS session_key, s.repo AS session_repo, s.title AS session_title, s.status AS session_status, " +
@@ -285,7 +329,71 @@ function queryEventRows(db: Db, filter: UsageQueryFilter = {}): StoredUsageEvent
         `${where} ` +
         "ORDER BY e.ts ASC, e.id ASC",
     )
-    .all(...params) as StoredUsageEventRow[];
+    .iterate(...params) as IterableIterator<StoredUsageEventRow>;
+}
+
+/**
+ * Pre-aggregates usage_events in SQL by all pricing and reporting dimensions so
+ * JS pricing runs once per bucket instead of once per raw event row. Grouping by
+ * nonzero-bucket flags preserves exact per-row unknown-rate detection.
+ */
+function queryAggregatedBuckets(db: Db, filter: UsageQueryFilter = {}): AggregatedUsageRow[] {
+  const { where, params } = buildEventFilter(filter);
+  return db
+    .prepare(
+      "SELECT MAX(e.ts) AS ts, " +
+        "strftime('%Y-%m-%d', e.ts / 1000, 'unixepoch') AS day_utc, " +
+        "e.provider, e.model, e.session_id, e.source, e.app, e.service_tier, " +
+        "SUM(e.input_tokens) AS input_tokens, " +
+        "SUM(e.cache_read_tokens) AS cache_read_tokens, " +
+        "SUM(e.cache_write_5m_tokens) AS cache_write_5m_tokens, " +
+        "SUM(e.cache_write_1h_tokens) AS cache_write_1h_tokens, " +
+        "SUM(e.output_tokens) AS output_tokens, " +
+        "SUM(e.reasoning_tokens) AS reasoning_tokens, " +
+        "SUM(e.web_search_requests) AS web_search_requests, " +
+        "COUNT(*) AS event_count, " +
+        "s.key AS session_key, s.repo AS session_repo, s.title AS session_title, s.status AS session_status, " +
+        "s.started_at AS session_started_at, s.ended_at AS session_ended_at " +
+        "FROM usage_events e " +
+        "LEFT JOIN agent_sessions s ON s.id = e.session_id " +
+        `${where} ` +
+        "GROUP BY e.session_id, e.source, e.app, e.provider, e.model, e.service_tier, day_utc, " +
+        "(e.cache_read_tokens > 0), (e.cache_write_5m_tokens > 0), (e.cache_write_1h_tokens > 0), (e.web_search_requests > 0)",
+    )
+    .all(...params) as AggregatedUsageRow[];
+}
+
+const SUMMARY_CACHE_MAX_ENTRIES = 32;
+const summaryCache = new WeakMap<
+  Db,
+  Map<string, { revisionKey: string; result: Omit<UsageResponse, "prices"> }>
+>();
+
+function usageSummaryRevisionKey(db: Db): { revisionKey: string; hasActiveSessions: boolean } {
+  const row = db
+    .prepare(
+      "SELECT " +
+        "COALESCE((SELECT SUM(revision) FROM usage_revisions), 0) AS rev, " +
+        "COALESCE((SELECT SUM(skipped_unparsed) FROM usage_cursors), 0) AS sk_u, " +
+        "COALESCE((SELECT SUM(skipped_unknown_shape) FROM usage_cursors), 0) AS sk_s, " +
+        "(SELECT COUNT(*) FROM agent_sessions) AS s_cnt, " +
+        "(SELECT COUNT(*) FROM agent_sessions WHERE status IN ('pending_attach', 'starting', 'running', 'waiting')) AS s_act, " +
+        "COALESCE((SELECT MAX(ended_at) FROM agent_sessions), '') AS s_end, " +
+        "COALESCE((SELECT SUM(length(COALESCE(title, '')) + length(COALESCE(repo, '')) + length(COALESCE(key, ''))) FROM agent_sessions), 0) AS s_meta",
+    )
+    .get() as {
+    rev: number;
+    sk_u: number;
+    sk_s: number;
+    s_cnt: number;
+    s_act: number;
+    s_end: string;
+    s_meta: number;
+  };
+  return {
+    revisionKey: `${row.rev}|${row.sk_u}|${row.sk_s}|${row.s_cnt}|${row.s_act}|${row.s_end}|${row.s_meta}`,
+    hasActiveSessions: row.s_act > 0,
+  };
 }
 
 function querySkippedCounts(db: Db, sessionId?: string): UsageSkippedDto {
@@ -317,7 +425,18 @@ export function queryUsageSummary(
   filter: UsageQueryFilter = {},
   nowMs: number = Date.now(),
 ): UsageResponse {
-  const rows = queryEventRows(db, filter);
+  const cacheKey = `${catalog.hash}|${filter.fromMs ?? ""}|${filter.toMs ?? ""}|${filter.sessionId ?? ""}`;
+  const { revisionKey, hasActiveSessions } = usageSummaryRevisionKey(db);
+  let dbCache = summaryCache.get(db);
+  const cached = dbCache?.get(cacheKey);
+  if (cached !== undefined && cached.revisionKey === revisionKey) {
+    return {
+      ...cached.result,
+      prices: priceMetadata(catalog, nowMs),
+    };
+  }
+
+  const rows = queryAggregatedBuckets(db, filter);
   const summary = emptyAcc();
   const bySession = new Map<
     string,
@@ -347,7 +466,8 @@ export function queryUsageSummary(
 
   for (const row of rows) {
     const priced = priceForRecord(catalog, row);
-    addEvent(summary, row, priced.costUsd, priced.priceStatus);
+    const count = row.event_count;
+    addEvent(summary, row, priced.costUsd, priced.priceStatus, count);
 
     const sessionMapKey =
       row.session_id !== null
@@ -373,7 +493,7 @@ export function queryUsageSummary(
     } else if (row.ts > sessionEntry.latestTs) {
       sessionEntry.latestTs = row.ts;
     }
-    addEvent(sessionEntry.acc, row, priced.costUsd, priced.priceStatus);
+    addEvent(sessionEntry.acc, row, priced.costUsd, priced.priceStatus, count);
 
     const modelKey = `${row.provider}\0${row.model}`;
     let modelEntry = byModel.get(modelKey);
@@ -381,29 +501,29 @@ export function queryUsageSummary(
       modelEntry = { provider: row.provider, model: row.model, acc: emptyAcc() };
       byModel.set(modelKey, modelEntry);
     }
-    addEvent(modelEntry.acc, row, priced.costUsd, priced.priceStatus);
+    addEvent(modelEntry.acc, row, priced.costUsd, priced.priceStatus, count);
 
     let providerAcc = byProvider.get(row.provider);
     if (providerAcc === undefined) {
       providerAcc = emptyAcc();
       byProvider.set(row.provider, providerAcc);
     }
-    addEvent(providerAcc, row, priced.costUsd, priced.priceStatus);
+    addEvent(providerAcc, row, priced.costUsd, priced.priceStatus, count);
 
     let appAcc = byApp.get(row.app);
     if (appAcc === undefined) {
       appAcc = emptyAcc();
       byApp.set(row.app, appAcc);
     }
-    addEvent(appAcc, row, priced.costUsd, priced.priceStatus);
+    addEvent(appAcc, row, priced.costUsd, priced.priceStatus, count);
 
-    const day = utcDayKey(row.ts);
+    const day = row.day_utc || utcDayKey(row.ts);
     let dayAcc = byDay.get(day);
     if (dayAcc === undefined) {
       dayAcc = emptyAcc();
       byDay.set(day, dayAcc);
     }
-    addEvent(dayAcc, row, priced.costUsd, priced.priceStatus);
+    addEvent(dayAcc, row, priced.costUsd, priced.priceStatus, count);
 
     const week = utcIsoWeekKey(row.ts);
     let weekAcc = byWeek.get(week);
@@ -411,15 +531,15 @@ export function queryUsageSummary(
       weekAcc = emptyAcc();
       byWeek.set(week, weekAcc);
     }
-    addEvent(weekAcc, row, priced.costUsd, priced.priceStatus);
+    addEvent(weekAcc, row, priced.costUsd, priced.priceStatus, count);
 
-    const month = utcMonthKey(row.ts);
+    const month = day.slice(0, 7);
     let monthAcc = byMonth.get(month);
     if (monthAcc === undefined) {
       monthAcc = emptyAcc();
       byMonth.set(month, monthAcc);
     }
-    addEvent(monthAcc, row, priced.costUsd, priced.priceStatus);
+    addEvent(monthAcc, row, priced.costUsd, priced.priceStatus, count);
 
     // An app's own usage (no session) is filed under the app, as the CSV export does.
     const general = row.session_title === null ? null : "General chats";
@@ -429,7 +549,7 @@ export function queryUsageSummary(
       projectAcc = emptyAcc();
       byProject.set(project, projectAcc);
     }
-    addEvent(projectAcc, row, priced.costUsd, priced.priceStatus);
+    addEvent(projectAcc, row, priced.costUsd, priced.priceStatus, count);
 
     const keyLabel = row.session_key ?? general ?? row.app ?? OTHER_DEVICES_LABEL;
     const keyMapId =
@@ -445,7 +565,7 @@ export function queryUsageSummary(
       keyEntry = { key: row.session_key, label: keyLabel, acc: emptyAcc() };
       byKey.set(keyMapId, keyEntry);
     }
-    addEvent(keyEntry.acc, row, priced.costUsd, priced.priceStatus);
+    addEvent(keyEntry.acc, row, priced.costUsd, priced.priceStatus, count);
   }
 
   const sessionRows: UsageSessionRowDto[] = [...bySession.values()]
@@ -489,16 +609,8 @@ export function queryUsageSummary(
     .map((entry) => ({ key: entry.key, label: entry.label, ...finalizeTotals(entry.acc) }))
     .sort((a, b) => (b.cost_usd ?? 0) - (a.cost_usd ?? 0) || b.total_tokens - a.total_tokens);
 
-  const hasActiveSessions =
-    db
-      .prepare(
-        "SELECT 1 FROM agent_sessions WHERE status IN ('pending_attach', 'starting', 'running', 'waiting') LIMIT 1",
-      )
-      .get() !== undefined;
-
-  return {
+  const body: Omit<UsageResponse, "prices"> = {
     disclaimer: USAGE_ESTIMATE_NOTICE,
-    prices: priceMetadata(catalog, nowMs),
     has_active_sessions: hasActiveSessions,
     summary: finalizeTotals(summary),
     skipped: querySkippedCounts(db),
@@ -514,6 +626,21 @@ export function queryUsageSummary(
     by_project: projectRows,
     by_key: keyRows,
   };
+
+  if (dbCache === undefined) {
+    dbCache = new Map();
+    summaryCache.set(db, dbCache);
+  }
+  if (dbCache.size >= SUMMARY_CACHE_MAX_ENTRIES && !dbCache.has(cacheKey)) {
+    const oldest = dbCache.keys().next();
+    if (!oldest.done) dbCache.delete(oldest.value);
+  }
+  dbCache.set(cacheKey, { revisionKey, result: body });
+
+  return {
+    ...body,
+    prices: priceMetadata(catalog, nowMs),
+  };
 }
 
 export function querySessionUsage(
@@ -526,20 +653,21 @@ export function querySessionUsage(
   if (exists === undefined) {
     return undefined;
   }
-  const rows = queryEventRows(db, { sessionId });
+  const rows = queryAggregatedBuckets(db, { sessionId });
   const summary = emptyAcc();
   const byModel = new Map<string, { provider: string; model: string; acc: MutableAccumulator }>();
 
   for (const row of rows) {
     const priced = priceForRecord(catalog, row);
-    addEvent(summary, row, priced.costUsd, priced.priceStatus);
+    const count = row.event_count;
+    addEvent(summary, row, priced.costUsd, priced.priceStatus, count);
     const modelKey = `${row.provider}\0${row.model}`;
     let entry = byModel.get(modelKey);
     if (entry === undefined) {
       entry = { provider: row.provider, model: row.model, acc: emptyAcc() };
       byModel.set(modelKey, entry);
     }
-    addEvent(entry.acc, row, priced.costUsd, priced.priceStatus);
+    addEvent(entry.acc, row, priced.costUsd, priced.priceStatus, count);
   }
 
   return {
@@ -596,6 +724,79 @@ export interface UsageCsvResult {
   rowCount: number;
 }
 
+const CSV_HEADER =
+  "ts,session_id,key,provider,model,source,tier,input,cache_read,cache_write_5m,cache_write_1h,output,reasoning,web_searches,cost_usd,price_status,app";
+
+function csvKeyLabel(row: {
+  session_key: string | null;
+  session_title: string | null;
+  app: string | null;
+}): string {
+  return (
+    row.session_key ??
+    (row.session_title !== null ? "General chats" : (row.app ?? OTHER_DEVICES_LABEL))
+  );
+}
+
+function formatEventCsvLine(catalog: PriceCatalog, row: StoredUsageEventRow): string {
+  const priced = priceForRecord(catalog, row);
+  return [
+    new Date(row.ts).toISOString(),
+    row.session_id ?? "",
+    csvKeyLabel(row),
+    row.provider,
+    row.model,
+    row.source,
+    row.service_tier,
+    row.input_tokens,
+    row.cache_read_tokens,
+    row.cache_write_5m_tokens,
+    row.cache_write_1h_tokens,
+    row.output_tokens,
+    row.reasoning_tokens,
+    row.web_search_requests,
+    priced.costUsd === null ? "" : roundUsd(priced.costUsd),
+    priced.priceStatus,
+    row.app,
+  ]
+    .map(formatCsvCell)
+    .join(",");
+}
+
+/**
+ * Streams raw event CSV rows lazily via SQLite `stmt.iterate()` in batched line
+ * chunks so large exports never buffer the entire table in memory.
+ */
+export function streamUsageEventsCsv(
+  db: Db,
+  catalog: PriceCatalog,
+  options: { fromMs?: number; toMs?: number; onComplete?: (rowCount: number) => void } = {},
+  nowMs: number = Date.now(),
+): Readable {
+  const meta = priceMetadata(catalog, nowMs);
+  const rows = iterateEventRows(db, {
+    ...(options.fromMs === undefined ? {} : { fromMs: options.fromMs }),
+    ...(options.toMs === undefined ? {} : { toMs: options.toMs }),
+  });
+  function* generate(): Generator<string, void, undefined> {
+    let chunk: string[] = [`# prices_version=${meta.version} prices_hash=${meta.hash}`, CSV_HEADER];
+    let rowCount = 0;
+    for (const row of rows) {
+      chunk.push(formatEventCsvLine(catalog, row));
+      rowCount += 1;
+      if (chunk.length >= 64) {
+        yield `${chunk.join("\n")}\n`;
+        chunk = [];
+      }
+    }
+    if (chunk.length > 0) {
+      yield `${chunk.join("\n")}\n`;
+    }
+    options.onComplete?.(rowCount);
+  }
+  return Readable.from(generate());
+}
+
 export function buildUsageCsv(
   db: Db,
   catalog: PriceCatalog,
@@ -604,40 +805,20 @@ export function buildUsageCsv(
 ): UsageCsvResult {
   const meta = priceMetadata(catalog, nowMs);
   const group: CsvGroup = options.group ?? "events";
-  const rows = queryEventRows(db, {
+  const rows = iterateEventRows(db, {
     ...(options.fromMs === undefined ? {} : { fromMs: options.fromMs }),
     ...(options.toMs === undefined ? {} : { toMs: options.toMs }),
   });
 
-  const header =
-    "ts,session_id,key,provider,model,source,tier,input,cache_read,cache_write_5m,cache_write_1h,output,reasoning,web_searches,cost_usd,price_status,app";
-  const lines = [`# prices_version=${meta.version} prices_hash=${meta.hash}`, header];
+  const lines = [`# prices_version=${meta.version} prices_hash=${meta.hash}`, CSV_HEADER];
 
   if (group === "events") {
+    let rowCount = 0;
     for (const row of rows) {
-      const priced = priceForRecord(catalog, row);
-      const cells = [
-        new Date(row.ts).toISOString(),
-        row.session_id ?? "",
-        row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
-        row.provider,
-        row.model,
-        row.source,
-        row.service_tier,
-        row.input_tokens,
-        row.cache_read_tokens,
-        row.cache_write_5m_tokens,
-        row.cache_write_1h_tokens,
-        row.output_tokens,
-        row.reasoning_tokens,
-        row.web_search_requests,
-        priced.costUsd === null ? "" : roundUsd(priced.costUsd),
-        priced.priceStatus,
-        row.app,
-      ].map(formatCsvCell);
-      lines.push(cells.join(","));
+      lines.push(formatEventCsvLine(catalog, row));
+      rowCount += 1;
     }
-    return { csv: `${lines.join("\n")}\n`, rowCount: rows.length };
+    return { csv: `${lines.join("\n")}\n`, rowCount };
   }
 
   interface GroupedBucket {
@@ -662,7 +843,7 @@ export function buildUsageCsv(
       template = {
         tsLabel: row.session_started_at ?? new Date(row.ts).toISOString(),
         sessionId: row.session_id ?? "",
-        key: row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
+        key: csvKeyLabel(row),
         provider: row.provider,
         model: "all",
         source: row.source,
@@ -680,11 +861,12 @@ export function buildUsageCsv(
         tier: "",
       };
     } else if (group === "key") {
-      bucketId = row.session_key ?? "__other_devices__";
+      bucketId =
+        row.session_key ?? (row.session_title !== null ? "__general_chats__" : "__other_devices__");
       template = {
         tsLabel: "",
         sessionId: "",
-        key: row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
+        key: csvKeyLabel(row),
         provider: "",
         model: "",
         source: "",

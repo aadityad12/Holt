@@ -9,8 +9,10 @@
 import {
   buildInboxChatDraft,
   buildSharePrefill,
+  INBOX_BODY_LIMIT,
   INBOX_NOTE_MAX_CHARS,
   INBOX_TEXT_MAX_CHARS,
+  isLinkOnlyText,
   safeHttpUrl,
   type InboxCounts,
   type InboxEntry,
@@ -38,11 +40,26 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { relativeTime } from "../relative-time.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
+import { CloseIcon, SearchIcon } from "./icons.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
 
 const POLL_MS = 2_000;
 const FALLBACK_TITLE_CHARS = 90;
+const utf8Encoder = new TextEncoder();
+
+function applierStateForItem(item: InboxEntry): {
+  prefillLink?: string;
+  prefillPosting?: string;
+  inboxItemId: string;
+} {
+  const safeLink = safeHttpUrl(item.url);
+  if (safeLink !== null && isLinkOnlyText(item.text, safeLink.href)) {
+    return { prefillLink: safeLink.href, inboxItemId: item.id };
+  }
+  return { prefillPosting: item.text.trim(), inboxItemId: item.id };
+}
 
 const TABS: readonly { id: InboxEntryStatus; label: string; empty: string }[] = [
   { id: "new", label: "Inbox", empty: "Inbox is empty." },
@@ -94,6 +111,13 @@ function summaryFailureMessage(item: InboxEntry): string {
     : SUMMARY_ERROR_LABELS.provider;
 }
 
+/** `query` is already trimmed and lower-cased. */
+function matchesSearch(item: InboxEntry, query: string): boolean {
+  return [displayTitle(item), item.text, item.note, item.url, item.summary_text].some(
+    (field) => field?.toLowerCase().includes(query) === true,
+  );
+}
+
 export interface InboxPageProps {
   applierEnabled?: boolean;
   onUnauthorized: () => void;
@@ -119,8 +143,15 @@ export function InboxPage({
   const [saveError, setSaveError] = useState("");
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
   const [rowErrors, setRowErrors] = useState<Readonly<Record<string, string>>>({});
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const searchToggleRef = useRef<HTMLButtonElement | null>(null);
+  const revisionRef = useRef(0);
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
 
@@ -150,12 +181,13 @@ export function InboxPage({
 
   const loadList = useCallback(
     async (signal?: AbortSignal) => {
+      const startRevision = revisionRef.current;
       try {
         const response = await fetchInbox(undefined, {
           ...(signal === undefined ? {} : { signal }),
           onUnauthorized,
         });
-        if (signal?.aborted) return;
+        if (signal?.aborted || revisionRef.current !== startRevision) return;
         setItems(response.items);
         setHeld(response.held ?? []);
         updateCounts(response.counts);
@@ -188,11 +220,11 @@ export function InboxPage({
   useEffect(() => {
     if (!hasSummarizing) return undefined;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
+    const stopPoll = startVisibilityInterval(() => {
       void loadList(controller.signal);
     }, POLL_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [hasSummarizing, loadList]);
@@ -221,22 +253,27 @@ export function InboxPage({
   const handleSave = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
     const trimmed = text.trim();
+    const trimmedNote = note.trim();
     if (saving || trimmed === "") return;
     if (trimmed.length > INBOX_TEXT_MAX_CHARS) {
       setSaveError("Item text is too long.");
       return;
     }
-    if (note.trim().length > INBOX_NOTE_MAX_CHARS) {
+    if (trimmedNote.length > INBOX_NOTE_MAX_CHARS) {
       setSaveError("Note is too long.");
+      return;
+    }
+    const payload = { text: trimmed, ...(trimmedNote === "" ? {} : { note: trimmedNote }) };
+    if (utf8Encoder.encode(JSON.stringify(payload)).byteLength > INBOX_BODY_LIMIT) {
+      setSaveError("Item is too large to save.");
       return;
     }
     setSaving(true);
     setSaveError("");
+    revisionRef.current += 1;
     try {
-      const response = await postInboxItem(
-        { text: trimmed, ...(note.trim() === "" ? {} : { note: note.trim() }) },
-        { onUnauthorized },
-      );
+      const response = await postInboxItem(payload, { onUnauthorized });
+      revisionRef.current += 1;
       setItems((current) => [response.item, ...(current ?? [])]);
       if (response.counts !== undefined) {
         updateCounts(response.counts);
@@ -244,6 +281,8 @@ export function InboxPage({
       setText("");
       setNote("");
       setTab("new");
+      setQuery("");
+      setSearchOpen(false);
     } catch (failure: unknown) {
       if (failure instanceof UnauthorizedError) {
         onUnauthorized();
@@ -263,8 +302,10 @@ export function InboxPage({
     setItemBusy(item.id, true);
     setItemError(item.id, null);
     setConfirmDeleteId((current) => (current === item.id ? null : current));
+    revisionRef.current += 1;
     try {
       const response = await patchInboxItem(item.id, { status: nextStatus }, { onUnauthorized });
+      revisionRef.current += 1;
       setItems((current) =>
         current === null
           ? current
@@ -284,11 +325,43 @@ export function InboxPage({
     }
   };
 
+  const handleSaveNote = async (item: InboxEntry) => {
+    const trimmed = noteDraft.trim();
+    if (trimmed.length > INBOX_NOTE_MAX_CHARS) {
+      setItemError(item.id, "Note is too long.");
+      return;
+    }
+    setItemBusy(item.id, true);
+    setItemError(item.id, null);
+    revisionRef.current += 1;
+    try {
+      const response = await patchInboxItem(item.id, { note: trimmed }, { onUnauthorized });
+      revisionRef.current += 1;
+      setItems((current) =>
+        current === null
+          ? current
+          : current.map((entry) => (entry.id === item.id ? response.item : entry)),
+      );
+      setEditingNoteId(null);
+      setNoteDraft("");
+    } catch (failure: unknown) {
+      if (failure instanceof UnauthorizedError) {
+        onUnauthorized();
+        return;
+      }
+      setItemError(item.id, "Could not save note.");
+    } finally {
+      setItemBusy(item.id, false);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     setItemBusy(id, true);
     setItemError(id, null);
+    revisionRef.current += 1;
     try {
       const response = await deleteInboxItem(id, { onUnauthorized });
+      revisionRef.current += 1;
       setItems((current) =>
         current === null ? current : current.filter((entry) => entry.id !== id),
       );
@@ -308,8 +381,10 @@ export function InboxPage({
   const handleRetrySummary = async (id: string) => {
     setItemBusy(id, true);
     setItemError(id, null);
+    revisionRef.current += 1;
     try {
       const response = await postInboxSummarize(id, { onUnauthorized });
+      revisionRef.current += 1;
       setItems((current) =>
         current === null
           ? current
@@ -341,23 +416,93 @@ export function InboxPage({
     });
   };
 
-  const visibleItems = useMemo(
-    () => (items ?? []).filter((item) => item.status === tab),
-    [items, tab],
+  useEffect(() => {
+    if (searchOpen) searchRef.current?.focus();
+  }, [searchOpen]);
+
+  const closeSearch = () => {
+    setQuery("");
+    setSearchOpen(false);
+    searchToggleRef.current?.focus();
+  };
+
+  const needle = query.trim().toLowerCase();
+  const searching = needle !== "" && items !== null;
+  const matchingItems = useMemo(
+    () =>
+      needle === "" ? (items ?? []) : (items ?? []).filter((item) => matchesSearch(item, needle)),
+    [items, needle],
   );
+  const visibleItems = matchingItems.filter((item) => item.status === tab);
+  // While searching, the tabs count matches; the navigation badge keeps the real count.
+  const tabCounts = { ...counts };
+  if (searching) {
+    for (const entry of TABS) {
+      tabCounts[entry.id] = matchingItems.filter((item) => item.status === entry.id).length;
+    }
+  }
   const activeTabInfo = TABS.find((entry) => entry.id === tab) ?? TABS[0]!;
   const canSave = !saving && text.trim() !== "";
 
   return (
     <section aria-labelledby="inbox-heading" className="inbox-page">
-      <h1 id="inbox-heading" className="page-title">
-        Inbox
-      </h1>
+      <div className="inbox-head">
+        <h1 id="inbox-heading" className="page-title">
+          Inbox
+        </h1>
+        <button
+          ref={searchToggleRef}
+          type="button"
+          className="btn-quiet inbox-search-toggle"
+          aria-label="Search Inbox"
+          aria-expanded={searchOpen}
+          aria-controls={searchOpen ? "inbox-search" : undefined}
+          onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+        >
+          <SearchIcon />
+        </button>
+      </div>
 
-      <form
-        className="chat-composer-box inbox-capture"
-        onSubmit={(event) => void handleSave(event)}
-      >
+      {searchOpen ? (
+        <div id="inbox-search" className="inbox-search" role="search">
+          <input
+            ref={searchRef}
+            type="search"
+            className="inbox-search-input"
+            aria-label="Search Inbox in all tabs"
+            placeholder="Search all tabs"
+            autoComplete="off"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                closeSearch();
+              }
+            }}
+          />
+          {query !== "" ? (
+            <button
+              type="button"
+              className="btn-quiet inbox-search-clear"
+              aria-label="Clear search"
+              onClick={() => {
+                setQuery("");
+                searchRef.current?.focus();
+              }}
+            >
+              <CloseIcon />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <p className="visually-hidden" role="status">
+        {searching
+          ? `${matchingItems.length} ${matchingItems.length === 1 ? "match" : "matches"} in all tabs`
+          : ""}
+      </p>
+
+      <form className="inbox-capture" onSubmit={(event) => void handleSave(event)}>
         <label className="visually-hidden" htmlFor="inbox-text">
           Text or link
         </label>
@@ -405,7 +550,7 @@ export function InboxPage({
 
       <div className="page-tabs" role="tablist" aria-label="Inbox views">
         {TABS.map((entry) => {
-          const count = counts[entry.id];
+          const count = tabCounts[entry.id];
           return (
             <button
               key={entry.id}
@@ -416,7 +561,7 @@ export function InboxPage({
               onClick={() => setTab(entry.id)}
             >
               {entry.label}
-              {count > 0 ? <span className="inbox-tab-count"> {count}</span> : null}
+              {count > 0 || searching ? <span className="inbox-tab-count"> {count}</span> : null}
             </button>
           );
         })}
@@ -434,7 +579,13 @@ export function InboxPage({
         ) : null
       ) : visibleItems.length === 0 ? (
         <div className="card feed-empty">
-          <p className="feed-empty-text">{activeTabInfo.empty}</p>
+          <p className="feed-empty-text">
+            {!searching
+              ? activeTabInfo.empty
+              : matchingItems.length === 0
+                ? "No saved items match your search."
+                : `No matches in ${activeTabInfo.label}. Try a tab with matches.`}
+          </p>
         </div>
       ) : (
         <div className="row-list">
@@ -475,11 +626,7 @@ export function InboxPage({
               );
             } else if (primary === "apply") {
               primaryAction = (
-                <Link
-                  to="/applier"
-                  state={{ prefillPosting: buildInboxChatDraft(item) }}
-                  className="btn-secondary"
-                >
+                <Link to="/applier" state={applierStateForItem(item)} className="btn-secondary">
                   Open in Applier
                 </Link>
               );
@@ -585,7 +732,45 @@ export function InboxPage({
 
                 {showRawText ? <p className="inbox-raw-text">{rawText}</p> : null}
 
-                {item.note !== "" ? (
+                {editingNoteId === item.id ? (
+                  <form
+                    className="inbox-note-edit"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void handleSaveNote(item);
+                    }}
+                  >
+                    <label className="visually-hidden" htmlFor={`inbox-note-${item.id}`}>
+                      Note
+                    </label>
+                    <input
+                      id={`inbox-note-${item.id}`}
+                      type="text"
+                      className="text-field"
+                      maxLength={INBOX_NOTE_MAX_CHARS}
+                      value={noteDraft}
+                      disabled={busy}
+                      autoFocus
+                      onChange={(event) => setNoteDraft(event.target.value)}
+                    />
+                    <div className="feed-actions">
+                      <button type="submit" className="btn-primary" disabled={busy}>
+                        Save note
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-quiet"
+                        disabled={busy}
+                        onClick={() => {
+                          setEditingNoteId(null);
+                          setNoteDraft("");
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                ) : item.note !== "" ? (
                   <p className="feed-line">
                     <span className="feed-line-label">Note: </span>
                     {item.note}
@@ -601,6 +786,24 @@ export function InboxPage({
                       onClick={() => openChatForItem(item)}
                     >
                       Start chat
+                    </button>
+                  ) : null}
+                  {applierEnabled && primary !== "apply" ? (
+                    <Link to="/applier" state={applierStateForItem(item)} className="btn-secondary">
+                      Open in Applier
+                    </Link>
+                  ) : null}
+                  {editingNoteId !== item.id ? (
+                    <button
+                      type="button"
+                      className="btn-quiet"
+                      disabled={busy}
+                      onClick={() => {
+                        setEditingNoteId(item.id);
+                        setNoteDraft(item.note);
+                      }}
+                    >
+                      {item.note === "" ? "Add note" : "Edit note"}
                     </button>
                   ) : null}
                   {item.status !== "kept" && primary !== "keep" ? (

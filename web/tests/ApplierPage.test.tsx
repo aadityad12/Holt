@@ -192,6 +192,68 @@ it("says how many roles and which model before it prepares them all", async () =
   });
 });
 
+it("finds roles by name or company and by stage, and still prepares all that are queued", async () => {
+  const index = indexOf([
+    role(1, { company: "Brindle Comet" }),
+    role(2, { role: "Map Editor", company: "Quarry" }),
+    role(3, { role: "Night Baker", status: "rejected" }),
+  ]);
+  const sent = serve({ index }, () => index);
+  page("/applier");
+  const search = await screen.findByRole("searchbox", { name: "Search roles" });
+  const shown = (name: string) => screen.queryByRole("link", { name }) !== null;
+
+  fireEvent.change(search, { target: { value: "quarry editor" } });
+  expect(shown("Map Editor")).toBe(true);
+  expect(shown("Cloud Orchard Technician")).toBe(false);
+  expect(screen.getByRole("option", { name: "Needs you (1)" })).toBeTruthy();
+  expect(screen.getByText("Showing 1 of 3 roles")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Filter by stage"), { target: { value: "Closed" } });
+  expect(screen.getByRole("heading", { name: "No matching roles" })).toBeTruthy();
+
+  click("More for the tracker");
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Prepare all: 2 roles with Sonnet · High" }),
+  );
+  expect(screen.getByText(/including roles hidden by filters/)).toBeTruthy();
+  click("Prepare 2 roles");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.body["ids"]).toEqual([roleId(1), roleId(2)]);
+
+  click("Clear filters");
+  expect(shown("Map Editor") && shown("Cloud Orchard Technician") && shown("Night Baker")).toBe(
+    true,
+  );
+
+  // Full-field search matches location and deadline, and sort reorders roles by fit/deadline.
+  fireEvent.change(search, { target: { value: "rejected" } });
+  expect(shown("Night Baker")).toBe(true);
+  expect(shown("Map Editor")).toBe(false);
+  click("Clear filters");
+  const sort = screen.getByLabelText("Sort roles");
+  fireEvent.change(sort, { target: { value: "score" } });
+  expect((sort as HTMLSelectElement).value).toBe("score");
+});
+
+it("keeps the filter behind a button on a narrow page, and closing it clears it", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  serve({ index: indexOf([role(1), role(2, { role: "Map Editor" })]) });
+  page("/applier");
+  const find = await screen.findByRole("button", { name: "Find roles" });
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(screen.getByRole("heading", { level: 2, name: "Needs you 2" })).toBeTruthy();
+  fireEvent.click(find);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "map" } });
+  expect(screen.queryByRole("link", { name: "Cloud Orchard Technician" })).toBeNull();
+  fireEvent.click(find);
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(screen.getByRole("link", { name: "Cloud Orchard Technician" })).toBeTruthy();
+});
+
 it("shows the posting's own line for a dealbreaker, and prepares anyway only when asked", async () => {
   const sent = serve({ index: indexOf([dealbreakerRole(4)]) }, () => dealbreakerRole(4));
   page("/applier");
@@ -407,8 +469,8 @@ it("fills in a posting that the bookmark brought, and adds it only when told", a
   expect(text.value).toBe(saved.text);
   expect((screen.getByLabelText("Link to the posting") as HTMLInputElement).value).toBe(saved.link);
   expect(screen.getByText(/text of the page you were on/)).toBeTruthy();
-  // The address no longer has it.
-  expect(screen.getByTestId("address").textContent).toBe("/applier");
+  // The address no longer has it once authenticated data has loaded.
+  await waitFor(() => expect(screen.getByTestId("address").textContent).toBe("/applier"));
   expect(sent).toEqual([]);
   fireEvent.submit(screen.getByRole("form", { name: "Add a role" }));
   expect(await screen.findByText("Tide Keeper was added.")).toBeTruthy();
@@ -1030,6 +1092,40 @@ it("keeps exact facts and files apart, and removes a file that cannot be used", 
     path: "/profile",
     body: { ...context.facts, degree: "MSc in Physics" },
   });
+});
+
+it("wraps a long fact and keeps it one line, saved by Enter", async () => {
+  const context = profile();
+  const sent = serve({ context }, () => context);
+  page("/applier/profile");
+  const box = (await screen.findByLabelText("Work authorization")) as HTMLTextAreaElement;
+  expect(box.tagName).toBe("TEXTAREA");
+  expect(box.maxLength).toBe(300);
+  fireEvent.change(box, { target: { value: "Citizen.\r\nNo visa needed." } });
+  expect(box.value).toBe("Citizen. No visa needed.");
+  // Not cancelled would mean a line break is typed into the box.
+  expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(false);
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.body).toEqual({
+    ...context.facts,
+    work_authorization: "Citizen. No visa needed.",
+  });
+});
+
+it("jumps to a section of My profile without leaving the page", async () => {
+  serve({ context: profile() });
+  page("/applier/profile");
+  const jumps = await screen.findByRole("navigation", { name: "Profile sections" });
+  const sections: [string, string][] = [
+    ["Key facts", "Your key facts"],
+    ["About me", "About me"],
+    ["Instructions", "Instructions"],
+    ["Templates", "Templates"],
+  ];
+  for (const [button, heading] of sections) {
+    fireEvent.click(within(jumps).getByRole("button", { name: button }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: heading }));
+  }
 });
 
 it("saves a long profile whole and refuses one that is too long, without cutting it", async () => {

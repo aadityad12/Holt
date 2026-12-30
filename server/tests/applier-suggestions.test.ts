@@ -129,6 +129,12 @@ describe("an edit of some lines", () => {
     expect(replaceLines(RESUME, item, replacement)).toMatchObject({ ok: false });
   });
 
+  it("allows zero-argument LaTeX commands like \\LaTeX and \\ldots at the end of a line", () => {
+    expect(replaceLines(RESUME, item, "  \\item Rebuilt the queue in \\LaTeX")).toMatchObject({
+      ok: true,
+    });
+  });
+
   it("is refused when it turns the next line into a part of a command", () => {
     // \cvEntry{..}{..} goes on in the next line with two more parts.
     const start = lineOf("\\cvEntry{Bachelor");

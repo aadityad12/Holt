@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AuditFn } from "../audit.js";
+import { holtLogo } from "../brand.js";
 import type { Db } from "../db.js";
 import { markup } from "../html.js";
 import { PAGE_BASE_STYLE } from "../page-style.js";
@@ -87,7 +88,11 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
     }).then(function (response) {
       if (response.ok) {
         status.textContent = "Paired. This browser is signed in.";
-        window.location.assign(${JSON.stringify(redirectTarget)});
+        var next = new URLSearchParams(window.location.search).get("next");
+        var dest = (next && next.charAt(0) === "/" && next.charAt(1) !== "/" && next.charAt(1) !== "\\\\" && !/[\\r\\n\\0]/.test(next) && next.indexOf("/pair") !== 0)
+          ? next
+          : ${JSON.stringify(redirectTarget)};
+        window.location.assign(dest + (window.location.hash || ""));
       } else if (response.status === 429) {
         status.textContent = "Too many failed attempts. Wait 10 minutes, then run holt-admin pair for a new code.";
       } else {
@@ -113,7 +118,7 @@ const PAGE_STYLE =
   "body{background:var(--bg)}" +
   "main{max-width:30rem;margin:10vh auto 2rem;padding:2rem;border:1px solid var(--line);" +
   "border-radius:var(--radius-l);background:var(--surface)}" +
-  ".brand{margin-bottom:0.25rem;color:var(--muted);font-weight:700}" +
+  ".brand{margin-bottom:1rem;line-height:0}" +
   "ol{margin:0 0 1.5rem;padding-left:1.25rem}li{margin-bottom:0.75rem}" +
   "li code{display:block;margin-top:0.375rem;padding:0.5rem 0.75rem;border-radius:var(--radius-s);" +
   "background:var(--surface-alt);overflow-wrap:anywhere;user-select:all}" +
@@ -141,7 +146,7 @@ export function renderPairPage(): string {
 </head>
 <body>
 <main>
-<p class="brand">Holt</p>
+<p class="brand">${holtLogo}</p>
 <h1>Pair this device</h1>
 <p>To use Holt in this browser, enter a code from the mini PC that Holt runs on.</p>
 <ol>
@@ -247,7 +252,10 @@ export function registerPairApi(api: FastifyInstance, deps: PairingRouteDependen
       // body is read, parsed or measured, so a malformed or oversized body is
       // refused as 429, not 400 or 413, while locked out.
       preParsing: async (request, reply) => {
-        refuseWhileLocked(request, reply);
+        if (refuseWhileLocked(request, reply)) {
+          return reply;
+        }
+        return undefined;
       },
     },
     async (request, reply) => {

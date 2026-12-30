@@ -54,13 +54,14 @@ function nonNull(values: readonly (number | null)[]): number[] {
 export function summarizeOutcomes(
   keys: GroupKeys,
   rows: readonly SessionOutcome[],
+  excludedPrKeys: ReadonlySet<string> = new Set(),
 ): OutcomeMetricSamples {
   const opened = new Map<string, boolean>();
   const prs = new Map<string, SessionOutcome>();
   const mergedCosts = new Map<string, number | null>();
   for (const row of rows) {
     if (row.pr_opened === "no") opened.set(`issue:${canonicalItemKey(row.key)}`, false);
-    if (row.pr_key === null) continue;
+    if (row.pr_key === null || excludedPrKeys.has(row.pr_key)) continue;
     opened.set(`pr:${row.pr_key}`, true);
     prs.set(row.pr_key, row);
     if (row.pr_status === "merged") {
@@ -117,12 +118,17 @@ export function summarizeOutcomes(
   };
 }
 
-function comparisonRow(keys: GroupKeys, rows: readonly SessionOutcome[]): EvaluationGroup {
-  return summarizeOutcomes(keys, rows).group;
+function comparisonRow(
+  keys: GroupKeys,
+  rows: readonly SessionOutcome[],
+  excludedPrKeys: ReadonlySet<string>,
+): EvaluationGroup {
+  return summarizeOutcomes(keys, rows, excludedPrKeys).group;
 }
 
 function group(rows: readonly SessionOutcome[], split: boolean): EvaluationGroup[] {
   const buckets = new Map<string, { keys: GroupKeys; rows: SessionOutcome[] }>();
+  const prBuckets = new Map<string, Set<string>>();
   for (const row of rows) {
     const keys = {
       provider: row.provider,
@@ -134,10 +140,19 @@ function group(rows: readonly SessionOutcome[], split: boolean): EvaluationGroup
     const bucket = buckets.get(id) ?? { keys, rows: [] };
     bucket.rows.push(row);
     buckets.set(id, bucket);
+    if (row.pr_key !== null) {
+      const seen = prBuckets.get(row.pr_key) ?? new Set<string>();
+      seen.add(id);
+      prBuckets.set(row.pr_key, seen);
+    }
+  }
+  const sharedPrKeys = new Set<string>();
+  for (const [prKey, seen] of prBuckets) {
+    if (seen.size > 1) sharedPrKeys.add(prKey);
   }
   return [...buckets.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([, bucket]) => comparisonRow(bucket.keys, bucket.rows));
+    .map(([, bucket]) => comparisonRow(bucket.keys, bucket.rows, sharedPrKeys));
 }
 
 export function queryEvaluations(db: Db): EvaluationsResponse {

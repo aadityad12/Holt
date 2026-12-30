@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ArenaPage } from "../src/arena/ArenaPage.js";
 import { ARENA_POLL_MS } from "../src/arena/common.js";
+import { setupModel } from "../src/arena/format.js";
 import { verdictOf } from "../src/arena/verdict.js";
 import {
   ESTIMATE,
@@ -15,6 +16,7 @@ import {
   match,
   matchId,
   MODELS,
+  recipe,
   RECIPES,
   results,
   run,
@@ -198,6 +200,50 @@ describe("Arena overview", () => {
   });
 });
 
+describe("Arena result labels", () => {
+  const said = (name: string, over: Parameters<typeof recipe>[2] = {}) =>
+    setupModel(
+      { recipe_id: "a", recipe_version: 1 },
+      { tasks: TASKS, recipes: [recipe("a", name, over)], providers: MODELS.providers },
+    );
+
+  it("does not repeat what an automatic name already says", () => {
+    expect(said("Opus 5.5, high effort")).toBeUndefined();
+    expect(said("Opus 5.5", { effort: null })).toBeUndefined();
+    expect(said("Opus 5.5, high effort", { helper_agents: [{ name: "c", model: "haiku" }] })).toBe(
+      "1 helper",
+    );
+  });
+
+  it("keeps the model and effort under any other name", () => {
+    expect(said("Opus on its own")).toBe("Opus 5.5 · High effort");
+    expect(said("Opus 5.5, high effort", { effort: "low" })).toBe("Opus 5.5 · Low effort");
+    expect(said("Opus 5.5")).toBe("Opus 5.5 · High effort");
+  });
+});
+
+describe("Arena chart", () => {
+  it("draws values as bars with their ranges, and an unknown one as empty", async () => {
+    const cost = setupResult("c", "Codex", 32, 16);
+    cost.cost_usd = { ...cost.cost_usd, n: 0, mean: null, median: null, iqr: null };
+    serve({
+      ...matches(FINISHED),
+      "GET /api/arena/results": results([setupResult("opus-high", "Opus", 32, 30), cost]),
+    });
+    open("/arena");
+    const chart = await screen.findByRole("region", { name: "Results chart" });
+    const bars = () => within(chart).getAllByRole("listitem");
+    expect(chart.querySelector("circle")).toBeNull();
+    expect(bars()[1]!.querySelector(".arena-fill")?.getAttribute("width")).toBe("50%");
+    expect(bars()[1]!.querySelector(".arena-range")).toBeTruthy();
+
+    fireEvent.click(within(chart).getByRole("button", { name: "Cost" }));
+    expect(bars()[1]!.textContent).toContain("Unknown");
+    expect(bars()[1]!.querySelector(".arena-track--unknown")).toBeTruthy();
+    expect(bars()[1]!.querySelector(".arena-fill")).toBeNull();
+  });
+});
+
 describe("Arena match page", () => {
   const path = `/arena/${FINISHED.id}`;
 
@@ -300,6 +346,14 @@ describe("starting an Arena match", () => {
   };
   const seeCost = () => fireEvent.click(screen.getByRole("button", { name: "See the cost" }));
 
+  it("keeps an automatic setup name concise in the match picker", async () => {
+    serve({
+      "GET /api/arena/recipes": { recipes: [recipe("a", "Opus 5.5, high effort"), RECIPES[2]] },
+    });
+    open("/arena/new");
+    expect(await screen.findByRole("checkbox", { name: "Opus 5.5, high effort" })).toBeTruthy();
+  });
+
   it("starts nothing before the owner confirms the server's estimate", async () => {
     const server = serve({
       "POST /api/arena/estimate": ESTIMATE,
@@ -311,7 +365,7 @@ describe("starting an Arena match", () => {
     await choose();
     seeCost();
     const heading = await screen.findByRole("heading", { name: "About $1.83" });
-    expect(document.activeElement).toBe(heading);
+    await waitFor(() => expect(document.activeElement).toBe(heading));
     expect(server.count(START)).toBe(0);
     const request = {
       task_id: "s-env-template",
@@ -467,6 +521,97 @@ describe("starting an Arena match", () => {
       effort: "high",
       skill_files: [],
       helper_agents: [],
+    });
+  });
+
+  it("supports custom provider account names using provider kind when adding a setup", async () => {
+    const server = serve({
+      "GET /api/arena/recipes": { recipes: [] },
+      "GET /api/chat/models": {
+        providers: [
+          {
+            provider: "claude-work",
+            kind: "claude",
+            label: "Claude Work",
+            models: [
+              {
+                id: "opus",
+                display_name: "Opus",
+                supported_efforts: ["high"],
+              },
+            ],
+            default_model: "opus",
+            default_effort: null,
+            source: "cli",
+          },
+        ],
+        last_choice: null,
+      },
+      "POST /api/arena/recipes": () => Response.json({ recipe: RECIPES[0] }, { status: 201 }),
+    });
+    open("/arena/setups/new");
+    fireEvent.click(await screen.findByRole("button", { name: "Save setup" }));
+    await screen.findByRole("heading", { name: "New match" });
+    expect(server.calls.find(({ route }) => route === "POST /api/arena/recipes")?.body).toEqual({
+      id: "opus",
+      name: "Opus",
+      tool: "claude",
+      provider_account: "claude-work",
+      model: "opus",
+      skill_files: [],
+      helper_agents: [],
+    });
+  });
+
+  it("renders Overview contenders without N+1 detail fetches when inline contenders are present", async () => {
+    const server = serve({ ...matches(FINISHED, RUNNING), "GET /api/arena/results": WON });
+    open("/arena");
+    expect(await screen.findByText("Opus on its own: 3 of 3 passed")).toBeTruthy();
+    expect(server.count(`GET /api/arena/matches/${FINISHED.id}`)).toBe(0);
+    expect(server.count(`GET /api/arena/matches/${RUNNING.id}`)).toBe(0);
+  });
+
+  it("lists setups and saves edits as a new version with skill files and helper agents", async () => {
+    const existing = RECIPES[0]!;
+    const v2 = {
+      ...existing,
+      version: 2,
+      skill_files: [{ path: "SKILL.md", content: "Use strict types" }],
+      helper_agents: [{ name: "reviewer", model: "haiku", role: "Code review" }],
+    };
+    const server = serve({
+      "GET /api/arena/recipes/opus-high": { recipe: existing, versions: [existing] },
+      "PUT /api/arena/recipes/opus-high": () => Response.json({ recipe: v2 }, { status: 201 }),
+    });
+    open("/arena/setups");
+    expect(await screen.findByRole("heading", { name: "Setups" })).toBeTruthy();
+    const editLinks = screen.getAllByRole("link", { name: "Edit" });
+    fireEvent.click(editLinks[0]!);
+    expect(await screen.findByRole("heading", { name: "Opus on its own (v1)" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Version history" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add skill file" }));
+    fireEvent.change(screen.getByLabelText("File path"), { target: { value: "SKILL.md" } });
+    fireEvent.change(screen.getByLabelText("Content"), { target: { value: "Use strict types" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add helper agent" }));
+    fireEvent.change(screen.getByLabelText("Helper name"), { target: { value: "reviewer" } });
+    fireEvent.change(screen.getByLabelText("Helper model"), { target: { value: "haiku" } });
+    fireEvent.change(screen.getByLabelText("Role (optional)"), {
+      target: { value: "Code review" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save as v2" }));
+    expect(await screen.findByRole("heading", { name: "Setups" })).toBeTruthy();
+    expect(
+      server.calls.find(({ route }) => route === "PUT /api/arena/recipes/opus-high")?.body,
+    ).toEqual({
+      name: "Opus on its own",
+      tool: "claude",
+      provider_account: "claude",
+      model: "opus",
+      effort: "high",
+      skill_files: [{ path: "SKILL.md", content: "Use strict types" }],
+      helper_agents: [{ name: "reviewer", role: "Code review", model: "haiku" }],
     });
   });
 });

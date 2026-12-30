@@ -315,6 +315,7 @@ describe("pairing", () => {
       expect(page.statusCode).toBe(200);
       expect(page.headers["content-type"]).toBe("text/html; charset=utf-8");
       expect(page.body).toContain('<script src="/pair.js" defer></script>');
+      expect(page.body).toContain('<svg role="img" aria-label="Holt"');
       // No inline script: every <script> has a src.
       expect(page.body.match(/<script/g)).toHaveLength(1);
       expect(page.body).not.toMatch(/\son[a-z]+=/i);
@@ -1277,7 +1278,8 @@ describe("response headers", () => {
 
       const pairJs = await s.request({ url: "/pair.js" });
       expect(pairJs.statusCode).toBe(200);
-      expect(pairJs.body).toContain('window.location.assign("/audit")');
+      expect(pairJs.body).toContain(': "/audit";');
+      expect(pairJs.body).toContain('window.location.assign(dest + (window.location.hash || ""))');
     });
   });
 });

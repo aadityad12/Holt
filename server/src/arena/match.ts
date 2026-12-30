@@ -76,6 +76,8 @@ export interface ArenaServiceOptions {
   tasksDir?: string;
   /** Shared session capacity check (Work sessions + Applier drafts + Arena runs). */
   hasCapacity?: () => boolean;
+  /** Optional hook to ingest usage and limit logs for a session right after a run finishes. */
+  collectUsage?: (sessionId: string, provider: string) => Promise<void>;
   /** Interval in ms between capacity re-checks while waiting for a free slot. */
   capacityPollMs?: number;
   /** Says when quota is left over. Without it no match waits for that. */
@@ -193,6 +195,8 @@ export class ArenaService {
   private readonly runner: ArenaRunner | undefined;
   private readonly tasksDir: string;
   private readonly hasCapacity: () => boolean;
+  private readonly collectUsage:
+    ((sessionId: string, provider: string) => Promise<void>) | undefined;
   private readonly capacityPollMs: number;
   private readonly now: () => number;
   private readonly logger: { warn: (fields: object, message: string) => void } | undefined;
@@ -217,6 +221,7 @@ export class ArenaService {
     this.runner = options.runner;
     this.tasksDir = options.tasksDir ?? DEFAULT_ARENA_TASKS_DIR;
     this.hasCapacity = options.hasCapacity ?? (() => true);
+    this.collectUsage = options.collectUsage;
     this.capacityPollMs = options.capacityPollMs ?? DEFAULT_CAPACITY_POLL_MS;
     this.now = options.now ?? Date.now;
     this.logger = options.logger;
@@ -1053,6 +1058,9 @@ export class ArenaService {
           },
           state.controller.signal,
         );
+        if (this.collectUsage !== undefined) {
+          await this.collectUsage(run.session_id, run.provider_account).catch(() => undefined);
+        }
         const nowEndMs = Math.max(runStartMs, this.now());
         if (!this.db.open) return;
 

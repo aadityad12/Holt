@@ -117,7 +117,6 @@ function renderPicks(
           path="/picks"
           element={
             <PicksList
-              stage="find"
               scout={scout}
               pending={props.pending ?? []}
               sessions={props.sessions === undefined ? sessionsFixture() : props.sessions}
@@ -694,7 +693,6 @@ describe("PicksList", () => {
       ],
     });
     renderPicks({
-      stage: "work",
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
       sessions: active("chat"),
     });
@@ -705,7 +703,6 @@ describe("PicksList", () => {
     cleanup();
 
     renderPicks({
-      stage: "work",
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
       sessions: active("terminal"),
     });
@@ -983,7 +980,6 @@ describe("PicksList", () => {
 
   it("shows Open work view when a session is active, matching keys case-insensitively", () => {
     renderPicks({
-      stage: "work",
       items: [item({ key: "Owner/Repo#1", slug: "Owner__Repo__1" })],
       sessions: {
         ...sessionsFixture(),
@@ -1018,7 +1014,7 @@ describe("PicksList", () => {
     );
   });
 
-  it("shows the groups to decide on under Find and the one in the works under Work, without doubles", () => {
+  it("shows every group in one list, without doubles", () => {
     const scout = makeScout([], {
       inbox: [
         {
@@ -1055,47 +1051,14 @@ describe("PicksList", () => {
     renderPicks({ scout });
 
     expect(screen.getByRole("heading", { level: 2, name: "Ready" })).toBeTruthy();
-    expect(screen.queryByText("Pairing item")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: "Pairing" })).toBeTruthy();
+    expect(screen.getByText("Pairing item")).toBeTruthy();
     expect(screen.getByRole("heading", { level: 2, name: "Briefings" })).toBeTruthy();
     expect(screen.getByRole("heading", { level: 2, name: "Snoozed" })).toBeTruthy();
 
     expect(screen.getByRole("heading", { level: 3, name: "Ready item" })).toBeTruthy();
     expect(screen.queryByText("Duplicate in snoozed")).toBeNull();
     expect(screen.getByText("Snoozed until Dec 10")).toBeTruthy();
-
-    cleanup();
-    renderPicks({ scout, stage: "work" });
-    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
-      "Pairing",
-    ]);
-    expect(screen.getByText("Pairing item")).toBeTruthy();
-  });
-
-  it("finds a pick that moved on under Work, and says when nothing is in the works", async () => {
-    const scout = makeScout([], {
-      inbox: [
-        { id: "pairing", label: "Pairing", items: [item({ key: "o/r#2", slug: "o__r__2" })] },
-      ],
-    });
-    const list = (stage: "find" | "work", scoutData = scout) => (
-      <PicksList stage={stage} scout={scoutData} pending={[]} sessions={sessionsFixture()} />
-    );
-    render(
-      <MemoryRouter initialEntries={["/picks#o__r__2"]}>
-        <Routes>
-          <Route path="/picks" element={list("find")} />
-          <Route path="/picks/work" element={list("work")} />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(await screen.findByRole("heading", { level: 2, name: "Pairing" })).toBeTruthy();
-    cleanup();
-    render(
-      <MemoryRouter>
-        {list("work", makeScout([item({ key: "o/r#1", slug: "o__r__1" })]))}
-      </MemoryRouter>,
-    );
-    expect(screen.getByRole("heading", { name: "Nothing in the works" })).toBeTruthy();
   });
 
   it("shows sync-unavailable and schema-warning states instead of No picks right now", () => {
@@ -1194,103 +1157,45 @@ describe("PicksList", () => {
   });
 });
 
-describe("PicksList on a wide screen", () => {
-  beforeEach(() => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("min-width"),
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    }));
-  });
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-  });
+describe("PicksList with picks that are named and worked on", () => {
+  afterEach(cleanup);
 
   const items = [
     item({ key: "o/r#1", slug: "o__r__1", headline: "First pick" }),
     item({ key: "o/r#2", slug: "o__r__2", headline: "Second pick" }),
   ];
-  const open = (name: string) => screen.getByRole("button", { name });
-  const pane = () => screen.getByRole("region", { name: /pick$/ });
-
-  it("reads one pick beside the whole list, the first until another is chosen", () => {
-    renderPicks({ items });
-    expect(open("First pick").getAttribute("aria-current")).toBe("true");
-    expect(within(pane()).getByRole("heading", { level: 2 }).textContent).toBe("First pick");
-    expect(within(pane()).getByRole("button", { name: "Work on it" }).className).toBe(
-      "btn-primary",
+  const at = (path: string, sessions: SessionsResponse = sessionsFixture()) =>
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <PicksList
+          scout={makeScout(items)}
+          pending={[]}
+          sessions={sessions}
+          loadItem={() => new Promise<never>(() => undefined)}
+        />
+      </MemoryRouter>,
     );
 
-    fireEvent.click(open("Second pick"));
-    expect(open("First pick").getAttribute("aria-current")).toBe("false");
-    expect(open("Second pick").getAttribute("aria-current")).toBe("true");
-    expect(within(pane()).getByRole("heading", { level: 2 }).textContent).toBe("Second pick");
-  });
-
-  it("reads only what was opened, and keeps an unanswered question while another is read", () => {
-    const loadItem = vi.fn(() => new Promise<never>(() => undefined));
-    renderPicks({ items, loadItem });
-    expect(loadItem.mock.calls.map(([slug]: unknown[]) => slug)).toEqual(["o__r__1"]);
-    fireEvent.click(within(pane()).getByRole("button", { name: "Skip" }));
-    fireEvent.click(open("Second pick"));
-    expect(within(pane()).queryByRole("group", { name: "Confirm skip" })).toBeNull();
-    fireEvent.click(open("First pick"));
-    expect(within(pane()).getByRole("group", { name: "Confirm skip" })).toBeTruthy();
-    expect(loadItem).toHaveBeenCalledTimes(2);
-  });
-
-  it("opens the pick the address names, and the first for a name it does not know", () => {
-    const at = (path: string) =>
-      render(
-        <MemoryRouter initialEntries={[path]}>
-          <PicksList
-            stage="find"
-            scout={makeScout(items)}
-            pending={[]}
-            sessions={sessionsFixture()}
-            loadItem={() => new Promise<never>(() => undefined)}
-          />
-        </MemoryRouter>,
-      );
+  it("opens the pick the address names, and has a button beside each one", () => {
     at("/picks#o__r__2");
-    expect(open("Second pick").getAttribute("aria-current")).toBe("true");
-    cleanup();
-    at("/picks#gone");
-    expect(open("First pick").getAttribute("aria-current")).toBe("true");
+    const row = (name: string) => screen.getByRole("button", { name });
+    expect(row("Second pick").getAttribute("aria-expanded")).toBe("true");
+    expect(row("First pick").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getAllByRole("button", { name: "Work on it" })).toHaveLength(2);
   });
 
-  it("puts sending first for a finished draft", () => {
-    renderPicks({
-      items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready", headline: "A pick" })],
+  it("keeps a pick that is worked on, says what its agent does and leads to its chat", () => {
+    const [known] = chatSessionsFixture().sessions;
+    const session = { ...known!, key: "o/r#1", slug: "o__r__1", kind: "chat" as const };
+    at("/picks", {
+      ...chatSessionsFixture(),
+      sessions: [{ ...session, status: "waiting" as const }],
     });
-    const actions = [...pane().querySelectorAll(".btn-primary, .btn-secondary")];
-    expect(actions[0]!.textContent).toBe("Submit on scout.example.com");
-    expect(pane().querySelectorAll(".btn-primary")).toHaveLength(1);
-    expect(actions[0]!.className).toBe("btn-primary");
-  });
-
-  it("flags in the list what needs the owner, and explains it once, in the pane", () => {
-    renderPicks({
-      items,
-      pending: [
-        {
-          id: 1,
-          key: "o/r#1",
-          action: "later",
-          dispatched_at: "2026-12-03T00:00:00Z",
-          run_id: null,
-          run_url: null,
-          status: "failed",
-          finished_at: "2026-12-03T00:00:00Z",
-          error: "GitHub said no.",
-        },
-      ],
-    });
-    expect(screen.getByText("The last action failed").closest(".pick-column")).not.toBeNull();
-    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
-      "GitHub said no.",
-    ]);
+    expect(screen.getByText("The agent is waiting for you")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open chat" }).getAttribute("href")).toBe(
+      `/work/${session.id}/chat`,
+    );
+    expect(screen.getByRole("button", { name: "Second pick" })).toBeTruthy();
   });
 });
 
@@ -1314,7 +1219,6 @@ describe("PicksList on a phone", () => {
           path: "*",
           element: (
             <PicksList
-              stage="find"
               scout={makeScout(items)}
               pending={[]}
               sessions={chatSessionsFixture()}
@@ -1366,9 +1270,25 @@ describe("PicksList on a phone", () => {
     expect(direct.state.location.pathname).toBe("/dashboard");
   });
 
+  it("leaves the arrow keys to the page", () => {
+    const router = at(["/picks"]);
+    expect(fireEvent.keyDown(open("First pick"), { key: "ArrowDown" })).toBe(true);
+    expect(router.state.location.hash).toBe("");
+  });
+
+  it("starts from the list too, and says there why it could not", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
+    at(["/picks"]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Work on it" })[0]!);
+    expect((await screen.findByRole("alert")).textContent).not.toBe("");
+    expect(read()).toBeNull();
+  });
+
   it("keeps the terminal out of the row of what one decides", () => {
     at(["/picks#o__r__1"]);
-    const actions = open("Work on it").closest(".pick-actions")!;
+    const actions = within(read()!)
+      .getByRole("button", { name: "Work on it" })
+      .closest(".pick-actions")!;
     expect([...actions.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
       "Work on it",
       "Later (3 days)",

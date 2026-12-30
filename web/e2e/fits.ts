@@ -8,6 +8,7 @@ function tooSmall(page: Page): Promise<string[]> {
       "a[href], button, summary, select, input, textarea",
     )) {
       // A label presses its field, and the button of a row covers all of the row.
+      if (element.matches("input:disabled")) continue;
       const target = element.matches(".pick-item-open, .item-row-toggle")
         ? element.closest(".pick-item, .item-row-head")
         : element.closest("label");

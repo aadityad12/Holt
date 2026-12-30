@@ -1,9 +1,10 @@
 /**
- * What the chat runner's parts share (runner.mjs, chat-claude.mjs, chat-codex.mjs):
+ * What the chat runner's parts share (runner.mjs, chat-claude.mjs, chat-codex.mjs, chat-gemini.mjs):
  * the allowlists of a model choice, the permission levels and small text helpers.
  * Installed root-owned beside the runner; Node's built-ins only.
  */
 import { spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 
 export const MODES = ["draft", "pair", "own"];
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -52,13 +53,15 @@ export function safeImagePaths(images, attachmentsDir) {
 
 /**
  * Which CLI a command is, or undefined. The command's own name decides, never
- * anything else the config says.
- * @param {unknown} command @returns {"claude" | "codex" | undefined}
+ * anything else the config says. `agy` is the official Antigravity CLI for Gemini.
+ * @param {unknown} command @returns {"claude" | "codex" | "gemini" | undefined}
  */
 export function kindOf(command) {
   if (typeof command !== "string" || command.split("/").includes("..")) return undefined;
-  const found = command.match(/^(?:\/[A-Za-z0-9_./-]*\/)?(claude|codex)$/);
-  return /** @type {"claude" | "codex" | undefined} */ (found?.[1]);
+  const found = command.match(/^(?:\/[A-Za-z0-9_./-]*\/)?(claude|codex|agy)$/);
+  const bin = found?.[1];
+  if (bin === "agy") return "gemini";
+  return /** @type {"claude" | "codex" | undefined} */ (bin);
 }
 
 /** @param {any} choice @param {boolean} [requireModel] */
@@ -81,6 +84,31 @@ export function validateChoice(choice, requireModel = false) {
     (typeof choice.effort !== "string" || !EFFORTS.includes(choice.effort))
   ) {
     return "invalid effort";
+  }
+  return undefined;
+}
+
+const TOOL_NAME_RE = /^[a-z][a-z_]{0,39}$/;
+
+/** Why Holt's own tools for the agent cannot be offered, or undefined. @param {unknown} tools */
+export function toolsProblem(tools) {
+  if (tools === undefined) return undefined;
+  if (!Array.isArray(tools) || tools.length === 0 || tools.length > 8) return "bad list of tools";
+  const names = new Set();
+  for (const tool of tools) {
+    const schema = tool?.inputSchema;
+    if (
+      typeof tool?.name !== "string" ||
+      !TOOL_NAME_RE.test(tool.name) ||
+      names.has(tool.name) ||
+      typeof tool.description !== "string" ||
+      tool.description.length > 4000 ||
+      typeof schema !== "object" ||
+      schema === null ||
+      Array.isArray(schema)
+    )
+      return "bad tool";
+    names.add(tool.name);
   }
   return undefined;
 }
@@ -497,4 +525,40 @@ export function readOnlyRefusal(tool, input) {
   // A helper with a checkout of its own would make one.
   if (input?.isolation !== undefined) return READ_ONLY;
   return READ_TOOLS.has(tool) ? undefined : READ_ONLY;
+}
+
+/**
+ * Kills what the commands of a Codex chat left running. Codex 0.172.0 does not end a sandboxed
+ * command on an interrupt or as it exits: the command sits in a group and pid namespace of its
+ * own, out of reach of the broker's. Each one inherits `mark` in its environment.
+ * @param {string} mark @param {number} [keepGroup] Processes of this group are spared.
+ */
+export function killStrays(mark, keepGroup) {
+  const wanted = `HOLT_CHAT_MARK=${mark}`;
+  let killed = 0;
+  let pids;
+  try {
+    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+  } catch {
+    return 0;
+  }
+  for (const name of pids) {
+    const pid = Number(name);
+    if (pid === process.pid) continue;
+    try {
+      if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(wanted)) continue;
+      if (keepGroup !== undefined && groupOf(pid) === keepGroup) continue;
+      process.kill(pid, "SIGKILL");
+      killed += 1;
+    } catch {
+      /* Gone already, or not ours to read. */
+    }
+  }
+  return killed;
+}
+
+/** The process group of a process, from `/proc/<pid>/stat` (its name may hold spaces). */
+export function groupOf(pid) {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
 }

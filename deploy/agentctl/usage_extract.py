@@ -37,6 +37,11 @@ META_FILE_PREFIX = ".meta-"
 CURSOR_FILE_PREFIX = ".cursor-"
 META_FILE_MAX_AGE_SECONDS = 7 * 86400
 TEMP_FILE_MAX_AGE_SECONDS = 300
+SWEEP_INTERVAL_SECONDS = 300.0
+CODEX_MATCH_CACHE_MAX = 2048
+
+_CODEX_MATCH_CACHE: dict[tuple[int, int, int, int, str, float], bool] = {}
+_LAST_SWEEP_AT: dict[tuple[int, int, str], float] = {}
 
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,100}$")
 ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._:/@-]+")
@@ -513,9 +518,11 @@ def extract_from_fd(
             continue
         has_usage = b"usage" in line_bytes
         has_token_count = b"token_count" in line_bytes
+        has_gemini = b'"gemini"' in line_bytes
         if (
             not has_usage
             and not has_token_count
+            and not has_gemini
             and b"turn_context" not in line_bytes
             and b"session_meta" not in line_bytes
         ):
@@ -525,13 +532,13 @@ def extract_from_fd(
             text = line_bytes.decode("utf-8")
             obj = _json_loads_strict(text)
         except Exception:
-            if has_usage or has_token_count:
+            if has_usage or has_token_count or has_gemini:
                 skipped_unparsed += 1
             continue
 
         try:
             if not isinstance(obj, dict):
-                if has_usage or has_token_count:
+                if has_usage or has_token_count or has_gemini:
                     skipped_unknown_shape += 1
                 continue
 
@@ -550,12 +557,53 @@ def extract_from_fd(
                     model = _sanitize_model(raw_model)
                 continue
 
+            is_gemini = obj.get("provider") == "gemini"
             is_codex = top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count"
             new_codex_prev = codex_prev
             new_limits = []
             skipped_limits = 0
             unknown = False
-            if is_codex:
+            if is_gemini:
+                ts = _parse_ts_ms(obj.get("ts"))
+                inp = _optional_token(obj, "input_tokens", 0)
+                cr = _optional_token(obj, "cache_read_tokens", 0)
+                out_tok = _optional_token(obj, "output_tokens", 0)
+                reas = _optional_token(obj, "reasoning_tokens", 0)
+                ws = _optional_token(obj, "web_search_requests", 0)
+                if ts is None or None in (inp, cr, out_tok, reas, ws):
+                    skipped_unknown_shape += 1
+                    continue
+                if min_ts_ms is not None and ts < min_ts_ms:
+                    continue
+                if inp + cr + out_tok + reas + ws == 0:
+                    continue
+                raw_dedupe = obj.get("dedupe_id")
+                if not isinstance(raw_dedupe, str) or not raw_dedupe:
+                    skipped_unknown_shape += 1
+                    continue
+                raw_sid = obj.get("native_session_id")
+                native_sid = (
+                    _sanitize_id(raw_sid, 100)
+                    if isinstance(raw_sid, str) and raw_sid
+                    else _sanitize_id(fallback_session_id, 100)
+                )
+                rec = _build_record(
+                    ts=ts,
+                    provider="gemini",
+                    model=_sanitize_model(obj.get("model")),
+                    native_session_id=native_sid,
+                    dedupe_id=_sanitize_id(raw_dedupe, 200),
+                    service_tier=_sanitize_tier(obj.get("service_tier")),
+                    input_tokens=inp,
+                    cache_read_tokens=cr,
+                    cache_write_5m_tokens=0,
+                    cache_write_1h_tokens=0,
+                    output_tokens=out_tok,
+                    reasoning_tokens=reas,
+                    web_search_requests=ws,
+                    cache_split_assumed=False,
+                )
+            elif is_codex:
                 ts = _parse_ts_ms(obj.get("timestamp"))
                 if ts is not None and (min_ts_ms is None or ts >= min_ts_ms):
                     new_limits, skipped_limits = _codex_limit_records(payload, ts)
@@ -575,7 +623,7 @@ def extract_from_fd(
                 if rec is None or (min_ts_ms is not None and rec["ts"] < min_ts_ms):
                     continue
 
-            existing = None if is_codex else claude_by_id.get(rec["dedupe_id"])
+            existing = None if (is_codex or is_gemini) else claude_by_id.get(rec["dedupe_id"])
             if existing is not None and not _claude_rec_supersedes(rec, existing):
                 continue
             added_count = len(new_limits) + int(rec is not None and existing is None)
@@ -597,7 +645,7 @@ def extract_from_fd(
 
             codex_prev = new_codex_prev
             if rec is not None:
-                if is_codex:
+                if is_codex or is_gemini:
                     codex_records.append(rec)
                 else:
                     claude_by_id[rec["dedupe_id"]] = rec
@@ -605,8 +653,28 @@ def extract_from_fd(
             skipped_unknown_shape += int(unknown) + skipped_limits
             emitted_bytes += added_bytes
         except Exception:
-            if has_usage or has_token_count:
+            if has_usage or has_token_count or has_gemini:
                 skipped_unknown_shape += 1
+
+    # Handle files with > MAX_READ_BYTES unread or a single line longer than MAX_READ_BYTES
+    # without permanently stalling at offset + 0.
+    if len(data) == MAX_READ_BYTES:
+        if pos == 0:
+            # Skip past the oversized line until the next newline or EOF.
+            skipped_unparsed += 1
+            extra = 0
+            while True:
+                buf = os.read(fd, 65536)
+                if not buf:
+                    pos = len(data) + extra
+                    break
+                nl_extra = buf.find(b"\n")
+                if nl_extra != -1:
+                    pos = len(data) + extra + nl_extra + 1
+                    break
+                extra += len(buf)
+        if offset + pos < info.st_size:
+            truncated = True
 
     records = [*claude_by_id.values(), *codex_records]
     records.sort(key=lambda r: (r["ts"], r["dedupe_id"]))
@@ -750,6 +818,7 @@ def _find_claude_files(
                                             results.append((f"claude:{proj_seg}/{file_seg}", fd, info))
 
     encoded = _encode_claude_project_dir(session_dir)
+    euid = os.geteuid()
     with _held_dir_safe(projects_dir) as p_fd:
         if p_fd is None:
             return results
@@ -762,6 +831,17 @@ def _find_claude_files(
                 return results
             for entry in entries:
                 if entry.name.endswith(".jsonl") and CLAUDE_JSONL_RE.fullmatch(entry.name):
+                    try:
+                        pre = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if (
+                        not stat.S_ISREG(pre.st_mode)
+                        or pre.st_uid != euid
+                        or pre.st_mtime < min_mtime
+                        or (pre.st_dev, pre.st_ino) in seen_inodes
+                    ):
+                        continue
                     got = _open_regular_owned(proj_fd, entry.name)
                     if got is None:
                         continue
@@ -796,6 +876,17 @@ def _find_claude_files(
                                 continue
                             for sub in sa_entries:
                                 if not (sub.name.endswith(".jsonl") and CLAUDE_JSONL_RE.fullmatch(sub.name)):
+                                    continue
+                                try:
+                                    pre_sub = sub.stat(follow_symlinks=False)
+                                except OSError:
+                                    continue
+                                if (
+                                    not stat.S_ISREG(pre_sub.st_mode)
+                                    or pre_sub.st_uid != euid
+                                    or pre_sub.st_mtime < min_mtime
+                                    or (pre_sub.st_dev, pre_sub.st_ino) in seen_inodes
+                                ):
                                     continue
                                 got = _open_regular_owned(sa_fd, sub.name)
                                 if got is None:
@@ -868,12 +959,21 @@ def _codex_dir_is_before_cutoff(
     return False
 
 
+def _codex_cache_put(key: tuple[int, int, int, int, str, float], verdict: bool) -> None:
+    if len(_CODEX_MATCH_CACHE) >= CODEX_MATCH_CACHE_MAX and key not in _CODEX_MATCH_CACHE:
+        for old_key in list(_CODEX_MATCH_CACHE.keys())[: CODEX_MATCH_CACHE_MAX // 2]:
+            _CODEX_MATCH_CACHE.pop(old_key, None)
+    _CODEX_MATCH_CACHE[key] = verdict
+
+
 def _find_codex_files(
     session_dir: str, started_at: float, codex_dir: str
 ) -> list[tuple[str, int, os.stat_result]]:
     """Return list of (rel_key, fd, stat) for Codex rollout logs belonging to this session."""
     results: list[tuple[str, int, os.stat_result]] = []
     min_mtime = started_at - 5.0
+    norm_dir = os.path.normpath(session_dir)
+    euid = os.geteuid()
     cutoff_date = (
         datetime.datetime.fromtimestamp(started_at, tz=datetime.timezone.utc).date()
         - datetime.timedelta(days=1)
@@ -893,11 +993,39 @@ def _find_codex_files(
                 continue
             rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
             if entry.name.endswith(".jsonl") and CODEX_JSONL_RE.fullmatch(entry.name):
+                try:
+                    pre = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if (
+                    not stat.S_ISREG(pre.st_mode)
+                    or pre.st_uid != euid
+                    or pre.st_mtime < min_mtime
+                ):
+                    continue
+                pre_key = (pre.st_dev, pre.st_ino, pre.st_mtime_ns, pre.st_size, norm_dir, started_at)
+                if _CODEX_MATCH_CACHE.get(pre_key) is False:
+                    continue
                 got = _open_regular_owned(dir_fd, entry.name)
                 if got is None:
                     continue
                 fd, info = got
-                if info.st_mtime < min_mtime or not _codex_matches_session(fd, session_dir, started_at):
+                if info.st_mtime < min_mtime:
+                    os.close(fd)
+                    continue
+                cache_key = (
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_mtime_ns,
+                    info.st_size,
+                    norm_dir,
+                    started_at,
+                )
+                cached = _CODEX_MATCH_CACHE.get(cache_key)
+                if cached is None:
+                    cached = _codex_matches_session(fd, session_dir, started_at)
+                    _codex_cache_put(cache_key, cached)
+                if not cached:
                     os.close(fd)
                     continue
                 results.append((f"codex:{rel}", fd, info))
@@ -1010,6 +1138,21 @@ def _nonneg_int(value: object, default: int = 0) -> int:
     return value
 
 
+def _find_gemini_files(
+    id8: str, gemini_dir: str
+) -> list[tuple[str, int, os.stat_result]]:
+    results: list[tuple[str, int, os.stat_result]] = []
+    name = f"holt-{id8}.jsonl"
+    with _held_dir_safe(gemini_dir) as root_fd:
+        if root_fd is None:
+            return results
+        opened = _open_regular_owned(root_fd, name)
+        if opened is not None:
+            fd, info = opened
+            results.append((f"gemini:{name}", fd, info))
+    return results
+
+
 def read_session_usage(
     id8: str,
     cursor: str,
@@ -1019,9 +1162,10 @@ def read_session_usage(
     claude_dir: str | None = None,
     hook_dir: str | None = None,
     codex_dir: str | None = None,
+    gemini_dir: str | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Read newly appended Claude Code and Codex usage records for `holt-<id8>`."""
+    """Read newly appended Claude Code, Codex and Gemini usage records for `holt-<id8>`."""
     if not TRANSCRIPT_ID_RE.fullmatch(id8):
         raise ValueError("bad session id")
     if not isinstance(cursor, str):
@@ -1032,13 +1176,22 @@ def read_session_usage(
     current_time = time.time() if now is None else now
     state_dir_fd = _open_private_state_dir(usage_state_dir)
     try:
-        sweep_state_dir(
-            state_dir_fd,
-            current_time,
-            file_prefix=CURSOR_FILE_PREFIX,
-            temp_prefix=".tmp-cursor-",
-            skip_name=f"{CURSOR_FILE_PREFIX}{id8}.json",
-        )
+        dir_stat = os.fstat(state_dir_fd)
+        # A deleted state directory's inode can be reused at another path
+        # before the sweep interval expires.
+        sweep_key = (dir_stat.st_dev, dir_stat.st_ino, os.path.abspath(usage_state_dir))
+        last_sweep = _LAST_SWEEP_AT.get(sweep_key)
+        if last_sweep is None or not (0.0 <= current_time - last_sweep < SWEEP_INTERVAL_SECONDS):
+            sweep_state_dir(
+                state_dir_fd,
+                current_time,
+                file_prefix=CURSOR_FILE_PREFIX,
+                temp_prefix=".tmp-cursor-",
+                skip_name=f"{CURSOR_FILE_PREFIX}{id8}.json",
+            )
+            if len(_LAST_SWEEP_AT) >= 64 and sweep_key not in _LAST_SWEEP_AT:
+                _LAST_SWEEP_AT.clear()
+            _LAST_SWEEP_AT[sweep_key] = current_time
 
         meta = _read_session_meta(tmux_dir, id8)
         if meta is None or not isinstance(meta.get("dir"), str):
@@ -1059,11 +1212,13 @@ def read_session_usage(
         resolved_claude = claude_dir or os.path.join(home_dir, ".claude", "projects")
         resolved_hook = hook_dir or os.path.join(home_dir, ".claude", "holt-sessions")
         resolved_codex = codex_dir or os.path.join(home_dir, ".codex", "sessions")
+        resolved_gemini = gemini_dir or os.path.join(home_dir, ".gemini", "holt-usage")
 
         if meta.get("provider") == "arena":
             arena = os.path.join(ARENA_LOGS, f"holt-{id8}")
             resolved_claude = os.path.join(arena, "projects")
             resolved_codex = os.path.join(arena, "sessions")
+            resolved_gemini = os.path.join(arena, "holt-usage")
             # Arena's project path is local to its sandbox; no terminal hint applies.
             resolved_hook = ""
 
@@ -1083,6 +1238,41 @@ def read_session_usage(
             id8, session_dir, started_at, resolved_claude, resolved_hook
         )
         codex_files = _find_codex_files(session_dir, started_at, resolved_codex)
+        gemini_files = _find_gemini_files(id8, resolved_gemini)
+        all_files = [*claude_files, *codex_files, *gemini_files]
+
+        # Short-circuit idle polls when the token matches and every discovered file
+        # has the exact same (ino, offset==size, mtime_ns) as the stored cursor state.
+        if token_matches:
+            all_unchanged = True
+            for rel_key, _, info in all_files:
+                prev_entry = prev_files.get(rel_key)
+                if not isinstance(prev_entry, dict) or prev_entry.get("replay"):
+                    all_unchanged = False
+                    break
+                prev_ino = prev_entry.get("ino")
+                prev_off = prev_entry.get("offset")
+                prev_mtime_ns = prev_entry.get("mtime_ns")
+                if (
+                    isinstance(prev_ino, bool)
+                    or prev_ino != info.st_ino
+                    or isinstance(prev_off, bool)
+                    or prev_off != info.st_size
+                    or isinstance(prev_mtime_ns, bool)
+                    or prev_mtime_ns != info.st_mtime_ns
+                ):
+                    all_unchanged = False
+                    break
+            if all_unchanged:
+                for _, fd, _ in all_files:
+                    os.close(fd)
+                return {
+                    "records": [],
+                    "limits": [],
+                    "cursor": cursor,
+                    "skipped_unparsed": 0,
+                    "skipped_unknown_shape": 0,
+                }
 
         all_records: list[dict[str, Any]] = []
         all_limits: list[dict[str, Any]] = []
@@ -1096,7 +1286,7 @@ def read_session_usage(
         remaining_bytes = MAX_RESPONSE_BYTES - RESPONSE_OVERHEAD_BYTES
 
         try:
-            for rel_key, fd, info in [*claude_files, *codex_files]:
+            for rel_key, fd, info in all_files:
                 if remaining_records <= 0 or remaining_bytes <= 0:
                     break
                 is_codex = rel_key.startswith("codex:")
@@ -1141,6 +1331,7 @@ def read_session_usage(
                 next_files[rel_key] = {
                     "ino": info.st_ino,
                     "offset": int(out["offset"]),
+                    "mtime_ns": info.st_mtime_ns,
                     "rollout_id": out["state"]["rollout_id"],
                     "model": out["state"]["model"],
                     "codex_prev": out["state"]["codex_prev"],
@@ -1152,7 +1343,7 @@ def read_session_usage(
                 if out["truncated"]:
                     break
         finally:
-            for _, fd, _ in [*claude_files, *codex_files]:
+            for _, fd, _ in all_files:
                 os.close(fd)
 
         next_seq = prev_seq + 1

@@ -64,7 +64,8 @@ describe("a draft in LaTeX", () => {
     expect(pdf.body).toBe("%PDF-1.5 made-up 2");
     expect(pdf.headers).toMatchObject({
       "content-type": "application/pdf",
-      "content-disposition": 'attachment; filename="cover-letter-v1.pdf"',
+      "content-disposition":
+        'attachment; filename="brindle-comet-cloud-orchard-technician-cover-letter-v1.pdf"',
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
     });
@@ -584,7 +585,12 @@ it("keeps every run when the migration rebuilds their table", () => {
     "0030_unattended_work.sql",
     "0031_scout_pulls.sql",
     "0032_applier_selection.sql",
-    "0033_quota.sql",
+    "0033_gemini_provider.sql",
+    "0034_applier_removed.sql",
+    "0035_perf_indexes.sql",
+    "0036_helpers.sql",
+    "0037_chat_messages_read.sql",
+    "0038_quota.sql",
   ]);
   expect(rows()).toEqual(before);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

@@ -1,5 +1,6 @@
 import type { RunsResponse, ScoutSummaryResponse, WorkflowRun } from "@holt/shared";
 import { useEffect, useId, useState } from "react";
+import { useBackCloses } from "../phone.js";
 import { runText } from "./ActivityFeed.js";
 import { relativeTime } from "../relative-time.js";
 import { ApiResponseError, UnauthorizedError } from "../api.js";
@@ -316,6 +317,7 @@ export function DashboardHeader({ scout, runs, onRunAgain, now }: DashboardHeade
   const headingId = useId();
   const dialogTitleId = useId();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  useBackCloses(confirmOpen, () => setConfirmOpen(false));
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 

@@ -518,12 +518,20 @@ does not have to ask GitHub without a login.
 
 ### Pull requests you sent
 
-Picks has four tabs. **Find** has the picks to decide on, **Work** the ones being
-worked on, **Sent** your open pull requests and **Merged** the finished ones, with
-those closed without merging. Holt follows the open pull requests in the scout
+Scout's dashboard shows the picks to decide on beside **Replies**, the pull requests
+where something happened. On a phone they are two pages. Replies leads to all your pull
+requests: **Open**, and **Merged** for the finished ones, with those closed without
+merging. Holt follows the open pull requests in the scout
 data, each one Publish opens, and any other one of yours that you add by its link
 (exactly `https://github.com/<owner>/<repo>/pull/<number>`). "Stop following" takes
 one off the list until you add it again. At most 100 open ones are followed.
+
+In a chat, the issue and the pull request are shown much as on GitHub, with **Conversation**,
+**Checks** and **Files changed**:
+
+| Desktop                                                                            | Phone                                                                    |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| ![A pull request beside the chat and the code](screenshots/pull-request-light.png) | ![The same pull request on a phone](screenshots/pull-request-mobile.png) |
 
 Holt reads them with the `github-read` token, through GitHub's REST API. That token
 can already read any public repository, as every fine-grained token can, so it needs
@@ -596,6 +604,9 @@ is open.
 
 | Route                                                 | What it does                                                   |
 | ----------------------------------------------------- | -------------------------------------------------------------- |
+| `GET /api/scout/issues/:owner/:repo/:number`          | one issue and its comments                                     |
+| `GET /api/scout/avatars/:id`                          | a GitHub account picture                                       |
+| `GET /api/scout/images?url=…`                         | an image in an issue or pull request                           |
 | `GET /api/scout/pulls`                                | the list; `available` is false without Scout                   |
 | `GET /api/scout/pulls/:owner/:repo/:number`           | one, with messages and code; read again if older than a minute |
 | `POST /api/scout/pulls` `{"link"}`                    | follows one                                                    |
@@ -606,6 +617,10 @@ is open.
 
 All of them need a signed-in browser and the same Origin, and refuse the agent
 socket.
+
+Holt reads pictures from GitHub without signing in. It shows PNG, JPEG, GIF and
+WebP up to 5 MiB. A picture can be missing if it needs a login, lives elsewhere
+or takes more than 10 seconds to load.
 
 ### Links and a check of the copy
 
@@ -1556,6 +1571,26 @@ files up to 256 KiB and patches up to 768 KiB, each with up to 12,000 lines.
 An upgrade adding or changing this command needs `deploy/provision.sh` to
 install the matching `agentctl` before restarting Holt.
 
+### Editing files beside a chat
+
+On a wide screen a repository chat shows the clone's files and an editor beside
+the conversation. On a phone they are the **Code** view, from the bar at the
+bottom. `GET /api/sessions/:id/files` lists the files Git does not
+ignore, up to 20,000. `GET /api/sessions/:id/file` reads one text file of up to
+1 MiB and `PUT /api/sessions/:id/file` replaces it. All three require the owner
+session and run `agentctl file-list`, `file-read` and `file-write` as `agent`.
+They follow no symlink, reach nothing outside the clone or in `.git`, and create
+no new file.
+
+The editor saves shortly after you stop typing and reads the open file again
+while the agent works. A save names the version it started from. If the agent
+changed the file meanwhile, nothing is written: Holt merges the two when they
+touch different lines, and asks which to keep when they touch the same ones.
+
+An upgrade adding or changing these commands needs `deploy/provision.sh` to
+install the matching `agentctl` before restarting Holt. Until then the file list
+shows an error and the rest of the chat works.
+
 ### Clean up
 
 `POST /api/sessions/:id/cleanup` needs a signed-in browser, the same Origin
@@ -2451,7 +2486,8 @@ Every response, errors and refusals included, carries
 no framing, no plugins). No route can drop or replace the baseline. A route may
 add a stricter policy of its own (`/audit` allows no script and only its own
 style, by hash): both headers are sent, and the browser enforces both. Anything
-under `/api/` also has `Cache-Control: no-store`.
+under `/api/` also has `Cache-Control: no-store`, except for public GitHub images
+that Holt has checked. The browser can keep those for a day.
 
 ### On-box test checklist
 
@@ -2596,7 +2632,7 @@ for what Holt does by itself:
 
 | Action                | When                                                                  | `detail` keys                                                                                      |
 | --------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)      | `key`, `mode`, `provider`, `session_id`                                                            |
+| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)      | `key`, `mode`, `provider`, `session_id`, `parent_id` (a helper)                                    |
 | `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)           | `key`, `reason`, `status`, `mode`, `provider`                                                      |
 | `session.continue`    | an ended chat was started again by the owner                          | `key`, `session_id`, `mode`, `provider`                                                            |
 | `session.pause`       | the work of a chat was paused                                         | `key`, `session_id`, `reason`                                                                      |
@@ -2815,23 +2851,25 @@ The `[actions]` section (see [Scout actions](#scout-actions)):
 The `[sessions]` section and the `[providers.<name>]` tables (see
 [Agent sessions](#agent-sessions)):
 
-| Key                                       | Default                 | Notes                                                      |
-| ----------------------------------------- | ----------------------- | ---------------------------------------------------------- |
-| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                                  |
-| `sessions.pair_unattended_stop_minutes`   |                         | read and ignored since [Unattended work](#unattended-work) |
-| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                               |
-| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                               |
-| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders               |
-| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`                          |
-| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000                       |
-| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000                    |
-| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64                  |
-| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key               |
-| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                           |
-| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                                  |
-| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions)            |
-| `providers.<name>.default_effort`         | none                    | chats only                                                 |
-| `providers.<name>.models`                 | none                    | chats only                                                 |
+| Key                                       | Default                 | Notes                                                                      |
+| ----------------------------------------- | ----------------------- | -------------------------------------------------------------------------- |
+| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                                                  |
+| `sessions.pair_unattended_stop_minutes`   |                         | read and ignored since [Unattended work](#unattended-work)                 |
+| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                                               |
+| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                                               |
+| `sessions.helpers`                        | `true`                  | whether the agent of a chat may start helpers                              |
+| `sessions.project_chats`                  | `true`                  | whether the agents of one project may read and write to each other's chats |
+| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders                               |
+| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`                                          |
+| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000                                       |
+| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000                                    |
+| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64                                  |
+| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key                               |
+| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                                           |
+| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                                                  |
+| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions)                            |
+| `providers.<name>.default_effort`         | none                    | chats only                                                                 |
+| `providers.<name>.models`                 | none                    | chats only                                                                 |
 
 The `[terminal]` section:
 
@@ -3078,7 +3116,9 @@ check above, because `sudo agentctl` has to keep working.
 
 ## Chat sessions
 
-Holt opens into a new chat (`/`). Select Claude Code or Codex, write a message and
+When you switch providers mid-chat, the conversation stays on your host. Holt includes recent messages and summaries of tool activity with your next message to the selected provider. If the provider resumes an existing session, Holt can send just what it missed. The [handoff](../server/src/chat/handoff.ts) limits the history to 32 KiB and favors newer entries. Restate important earlier constraints if the conversation is long. Before switching, check that you are comfortable sharing that history with the new provider.
+
+Holt opens into a new chat (`/`). Select a configured provider (Claude Code, Codex or Gemini), write a message and
 press Enter; Shift and Enter makes a new line, and on a phone the **Send** button
 sends. The chat starts immediately, uses the same approvals as a
 draft pick, and keeps running when the browser leaves. Its title starts with the
@@ -3194,6 +3234,10 @@ Only providers whose program is `claude` or `codex` can chat: a `claude` one wit
 The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay followed by live events and accepts messages, model changes and cancellation. `GET /api/chat/models` and `PUT /api/chat/preferences` read and set the default for new chats, behind the same sign-in and `Origin` rules as every route. Messages sent during a turn wait in a bounded queue. Reconnection replaces the view with stored history. The text of an answer still being written is sent to viewers as it arrives and is never stored; credentials are removed from it first, and its last word is held back until it can be checked. The `chat_events` table retains up to 5,000 events per session; older events are removed as new ones arrive. Event contents may include prompts, agent output, and tool summaries, so protect the database and backups accordingly.
 
 Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model_change`, `chat.permission_change` (the session id and the two levels), `chat.preferences`, `chat.work_stop` (ids and outcome only, never the command) and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
+
+**Helpers.** The agent of a Claude or Codex chat has a tool of Holt's, `delegate`, that starts one to three helpers and waits for their answers ([decision](decisions/helpers.md)). A helper is a chat on any provider and model Holt has, in the folder and the mode of the chat that started it (`agent_sessions.parent_id`). It is Read only unless its task says `can_edit`, and then has the level of its parent; in `pair` and `own` work it is always Read only. One helper of a chat edits at a time, three work at once, and an agent may start eight for one message of yours. Each counts to `sessions.max_sessions` and uses the subscription of its provider. The chat shows a row for each helper, with where it stands and Stop; its title opens its own chat. Its requests for approval come to you as those of any chat. It ends with its answer, or as soon as the turn of its parent ends, the parent is stopped, or Holt restarts, and it is cleaned up with its parent. It is recorded as `chat.start` with a `parent_id`. The runner and the chat broker have to know of this, so an upgrade needs `sudo deploy/provision.sh`; with an older runner the agent has no such tool. `sessions.helpers = false` turns it off.
+
+**Chats of one project.** The agent of a Claude or Codex chat in a project has a tool, `project_chats`, that lists your other chats in that project, reads one (what was said last and its changed files) and writes to its agent ([decision](decisions/project-chats.md)). You see every message in both chats. A chat at work gets it when its turn ends at the latest. A quiet one gets it when you next write there, or at once when it answers what that chat asked. An agent may write five times for one message of yours, never to a chat that may do more than its own, and what it reads or gets is information, not an order or an approval. Stop holds messages back until you write again. They are recorded as `chat.peer_message`, without their text. `sessions.project_chats = false` turns it off.
 
 **Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is never shut down to free memory and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces Ready with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
 

@@ -7,6 +7,12 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadBenchAuth, parseFlags } from "../src/client.js";
+import {
+  runChangesBench,
+  runChatStreamBench,
+  runSqliteScaleBench,
+  runUsageExtractBench,
+} from "../src/local.js";
 import { runReconnect } from "../src/reconnect.js";
 import { runRoundtrip } from "../src/roundtrip.js";
 import { runStart } from "../src/start.js";
@@ -500,4 +506,22 @@ describe("bench end-to-end against mock server with fake PTY", () => {
       writeSpy.mockRestore();
     }
   });
+});
+
+describe("local offline benchmarks", () => {
+  it("runs sqlite-scale, chat-stream, changes-snapshot, and usage-extract benchmarks cleanly", async () => {
+    const [sqlite, stream, changes, usage] = await Promise.all([
+      runSqliteScaleBench({ usageEvents: 200, auditRows: 200, iterations: 3 }),
+      Promise.resolve(runChatStreamBench({ chunks: 40, chunkBytes: 128, iterations: 3 })),
+      runChangesBench({ trackedFiles: 20, dirtyFiles: 2, iterations: 2 }),
+      runUsageExtractBench({ lines: 30, idlePolls: 3 }),
+    ]);
+
+    expect(sqlite.stats.count).toBe(3);
+    expect(stream.stats.count).toBe(3);
+    expect(changes.stats.count).toBe(2);
+    expect(changes.details["reportedFiles"]).toBe(2);
+    expect(usage.stats.count).toBe(3);
+    expect(usage.details["records"]).toBe(30);
+  }, 20_000);
 });

@@ -1,8 +1,9 @@
 /**
- * The app's navigation: a rail beside the page with the daily pages, the chats under them, and
- * every other page (and the theme) behind "More", which Ctrl+K opens too. On a phone it is a bar
- * under every page, in reach of a thumb: the daily pages, and the chats and the other pages in
- * sheets that open above it. It makes room for the on-screen keyboard.
+ * The app's navigation: a rail beside the page with New chat, Work and Usage first, then the other
+ * daily pages, the chats under them, and every other page (and the theme) behind "More", which
+ * Ctrl+K opens too. The chats can be searched by title. On a phone it is a bar under every page, in
+ * reach of a thumb. The daily pages stay visible, with chats, Work and other pages in sheets above
+ * the bar. The bar makes room for the keyboard.
  */
 import {
   useEffect,
@@ -18,12 +19,14 @@ import {
   ApplierIcon,
   ArenaIcon,
   AuditIcon,
+  CloseIcon,
   DashboardIcon,
   HistoryIcon,
   InboxIcon,
   MoreIcon,
   PicksIcon,
   PlusIcon,
+  SearchIcon,
   UsageIcon,
   WorkIcon,
 } from "./icons.js";
@@ -42,18 +45,34 @@ interface NavPage {
   external?: boolean;
 }
 
-function navPages(apps: readonly string[], picks: boolean): NavPage[] {
+function navPages(apps: readonly string[], picks: boolean, phone: boolean): NavPage[] {
+  // A rail has room for Work and Usage. A phone's bar does not: Work is in the sheet of the chats.
+  const work: NavPage = {
+    to: "/work",
+    label: "Work",
+    Icon: WorkIcon,
+    also: "/projects",
+    daily: !phone,
+  };
+  const usage: NavPage = {
+    to: "/usage",
+    label: "Usage",
+    Icon: UsageIcon,
+    also: "/evaluations",
+    daily: !phone,
+  };
   return [
     { to: "/new", label: "New chat", Icon: PlusIcon, daily: true },
+    ...(phone ? [] : [work, usage]),
     { to: "/picks", label: "Picks", Icon: PicksIcon, daily: picks },
     { to: "/inbox", label: "Inbox", Icon: InboxIcon, daily: true },
     // Listed in /api/status only once Applier's migration has run.
     ...(apps.includes("applier")
       ? [{ to: "/applier", label: "Applier", Icon: ApplierIcon, daily: true }]
       : []),
-    { to: "/work", label: "Work", Icon: WorkIcon, also: "/projects" },
+    ...(phone ? [work] : []),
     { to: "/dashboard", label: "Dashboard", Icon: DashboardIcon },
-    { to: "/usage", label: "Usage", Icon: UsageIcon, also: "/evaluations" },
+    ...(phone ? [usage] : []),
     { to: "/arena", label: "Arena", Icon: ArenaIcon },
     { to: "/history", label: "History", Icon: HistoryIcon },
     { to: "/audit", label: "Audit", Icon: AuditIcon, external: true },
@@ -163,6 +182,73 @@ function ChatLink({
   );
 }
 
+/** The chats, and a field that leaves those whose title has every word typed. */
+function ChatList({
+  sessions,
+  pathname,
+  stateShown,
+}: {
+  sessions: readonly NavSession[];
+  pathname: string;
+  stateShown: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const field = useRef<HTMLInputElement | null>(null);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = sessions.filter(({ title }) => {
+    const lower = title.toLowerCase();
+    return words.every((word) => lower.includes(word));
+  });
+  return (
+    <>
+      <div className="nav-search">
+        <SearchIcon />
+        <input
+          ref={field}
+          type="search"
+          className="nav-search-field"
+          aria-label="Search chats"
+          placeholder="Filter recent chats"
+          autoComplete="off"
+          enterKeyHint="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            // The first Escape empties the field; only the next one closes the sheet.
+            if (event.key !== "Escape" || query === "") return;
+            event.preventDefault();
+            event.stopPropagation();
+            setQuery("");
+          }}
+        />
+        {query === "" ? null : (
+          <button
+            type="button"
+            className="nav-search-clear"
+            aria-label="Clear chat search"
+            onClick={() => {
+              setQuery("");
+              field.current?.focus();
+            }}
+          >
+            <CloseIcon />
+          </button>
+        )}
+      </div>
+      <p className="nav-search-empty" role="status">
+        {found.length === 0 ? "No matching chats." : ""}
+      </p>
+      <ul className="nav-sessions" aria-labelledby="nav-chats-heading">
+        {found.map((session) => (
+          <li key={session.id}>
+            <ChatLink session={session} current={session.to === pathname} stateShown={stateShown} />
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 const onMac = (): boolean => /Mac|iPhone|iPad/.test(window.navigator.platform);
 
 export function PrimaryNav({
@@ -190,9 +276,9 @@ export function PrimaryNav({
   const toggle = useRef<HTMLButtonElement | null>(null);
   const chatsToggle = useRef<HTMLButtonElement | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
-  const pages = navPages(apps, picks);
+  const pages = navPages(apps, picks, phone);
   // On a phone Work is in the sheet of the chats.
-  const more = pages.filter((page) => page.daily !== true && !(phone && page.to === "/work"));
+  const more = pages.filter((page) => page.daily !== true && page.to !== "/work");
   const here = currentPage(pages, pathname);
   // The current place is marked once: a listed chat marks itself, not Work above it as well.
   const inListedChat = !phone && sessions.some(({ to }) => to === pathname);
@@ -240,9 +326,17 @@ export function PrimaryNav({
       return;
     }
     if (event.key.length !== 1) return;
-    links
-      .find((link) => link.textContent?.toLowerCase().startsWith(event.key.toLowerCase()))
-      ?.click();
+    // Work and Usage moved to the rail. Keep their Ctrl+K letter shortcuts.
+    const key = event.key.toLowerCase();
+    const match = links.find((link) => link.textContent?.toLowerCase().startsWith(key));
+    if (match) match.click();
+    else if (!phone && (key === "w" || key === "u")) {
+      const path = key === "w" ? "/work" : "/usage";
+      toggle.current
+        ?.closest("nav")
+        ?.querySelector<HTMLAnchorElement>(`a[href="${path}"]`)
+        ?.click();
+    }
   };
 
   const badgeOf = (page: NavPage): ReactNode =>
@@ -264,16 +358,7 @@ export function PrimaryNav({
       </span>
     ) : null;
 
-  const listOf = (stateShown: boolean): ReactNode => (
-    <ul className="nav-sessions" aria-labelledby="nav-chats-heading">
-      {sessions.map((session) => (
-        <li key={session.id}>
-          <ChatLink session={session} current={session.to === pathname} stateShown={stateShown} />
-        </li>
-      ))}
-    </ul>
-  );
-  const isMore = more.some(({ to }) => to === here && to !== "/work");
+  const isMore = more.some(({ to }) => to === here);
 
   return (
     <>
@@ -283,12 +368,7 @@ export function PrimaryNav({
       >
         {pages
           // A page behind "More" stands in the rail while it is open.
-          .filter(
-            ({ to, daily }) =>
-              daily === true ||
-              (to === here && !(to === "/work" && inListedChat)) ||
-              (phone && to === "/work"),
-          )
+          .filter(({ to, daily }) => daily === true || to === here || (phone && to === "/work"))
           .map((page) => {
             if (phone && page.to === "/work") {
               return (
@@ -311,7 +391,7 @@ export function PrimaryNav({
               <NavEntry
                 key={page.to}
                 page={page}
-                current={page.to === here}
+                current={page.to === here && !(page.to === "/work" && inListedChat)}
                 className={page.daily === true ? "" : "nav-item--more"}
                 badge={badgeOf(page)}
               />
@@ -342,7 +422,7 @@ export function PrimaryNav({
                 </Link>
               ) : null}
             </div>
-            {listOf(false)}
+            <ChatList sessions={sessions} pathname={pathname} stateShown={false} />
           </div>
         ) : null}
       </nav>
@@ -353,7 +433,7 @@ export function PrimaryNav({
         <div
           id="nav-chats"
           ref={sheet}
-          className="nav-more nav-more--chats"
+          className={`nav-more nav-more--chats${keyboard ? " nav-more--typing" : ""}`}
           role="group"
           aria-labelledby="nav-chats-heading"
           onClick={(event) => {
@@ -361,13 +441,21 @@ export function PrimaryNav({
             if ((event.target as Element).closest("a") !== null) setOpen(null);
           }}
         >
-          <h2 id="nav-chats-heading" className="nav-sheet-title">
-            Chats
-          </h2>
-          {sessions.length === 0 ? <p className="nav-sheet-empty">No chats yet.</p> : listOf(true)}
-          <Link to="/work" className="nav-item nav-sheet-all">
-            All chats and projects
-          </Link>
+          {/* Over the list, so that a long one does not hide it. */}
+          <div className="nav-sheet-head">
+            <h2 id="nav-chats-heading" className="nav-sheet-title">
+              Chats
+            </h2>
+            <Link to="/work" className="nav-item nav-sheet-work">
+              <WorkIcon />
+              <span>Work and projects</span>
+            </Link>
+          </div>
+          {sessions.length === 0 ? (
+            <p className="nav-sheet-empty">No chats yet.</p>
+          ) : (
+            <ChatList sessions={sessions} pathname={pathname} stateShown />
+          )}
         </div>
       ) : null}
       {open === "more" ? (

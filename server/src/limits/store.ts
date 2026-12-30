@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { Db } from "../db.js";
 
 const meta = {
+  provider: z.enum(["codex", "gemini"]).optional(),
   observed_at: z.number().int().min(0).max(253_402_300_799_999),
   resets_at: z.number().int().min(0).max(253_402_300_799),
   used_percent: z.number().min(0).max(LIMIT_RULES.observedPercentCap),
@@ -175,7 +176,18 @@ export function storeCodexLimits(
   records: readonly ExtractedLimit[],
   now: number,
 ): LimitSnapshot[] {
-  return storeCodexReadings(db, records, now, "codex_log").snapshots;
+  return storeProviderReadings(db, "codex", records, now, "codex_log").snapshots;
+}
+
+/** Runs inside the usage collector's transaction for any limit provider. */
+export function storeProviderLimits(
+  db: Db,
+  provider: LimitProvider,
+  records: readonly ExtractedLimit[],
+  now: number,
+  source: string,
+): LimitSnapshot[] {
+  return storeProviderReadings(db, provider, records, now, source).snapshots;
 }
 
 /** A Codex reading without credits, as a paired device sends it (#36). */
@@ -192,6 +204,17 @@ export function storeCodexReadings(
   now: number,
   source: string,
 ): { snapshots: LimitSnapshot[]; stored: number; duplicate: number; future: number } {
+  return storeProviderReadings(db, "codex", records, now, source);
+}
+
+/** Stores readings for `provider` under `source`. */
+export function storeProviderReadings(
+  db: Db,
+  provider: LimitProvider,
+  records: readonly PushedLimit[],
+  now: number,
+  source: string,
+): { snapshots: LimitSnapshot[]; stored: number; duplicate: number; future: number } {
   const inserted = new Map<LimitWindow, number>();
   let stored = 0;
   let duplicate = 0;
@@ -204,7 +227,7 @@ export function storeCodexReadings(
     const credits = record.credits ?? null;
     const id = insertSnapshot(db, {
       ...record,
-      provider: "codex",
+      provider,
       source,
       plan_type: record.plan_type,
       credits: credits === null ? null : JSON.stringify(credits),
@@ -218,7 +241,7 @@ export function storeCodexReadings(
     }
   }
   const snapshots = [...inserted].flatMap(([window, id]) => {
-    const latest = latestLimit(db, "codex", window);
+    const latest = latestLimit(db, provider, window);
     return latest?.id === id ? [latest] : [];
   });
   return { snapshots, stored, duplicate, future };

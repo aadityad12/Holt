@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a change to a Holt workflow.
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Describe what gets in the way today. Leave out private data.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What would help?
+      description: Include any workarounds you have tried.
+    validations:
+      required: true

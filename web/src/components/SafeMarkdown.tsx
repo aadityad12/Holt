@@ -1,86 +1,13 @@
-import type { ReactNode } from "react";
+import { isValidElement, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import { classifyHref, type HrefClassification } from "../href.js";
+
+export { classifyHref, type HrefClassification };
 
 /** One `~` is often "about", so only `~~` strikes text out. */
 const GFM: [typeof remarkGfm, { singleTilde: false }] = [remarkGfm, { singleTilde: false }];
-
-const DUMMY_BASE = "https://holt.invalid/base/";
-// eslint-disable-next-line no-control-regex
-const RAW_CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
-const ENCODED_CONTROL_CHAR = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
-const ENCODED_BACKSLASH = /%5c/i;
-
-function hasControlChars(value: string): boolean {
-  return RAW_CONTROL_CHAR.test(value) || ENCODED_CONTROL_CHAR.test(value);
-}
-
-export type HrefClassification =
-  { kind: "internal"; href: string } | { kind: "external"; href: string } | { kind: "disallowed" };
-
-/**
- * Allows only `https://` external URLs and same-origin relative in-app destinations
- * (e.g. `picks`, `?filter=open`, `/picks`, `./x`, `../x`, `#section`).
- * Rejects protocol-relative `//`, `/\`, backslashes, raw/encoded control characters,
- * credentials in an `https:` URL (including an empty `@`),
- * `https:foo`, `https:///foo`, `javascript:`, `data:`, `http:`, `vbscript:`, etc.
- */
-export function classifyHref(rawHref: string | undefined): HrefClassification {
-  if (typeof rawHref !== "string" || hasControlChars(rawHref)) {
-    return { kind: "disallowed" };
-  }
-  const trimmed = rawHref.trim();
-  if (
-    trimmed === "" ||
-    trimmed.includes("\\") ||
-    ENCODED_BACKSLASH.test(trimmed) ||
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("/\\")
-  ) {
-    return { kind: "disallowed" };
-  }
-
-  if (/^https:/i.test(trimmed)) {
-    if (!/^https:\/\/[^/\\]/i.test(trimmed)) {
-      return { kind: "disallowed" };
-    }
-    // The parser drops an empty userinfo (`https://@host`), so look at the raw authority too.
-    const authority = trimmed.slice("https://".length).split(/[/?#]/, 1)[0] ?? "";
-    if (authority.includes("@")) {
-      return { kind: "disallowed" };
-    }
-    try {
-      const url = new URL(trimmed);
-      if (
-        url.protocol === "https:" &&
-        url.hostname !== "" &&
-        url.username === "" &&
-        url.password === ""
-      ) {
-        return { kind: "external", href: url.href };
-      }
-    } catch {
-      return { kind: "disallowed" };
-    }
-    return { kind: "disallowed" };
-  }
-
-  try {
-    const resolved = new URL(trimmed, DUMMY_BASE);
-    if (
-      resolved.origin === "https://holt.invalid" &&
-      resolved.protocol === "https:" &&
-      resolved.hostname === "holt.invalid"
-    ) {
-      return { kind: "internal", href: trimmed };
-    }
-  } catch {
-    return { kind: "disallowed" };
-  }
-
-  return { kind: "disallowed" };
-}
 
 interface HastNode {
   type: string;
@@ -212,25 +139,70 @@ function SafeLink({ href, children }: { href?: string | undefined; children?: Re
   return <span>{children}</span>;
 }
 
+function plainText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return plainText(node.props.children);
+  return "";
+}
+
+function CopyablePre({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    const text = plainText(children).replace(/\n$/, "");
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      },
+      () => undefined,
+    );
+  };
+  return (
+    <div className="safe-md-code">
+      <button
+        type="button"
+        className="safe-md-copy"
+        aria-label={copied ? "Copied code" : "Copy code"}
+        onClick={copy}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+      <pre>{children}</pre>
+    </div>
+  );
+}
+
+const REMARK_PLAIN = [GFM];
+const REMARK_SHOW_HTML = [GFM, remarkHtmlAsText];
+const REHYPE_PLUGINS = [
+  rehypeStripImages,
+  rehypeNormalizeHrefs,
+  [rehypeSanitize, SAFE_SANITIZE_SCHEMA] as [typeof rehypeSanitize, typeof SAFE_SANITIZE_SCHEMA],
+];
+const SAFE_URL_TRANSFORM = (url: string) => {
+  const classified = classifyHref(url);
+  return classified.kind === "disallowed" ? "" : classified.href;
+};
+const SAFE_COMPONENTS = {
+  a: ({ href, children: linkChildren }: { href?: string | undefined; children?: ReactNode }) => (
+    <SafeLink href={href}>{linkChildren}</SafeLink>
+  ),
+  img: ({ alt }: { alt?: string | undefined }) => (alt ? <span>{alt}</span> : null),
+  pre: ({ children: preChildren }: { children?: ReactNode }) => (
+    <CopyablePre>{preChildren}</CopyablePre>
+  ),
+};
+
 export function SafeMarkdown({ children, className, showHtml = false }: SafeMarkdownProps) {
   return (
     <div className={className ? `safe-markdown ${className}` : "safe-markdown"}>
       <Markdown
         // Tables, task lists and strikethrough, which models and GitHub write all the time.
-        remarkPlugins={showHtml ? [GFM, remarkHtmlAsText] : [GFM]}
-        rehypePlugins={[
-          rehypeStripImages,
-          rehypeNormalizeHrefs,
-          [rehypeSanitize, SAFE_SANITIZE_SCHEMA],
-        ]}
-        urlTransform={(url) => {
-          const classified = classifyHref(url);
-          return classified.kind === "disallowed" ? "" : classified.href;
-        }}
-        components={{
-          a: ({ href, children: linkChildren }) => <SafeLink href={href}>{linkChildren}</SafeLink>,
-          img: ({ alt }) => (alt ? <span>{alt}</span> : null),
-        }}
+        remarkPlugins={showHtml ? REMARK_SHOW_HTML : REMARK_PLAIN}
+        rehypePlugins={REHYPE_PLUGINS}
+        urlTransform={SAFE_URL_TRANSFORM}
+        components={SAFE_COMPONENTS}
       >
         {children}
       </Markdown>

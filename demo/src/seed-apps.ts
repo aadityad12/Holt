@@ -32,7 +32,7 @@ async function until(check: () => boolean, what: string, ms = 20_000): Promise<v
   const deadline = Date.now() + ms;
   while (!check()) {
     if (Date.now() > deadline) throw new Error(`demo seed: ${what} did not finish`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
 
@@ -146,49 +146,51 @@ export async function seedUsage({ api, db, seed, clock, pushSession }: AppsConte
   ).map((row) => ({ ...row, at: Date.parse(row.started_at) }));
   const pushed = new Map<string, unknown[]>();
   const DAY = 24 * 60 * 60_000;
-  for (const model of usage.model) {
-    for (let day = usage.days - 1; day >= 0; day -= 1) {
-      const dayStart = clock.now - day * DAY;
-      const weekday = new Date(dayStart).getUTCDay();
-      if (!model.weekdays.includes(weekday)) continue;
-      // Four sittings a day, from the morning to the evening, none in the future.
-      for (const [sitting, hour] of [9, 11, 15, 20].entries()) {
-        const date = new Date(dayStart);
-        date.setUTCHours(hour, (sitting * 17) % 60, 0, 0);
-        const ts = Math.min(date.getTime(), clock.now - (4 - sitting) * 60_000);
-        const share = wobble(model.model, day, sitting) / 4;
-        const count = (value: number) => Math.round(value * share);
-        const record = {
-          ts,
-          provider: model.provider,
-          model: model.model,
-          native_session_id: randomUUID(),
-          dedupe_id: `demo:${model.model}:${day}:${sitting}`,
-          service_tier: "standard" as const,
-          input_tokens: count(model.input),
-          cache_read_tokens: count(model.cache_read),
-          cache_write_5m_tokens: count(model.cache_write),
-          cache_write_1h_tokens: 0,
-          output_tokens: count(model.output),
-          reasoning_tokens: count(model.reasoning),
-          web_search_requests: 0,
-          cache_split_assumed: false,
-          parser_version: 1,
-        };
-        if (model.device !== undefined) {
-          const list = pushed.get(model.device) ?? [];
-          list.push(record);
-          pushed.set(model.device, list);
-          continue;
+  db.transaction(() => {
+    for (const model of usage.model) {
+      for (let day = usage.days - 1; day >= 0; day -= 1) {
+        const dayStart = clock.now - day * DAY;
+        const weekday = new Date(dayStart).getUTCDay();
+        if (!model.weekdays.includes(weekday)) continue;
+        // Four sittings a day, from the morning to the evening, none in the future.
+        for (const [sitting, hour] of [9, 11, 15, 20].entries()) {
+          const date = new Date(dayStart);
+          date.setUTCHours(hour, (sitting * 17) % 60, 0, 0);
+          const ts = Math.min(date.getTime(), clock.now - (4 - sitting) * 60_000);
+          const share = wobble(model.model, day, sitting) / 4;
+          const count = (value: number) => Math.round(value * share);
+          const record = {
+            ts,
+            provider: model.provider,
+            model: model.model,
+            native_session_id: randomUUID(),
+            dedupe_id: `demo:${model.model}:${day}:${sitting}`,
+            service_tier: "standard" as const,
+            input_tokens: count(model.input),
+            cache_read_tokens: count(model.cache_read),
+            cache_write_5m_tokens: count(model.cache_write),
+            cache_write_1h_tokens: 0,
+            output_tokens: count(model.output),
+            reasoning_tokens: count(model.reasoning),
+            web_search_requests: 0,
+            cache_split_assumed: false,
+            parser_version: 1,
+          };
+          if (model.device !== undefined) {
+            const list = pushed.get(model.device) ?? [];
+            list.push(record);
+            pushed.set(model.device, list);
+            continue;
+          }
+          // The chat of that provider that began closest before it, if one did.
+          const session = sessions
+            .filter((entry) => entry.provider === model.provider && entry.at <= ts)
+            .sort((a, b) => b.at - a.at)[0];
+          upsert(record, session !== undefined && ts - session.at < DAY ? session.id : null);
         }
-        // The chat of that provider that began closest before it, if one did.
-        const session = sessions
-          .filter((entry) => entry.provider === model.provider && entry.at <= ts)
-          .sort((a, b) => b.at - a.at)[0];
-        upsert(record, session !== undefined && ts - session.at < DAY ? session.id : null);
       }
     }
-  }
+  })();
   for (const [device, records] of pushed) {
     const cookie = await pushSession(device);
     await api("POST", "/api/usage/ingest", { records, limits: [] }, cookie);
@@ -280,17 +282,19 @@ export async function seedArena({ api, db, seed, clock }: AppsContext): Promise<
     upsert(
       {
         ts: at + duration,
-        provider: setup.tool === "codex" ? "codex" : "claude",
+        provider: setup.tool === "codex" ? "codex" : setup.tool === "gemini" ? "gemini" : "claude",
         model: setup.model,
         native_session_id: randomUUID(),
         dedupe_id: `demo:arena:${sessionId}`,
         service_tier: "standard",
         input_tokens: Math.round(60_000 * scale),
         cache_read_tokens: Math.round(900_000 * scale),
-        cache_write_5m_tokens: setup.tool === "codex" ? 0 : Math.round(80_000 * scale),
+        cache_write_5m_tokens:
+          setup.tool === "codex" || setup.tool === "gemini" ? 0 : Math.round(80_000 * scale),
         cache_write_1h_tokens: 0,
         output_tokens: Math.round(22_000 * scale),
-        reasoning_tokens: setup.tool === "codex" ? Math.round(9_000 * scale) : 0,
+        reasoning_tokens:
+          setup.tool === "codex" || setup.tool === "gemini" ? Math.round(9_000 * scale) : 0,
         web_search_requests: 0,
         cache_split_assumed: false,
         parser_version: 1,
@@ -324,19 +328,21 @@ export function seedHistory({ db, seed, clock }: AppsContext): void {
        exit_code, archive_path, outcome_note, created_at, tests_result, title)
      VALUES (?, ?, ?, 'draft', ?, ?, ?, 0, NULL, ?, ?, ?, ?)`,
   );
-  for (const entry of seed.history.entry) {
-    const key = entry.pick ?? null;
-    insert.run(
-      `holt-${randomBytes(4).toString("hex")}`,
-      key,
-      key === null ? null : key.slice(0, key.indexOf("#")),
-      entry.provider,
-      iso(clock.ms(entry.started)),
-      iso(clock.ms(entry.ended)),
-      entry.outcome,
-      iso(clock.ms(entry.ended) + 60_000),
-      entry.tests,
-      key === null ? (entry.title ?? "Chat") : null,
-    );
-  }
+  db.transaction(() => {
+    for (const entry of seed.history.entry) {
+      const key = entry.pick ?? null;
+      insert.run(
+        `holt-${randomBytes(4).toString("hex")}`,
+        key,
+        key === null ? null : key.slice(0, key.indexOf("#")),
+        entry.provider,
+        iso(clock.ms(entry.started)),
+        iso(clock.ms(entry.ended)),
+        entry.outcome,
+        iso(clock.ms(entry.ended) + 60_000),
+        entry.tests,
+        key === null ? (entry.title ?? "Chat") : null,
+      );
+    }
+  })();
 }

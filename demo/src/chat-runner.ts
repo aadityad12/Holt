@@ -70,6 +70,7 @@ class ScriptedProcess implements ChatProcess {
     private readonly config: RunnerConfig,
     private readonly book: ScriptBook,
     private readonly pace: PaceOptions,
+    private readonly documentDelayMs: () => number,
   ) {
     queueMicrotask(() => {
       this.say({ type: "permission_applied", level: config.permission ?? "read", queued: false });
@@ -156,7 +157,10 @@ class ScriptedProcess implements ChatProcess {
 
   /** A document run answers once, says its files are gone, and ends, as the real one does. */
   private async answerDocument(request: DocumentRequest): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 300).unref());
+    const delayMs = this.documentDelayMs();
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs).unref());
+    }
     const text = this.book.document(request);
     const at = this.config.args.indexOf("--model");
     const model = (at < 0 ? undefined : this.config.args[at + 1]) ?? "claude-sonnet-5-5";
@@ -279,12 +283,18 @@ class ScriptedProcess implements ChatProcess {
 
 /** Starts a scripted runner for every chat and every private document run. */
 export class ScriptedChatLauncher implements ChatLauncher {
+  private documentDelayMs = 300;
+
   constructor(
     private readonly book: ScriptBook,
     private readonly pace: PaceOptions = DEMO_PACE,
   ) {}
 
+  setDocumentDelayMs(ms: number): void {
+    this.documentDelayMs = ms;
+  }
+
   launch(request: Parameters<ChatLauncher["launch"]>[0]): ChatProcess {
-    return new ScriptedProcess(request.config, this.book, this.pace);
+    return new ScriptedProcess(request.config, this.book, this.pace, () => this.documentDelayMs);
   }
 }

@@ -13,6 +13,20 @@ let guarded = 0;
 let unsaved = 0;
 let isReturning = false;
 
+const onBeforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+
+const onDocumentClick = (event: MouseEvent) => {
+  if (unsaved === 0) return;
+  const link = (event.target as Element | null)?.closest?.("a[href]");
+  if (!(link instanceof HTMLAnchorElement) || link.target === "_blank") return;
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+  // A download leaves the page where it is.
+  const isDownload = link.pathname.startsWith("/api/");
+  if (link.origin !== window.location.origin || isDownload || mayDropChanges()) return;
+  event.preventDefault();
+  event.stopPropagation();
+};
+
 /**
  * Asks before Back leaves unsaved text. It listens from the start: a browser calls the
  * listeners of `popstate` in the order they were added, and one that comes after the router's
@@ -20,42 +34,45 @@ let isReturning = false;
  */
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", (event) => {
-    if (unsaved === 0) return;
+    if (unsaved === 0) {
+      isReturning = false;
+      return;
+    }
     const next = historyIndex();
-    if (!isReturning && (next === guarded || mayDropChanges())) return;
+    if (isReturning) {
+      isReturning = false;
+      return;
+    }
+    if (next === guarded || mayDropChanges()) return;
     event.stopImmediatePropagation();
-    if (!isReturning) window.history.go(guarded - next);
-    isReturning = !isReturning;
+    const delta = guarded - next;
+    if (delta !== 0) {
+      isReturning = true;
+      window.history.go(delta);
+    }
   });
 }
 
 /**
  * While `isUnsaved`, asks before the page is left: by closing the tab, by a link, or with Back.
- * The router can only block a move in its data mode, which Holt does not use, so links and
- * Back are caught before the router sees them.
+ * Uses a single ref-counted listener pair so multiple active editors never show duplicate dialogs.
  */
 export function useUnsavedGuard(isUnsaved: boolean): void {
   useEffect(() => {
     if (!isUnsaved) return undefined;
+    if (unsaved === 0) {
+      window.addEventListener("beforeunload", onBeforeUnload);
+      document.addEventListener("click", onDocumentClick, true);
+    }
     unsaved += 1;
     guarded = historyIndex();
-    const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
-    const onClick = (event: MouseEvent) => {
-      const link = (event.target as Element | null)?.closest?.("a[href]");
-      if (!(link instanceof HTMLAnchorElement) || link.target === "_blank") return;
-      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
-      // A download leaves the page where it is.
-      const isDownload = link.pathname.startsWith("/api/");
-      if (link.origin !== window.location.origin || isDownload || mayDropChanges()) return;
-      event.preventDefault();
-      event.stopPropagation();
-    };
-    window.addEventListener("beforeunload", onUnload);
-    document.addEventListener("click", onClick, true);
     return () => {
       unsaved -= 1;
-      window.removeEventListener("beforeunload", onUnload);
-      document.removeEventListener("click", onClick, true);
+      if (unsaved === 0) {
+        isReturning = false;
+        window.removeEventListener("beforeunload", onBeforeUnload);
+        document.removeEventListener("click", onDocumentClick, true);
+      }
     };
   }, [isUnsaved]);
 }

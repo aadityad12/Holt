@@ -169,9 +169,13 @@ function describedJob(blocks: readonly string[]): Fields | undefined {
 
 function placeOf(job: Fields): string {
   const [first] = [job["jobLocation"]].flat();
-  const address = fields(fields(first)["address"]);
-  return ["addressLocality", "addressRegion", "addressCountry"]
-    .map((key) => line(address[key], 100))
+  const rawAddress = fields(first)["address"];
+  if (typeof rawAddress === "string") return line(rawAddress, 100);
+  const address = fields(rawAddress);
+  const country = address["addressCountry"];
+  const countryName =
+    typeof country === "string" ? line(country, 100) : line(fields(country)["name"], 100);
+  return [line(address["addressLocality"], 100), line(address["addressRegion"], 100), countryName]
     .filter(Boolean)
     .join(", ");
 }

@@ -1,5 +1,22 @@
 # Roadmap
 
+## Next release
+
+### v0.3 · Easier setup
+
+**Goal** — A first-time user can explore Holt, set up a host and complete a real task from two devices without help from a maintainer.
+
+- [ ] Let visitors explore a sample workflow before installing anything or signing in.
+- [ ] Simplify installation. Check prerequisites and explain firewall changes before modifying the host.
+- [ ] Guide a new owner through first launch and a [read-only task](getting-started.md#3-run-a-first-read-only-task).
+- [ ] Make it easy to connect one provider and confirm that it works.
+- [ ] Guide the owner through [pairing a phone](getting-started.md#4-pick-it-up-on-another-device) and reopening the same task.
+- [ ] Explain what failed and how to resume safely after an interrupted setup.
+
+**How we'll verify it** — Ask someone new to start on a clean, supported Ubuntu host using only the public instructions. Watch where they get stuck, including how they recover from a missed prerequisite. Check off each step once verified.
+
+<!-- Keep the "Next release" heading stable for incoming links. When a release ships, record shipped changes in CHANGELOG.md, review unfinished items and replace the version, goal, checklist and verification plan here. -->
+
 ## What Holt is
 
 Holt brings all your AI subscriptions into one place on an always-on Ubuntu mini PC, and hosts **apps** on top of them. Each app does one kind of work and has its own panel in the web app. Your laptop and phone are only screens: you start work, close the lid, and it keeps going. You can watch, answer and approve from any of your devices. The full picture is in [vision.md](vision.md).
@@ -8,7 +25,11 @@ Holt opens into a plain chat with any model you have. Around it are apps with sc
 
 Safety comes before features. The server and every secret belong to one Unix user, `holt`. The agents run as a second user, `agent`, which has no GitHub write login. A guard hook blocks GitHub writes and pushes from agent sessions. Every action is written to an append-only audit log. The server listens only on a local Unix socket, and Tailscale sits in front of it. Holt is open source under the MIT license.
 
-## Plan
+## Current status
+
+See the [changelog](../CHANGELOG.md) for shipped features. Version 0.2.0 includes Gemini, unattended work, Applier link reading and Scout pull request tracking. Separate containers for each session and a format for custom apps remain planned.
+
+## Original release plan
 
 We build for the owner's own weekly use first, then for someone who wants to understand Holt in two minutes, then for other people who install it. Only the first release has a date. After that, the order matters and dates would be guesses.
 
@@ -25,11 +46,19 @@ No other feature goes into v0.1. The owner publishes it.
 
 **Known limits of v0.1.** Agent sessions share one locked-down Unix user and do not each have a container ([#29](https://github.com/aadityad12/Holt/issues/29)). Chats use Claude Code and Codex only. OSS Scout needs a data repository of your own, so it is optional.
 
-### Next, in this order
+### 0.1.x updates
+
+[0.1.1](../CHANGELOG.md) focuses on the interface and setup. Keep subsequent usability fixes on the 0.1.x line so they can ship independently of new provider support.
+
+### 0.2
+
+Add Gemini subscriptions alongside Claude Code and Codex ([#126](https://github.com/aadityad12/Holt/issues/126)). Gemini is not included in 0.1.1.
+
+### Work tracked across releases
 
 1. **Unattended work** that runs until it is done, blocked or over budget ([#124](https://github.com/aadityad12/Holt/issues/124)), then jobs that go to the subscription with room and use quota before it resets ([#70](https://github.com/aadityad12/Holt/issues/70)): both built, for the version after v0.1. Applier and Inbox can move to another subscription once their documents run on more than Claude Code.
-2. **Scout follows a pull request until it is merged** ([#127](https://github.com/aadityad12/Holt/issues/127)): built, for the version after v0.1.
-3. **Gemini** as the third chat provider ([#126](https://github.com/aadityad12/Holt/issues/126)).
+2. **Applier:** discussing a highlighted line, reading links, and Save to Holt from the laptop ([#123](https://github.com/aadityad12/Holt/issues/123)): built, for the version after v0.1.
+3. **Scout follows a pull request until it is merged** ([#127](https://github.com/aadityad12/Holt/issues/127)): built, for the version after v0.1.
 4. **A container per session** ([#29](https://github.com/aadityad12/Holt/issues/29)).
 5. **Agents in the same project coordinate** ([#125](https://github.com/aadityad12/Holt/issues/125)).
 6. **The app format,** so owners can add their own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).

@@ -3,7 +3,7 @@
 import type { PullDetailResponse, PullDto, PullMessage } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../src/App.js";
+import { App, type AppProps } from "../src/App.js";
 import { stubPhone } from "./fixtures/phone.js";
 
 vi.mock("../src/components/ChatView.js", () => ({
@@ -46,6 +46,9 @@ const message = (over: Partial<PullMessage> = {}): PullMessage => ({
   kind: "comment",
   by: "ann",
   who: "person",
+  avatar: null,
+  role: null,
+  reactions: [],
   at: "2026-12-20T10:00:00.000Z",
   body: "Please add a test.",
   cut: false,
@@ -71,6 +74,7 @@ const onLine = (id: string, line: number | null, over: object = {}, body = `Abou
 
 const detail = (over: Partial<PullDetailResponse> = {}): PullDetailResponse => ({
   pull: pull(),
+  about: null,
   messages: [message()],
   messages_cut: false,
   files: [
@@ -157,8 +161,15 @@ function serve(over: Partial<Server> = {}): Server {
 }
 
 const never = () => new Promise<never>(() => undefined);
-const open = (path: string) =>
-  render(<App initialEntries={[path]} loadStatus={never} loadScout={never} loadSessions={never} />);
+const open = (path: string, loadSessions: AppProps["loadSessions"] = never) =>
+  render(
+    <App
+      initialEntries={[path]}
+      loadStatus={never}
+      loadScout={never}
+      loadSessions={loadSessions}
+    />,
+  );
 const page = async () => {
   const view = open("/picks/pull/octo/widgets/12");
   await screen.findByRole("heading", { level: 1 });
@@ -192,7 +203,7 @@ describe("Sent and Merged", () => {
       "The maintainer's turn",
     ]);
     expect(screen.queryByText("Gear 4")).toBeNull();
-    expect(screen.getByRole("link", { name: "Sent 1 for you" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open 1 for you" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Fix the widget" }).getAttribute("href")).toBe(
       "/picks/pull/octo/widgets/12",
     );
@@ -285,21 +296,23 @@ describe("the page of a pull request", () => {
       }),
     });
     const { container } = await page();
-    expect(container.querySelector("img")).toBeNull();
+    // As on GitHub an image, from this host and without what else was written in it.
+    const [image, ...more] = container.querySelectorAll("img");
+    expect(more).toEqual([]);
+    expect(image!.getAttribute("src")).toMatch(/^\/api\/scout\/images\?url=https%3A%2F%2Fgithub/);
+    expect(image!.hasAttribute("onerror")).toBe(false);
     expect(screen.getByText("Your turn")).toBeTruthy();
     expect(screen.getByText("there").tagName).toBe("STRONG");
-    expect(screen.getByText(/asked for changes$/)).toBeTruthy();
+    expect(screen.getByText(/requested changes/)).toBeTruthy();
     expect(screen.getByText(`lint ${EVIL}`)).toBeTruthy();
-    expect((screen.getByText("Coverage fell.").closest("details") as HTMLDetailsElement).open).toBe(
-      false,
-    );
+    expect(screen.getByText("Coverage fell.").closest("[data-who='bot']")).toBeTruthy();
 
     const diff = screen.getByRole("region", { name: "Diff" });
     // Below the line they are about: the removed one, then the added one with its reply.
     const rows = [...diff.children].map((row) =>
       row.matches(".changes-line")
         ? row.querySelector("code")!.textContent
-        : [...row.querySelectorAll(".pull-message-body")].map((body) => body.textContent!.trim()),
+        : [...row.querySelectorAll(".gh-comment-body")].map((body) => body.textContent!.trim()),
     );
     expect(rows).toEqual([
       "@@ -1,2 +1,2 @@",
@@ -313,7 +326,7 @@ describe("the page of a pull request", () => {
     expect(within(file).getByText("About outdated").closest(".pull-loose")).toBeTruthy();
     expect(within(file).getByText("4 comments")).toBeTruthy();
     const gone = screen.getByText("About elsewhere").closest(".pull-gone") as HTMLElement;
-    expect(within(gone).getByText("gone.js")).toBeTruthy();
+    expect(within(gone).getByText("gone.js:4")).toBeTruthy();
     expect(within(gone).getByText("old hunk")).toBeTruthy();
   });
 
@@ -504,8 +517,10 @@ describe("a chat begun for a pull request", () => {
         ? Promise.resolve(answer(200, { session, owner_shell_enabled: false }))
         : base(url, init),
     );
-    open(`/work/${CHAT}/chat`);
+    open(`/work/${CHAT}/chat`, async () => ({ sessions: [], providers: [], max_sessions: 2 }));
     await screen.findByRole("link", { name: "widgets" });
+    // Not one of Scout's listed chats: it has Holt's own page.
+    await screen.findByRole("navigation", { name: "Primary" });
   };
 
   it("leads back to it, and can publish while it is open", async () => {
@@ -526,13 +541,13 @@ describe("a chat begun for a pull request", () => {
     expect(screen.getByRole("dialog", { name: "Publish" })).toBeTruthy();
   });
 
-  it("cannot publish once it is merged, or without one", async () => {
+  it("cannot publish once it is merged, and can publish in a GitHub project without a PR", async () => {
     await chatPage([pull({ chats: [CHAT], state: "merged", turn: null })]);
     await screen.findByRole("link", { name: "Pull request #12" });
     expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
     cleanup();
     await chatPage([pull()]);
     await act(async () => undefined);
-    expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Publish…" })).toBeTruthy();
   });
 });

@@ -3,6 +3,8 @@
  * fresh, and the clone the owner is about to work in has no git traps. The same
  * check answers `GET /api/owner-shell` and guards every WebSocket.
  */
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import {
   isSessionId,
   type AuditFinding,
@@ -18,6 +20,34 @@ import { isWorkspaceRepo } from "../workspaces/repo.js";
 const CLOCK_SKEW_MS = 60_000;
 /** The most findings of one clone a refusal lists. */
 const MAX_LISTED_FINDINGS = 20;
+/** Short TTL for reusing an audit across preflight -> WS preValidation -> WS open. */
+const AUDIT_CACHE_TTL_MS = 5_000;
+
+function cloneStatStamp(dir: string, plain: boolean): string | null {
+  const paths = plain
+    ? [dir]
+    : [
+        dir,
+        join(dir, ".git"),
+        join(dir, ".git", "config"),
+        join(dir, ".git", "hooks"),
+        join(dir, ".git", "HEAD"),
+      ];
+  const parts: string[] = [];
+  for (const path of paths) {
+    try {
+      const st = lstatSync(path);
+      parts.push(`${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        parts.push("missing");
+      } else {
+        return null;
+      }
+    }
+  }
+  return parts.join("|");
+}
 
 export interface CloneRecord {
   /** The repository, or the project's id for a folder that has none. */
@@ -73,9 +103,15 @@ function refused(
 export class OwnerShellChecks {
   private readonly now: () => number;
   private readonly audit: NonNullable<OwnerShellChecksOptions["audit"]>;
+  private readonly customAudit: boolean;
+  private readonly auditCache = new Map<
+    string,
+    { at: number; stamp: string | null; findings: AuditFinding[] }
+  >();
 
   constructor(private readonly options: OwnerShellChecksOptions) {
     this.now = options.now ?? Date.now;
+    this.customAudit = options.audit !== undefined;
     this.audit =
       options.audit ??
       ((dir, repo, plain) => auditClone(dir, plain ? { plain } : { expectedRepo: repo }));
@@ -99,7 +135,11 @@ export class OwnerShellChecks {
     return !(age >= -CLOCK_SKEW_MS && age < limit);
   }
 
-  async check(createdAt: string, target: OwnerShellTarget): Promise<OwnerShellCheck> {
+  async check(
+    createdAt: string,
+    target: OwnerShellTarget,
+    options: { fresh?: boolean } = {},
+  ): Promise<OwnerShellCheck> {
     if (!this.enabled) {
       return refused(404, "disabled", "the owner shell is turned off");
     }
@@ -119,7 +159,7 @@ export class OwnerShellChecks {
     const clean: OwnerShellClone[] = [];
     // One at a time: each walks a whole clone.
     for (const { repo, dir, plain } of found.clones) {
-      const findings = await this.findings(dir, repo, plain === true);
+      const findings = await this.findings(dir, repo, plain === true, options.fresh === true);
       if (findings.length === 0) {
         clean.push({ repo, path: dir });
       } else {
@@ -185,10 +225,31 @@ export class OwnerShellChecks {
   }
 
   /** A clone that cannot be checked counts as one with a finding. */
-  private async findings(dir: string, repo: string, plain: boolean): Promise<AuditFinding[]> {
+  private async findings(
+    dir: string,
+    repo: string,
+    plain: boolean,
+    fresh = false,
+  ): Promise<AuditFinding[]> {
+    const key = `${dir}\0${repo}\0${plain ? "1" : "0"}`;
+    const nowMs = this.now();
+    const cached = this.auditCache.get(key);
+    const stamp = this.customAudit ? null : cloneStatStamp(dir, plain);
+    const canReuse =
+      cached !== undefined &&
+      nowMs - cached.at < AUDIT_CACHE_TTL_MS &&
+      (!fresh || (!this.customAudit && stamp !== null && cached.stamp === stamp)) &&
+      (this.customAudit || (stamp !== null && cached.stamp === stamp));
+    if (canReuse) {
+      return cached.findings;
+    }
     try {
-      return (await this.audit(dir, repo, plain)).findings;
+      const found = (await this.audit(dir, repo, plain)).findings;
+      if (this.auditCache.size >= 64) this.auditCache.clear();
+      this.auditCache.set(key, { at: nowMs, stamp, findings: found });
+      return found;
     } catch (error) {
+      this.auditCache.delete(key);
       this.options.logger?.warn({ err: error }, "a clone could not be audited");
       return [{ kind: "unreadable", path: dir, detail: "could not be checked" }];
     }

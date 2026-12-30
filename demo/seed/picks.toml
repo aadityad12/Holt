@@ -255,6 +255,56 @@ mode = "draft"
 difficulty = "easy"
 time_estimate = "about an hour"
 ai_disclosure = "This change was drafted with an AI assistant and reviewed by me."
+code_locations = ["src/ics/write.ts:41", "test/ics/round-trip.test.ts:58"]
+
+[group.items.issue]
+title = "All-day events lose their date type when exported to ICS"
+labels = [
+  { name = "bug", color = "d73a4a" },
+  { name = "ics", color = "c5def5" },
+  { name = "good first issue", color = "7057ff" },
+]
+assignees = ["robinvale-dev"]
+
+[[group.items.issue.message]]
+by = "marlo-finch"
+role = "first_timer"
+reactions = [{ kind = "+1", count = 5 }, { kind = "eyes", count = 1 }]
+at = "9d"
+body = """
+When I export a calendar with an all-day event, the event shows up from midnight to midnight UTC in other apps. For people west of Greenwich it lands on the day before.
+
+**Steps**
+
+1. Create an all-day event on 14 January.
+2. Export the calendar as `.ics`.
+3. Import it into another calendar with the time zone set to New York.
+
+**Expected:** one all-day event on 14 January.
+
+**Actual:** an event from 19:00 on the 13th to 19:00 on the 14th.
+
+The export has this line:
+
+```ics
+DTSTART:20270114T000000Z
+```
+
+RFC 5545 section 3.3.4 asks for `DTSTART;VALUE=DATE:20270114`.
+"""
+
+[[group.items.issue.message]]
+by = "tess-okafor"
+role = "member"
+reactions = [{ kind = "heart", count = 2 }]
+at = "8d"
+body = "Good catch, thank you. `writeEvent` never looks at `allDay`. `DTEND` needs the same change, and it is exclusive, so a one-day event ends on the 15th."
+
+[[group.items.issue.message]]
+by = "marlo-finch"
+role = "first_timer"
+at = "8d"
+body = "Happy for somebody else to take this one. I can test a build."
 
 [group.items.briefing.tests]
 command = "npm test"

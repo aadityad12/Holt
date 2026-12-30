@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   colourRows,
+  languageOf,
   MAX_COLOUR_CHARS,
   missingOpening,
   splitLines,
@@ -96,12 +97,16 @@ describe("colourRows", () => {
     expect(around(colourRows("a.c", deleted, "/*\ntwo */")[1], "two")).toContain("hljs-comment");
   });
 
-  it("stays plain for an unknown language and past the limit", () => {
+  it("stays plain for an unknown language, extensionless names, and past the limit", () => {
     const long = "int a;\n".repeat(MAX_COLOUR_CHARS / 7 + 1);
     const rows = wholeLines(long, [], false);
     expect(colourRows("a.cpp", rows, long).every((line) => line === null)).toBe(true);
     expect(colourRows("a.cpp", rows, null).every((line) => line === null)).toBe(true);
     expect(colourRows("a.unknown", rows.slice(0, 1), null)).toEqual([null]);
+    expect(languageOf("Makefile")).toBeUndefined();
+    expect(languageOf("go")).toBeUndefined();
+    expect(languageOf(".js")).toBeUndefined();
+    expect(languageOf("dir/main.go")).toBe("go");
   });
 });
 

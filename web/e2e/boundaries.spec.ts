@@ -33,7 +33,8 @@ async function watch(page: Page): Promise<Watch> {
     });
   });
   page.on("console", (message) => {
-    if (message.type() === "error") seen.errors.push(message.text());
+    if (message.type() === "error")
+      seen.errors.push(`${message.text()} ${message.location().url}`.trim());
   });
   page.on("pageerror", (error) => {
     seen.errors.push(error.message);
@@ -96,7 +97,8 @@ function activeContent(page: Page): Promise<string[]> {
     // Nothing from the fixtures may become an element of these kinds.
     for (const element of document.querySelectorAll(
       "#root script, #root iframe, #root object, #root embed, .safe-markdown img, " +
-        ".safe-markdown svg, .safe-markdown form, .safe-markdown style",
+        ".safe-markdown svg, .safe-markdown form, .safe-markdown style, " +
+        ".gh-md svg, .gh-md form, .gh-md style, .gh-md img:not([src^='/api/scout/images?'])",
     )) {
       found.push(`element ${element.tagName.toLowerCase()}`);
     }
@@ -225,11 +227,12 @@ for (const width of [1280, 390]) {
     const seen = await watch(page);
     await useFixture(page, "hostile");
     await page.setViewportSize({ width, height: 900 });
-    // Its session is running, so it is listed under Work.
+    // Its session is running: on a phone it is listed under Work, else with the others.
     await page.goto("/picks/work");
     // Every pick is read in turn, and stays in the page once it was.
-    await expect(page.locator(".pick-item-open").first()).toBeVisible();
-    for (const pick of await page.locator(".pick-item-open").all()) {
+    const picks = page.locator(width === 390 ? ".pick-item-open" : ".item-row-toggle");
+    await expect(picks.first()).toBeVisible();
+    for (const pick of await picks.all()) {
       await pick.click();
       if (width === 390) await page.getByRole("button", { name: "Picks", exact: true }).click();
     }
@@ -247,7 +250,7 @@ for (const width of [1280, 390]) {
     await page.goto("/picks/sent");
     await expectInert(page, ["pull-title"]);
     await page.goto("/picks/pull/owner/repo/12");
-    await expect(page.locator(".pull-thread").first()).toBeVisible();
+    await expect(page.locator(".gh-thread").first()).toBeVisible();
     await expectInert(page, [
       "pull-title",
       "pull-comment",
@@ -307,6 +310,26 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
       },
     }),
   );
+  // So are the names of the files in its clone, and what is in them.
+  await page.route(`**/api/sessions/${SESSION}/files`, (route) =>
+    route.fulfill({
+      json: {
+        state: "ok",
+        paths: [`MARK-file ${PAYLOAD}${long}`, `MARK-path ${PAYLOAD}${long}`],
+        cut: false,
+      },
+    }),
+  );
+  await page.route(`**/api/sessions/${SESSION}/file?*`, (route) =>
+    route.fulfill({
+      json: {
+        state: "ok",
+        version: "c".repeat(64),
+        text: `MARK-code ${PAYLOAD}\n${long}`,
+        read_only: null,
+      },
+    }),
+  );
   const events = [
     { type: "note", text: "MARK-note <script>window.__xss='note'</script>" },
     { type: "user_message", text: `MARK-mine\n${PAYLOAD}` },
@@ -358,8 +381,38 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
     ),
   ]);
   expect(Math.max(...widths)).toBe(390);
-  await page.getByRole("link", { name: "Changes (1)" }).click();
+  await page.getByRole("group", { name: "View" }).getByRole("button", { name: /^Code/ }).click();
+  await expect(page.locator(".cm-line").first()).toBeVisible();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await expectInert(page, ["file", "code"]);
+  await page.getByRole("button", { name: "Changes (1)" }).click();
+  await expect(page.locator(".changes-summary")).toContainText("1 file");
   await expectInert(page, ["path"]);
+  // What strangers wrote on GitHub, in the pane beside the chat.
+  await page
+    .getByRole("group", { name: "View" })
+    .getByRole("button", { name: /^Issue/ })
+    .click();
+  await expectInert(page, [
+    "pull-title",
+    "pull-base",
+    "pull-head",
+    "label",
+    "pull-description",
+    "pull-comment",
+    "pull-line",
+    "pull-gone",
+  ]);
+  const tabs = page.getByRole("group", { name: "Pull request" });
+  await tabs.getByRole("button", { name: /^Checks/ }).click();
+  await expectInert(page, ["pull-check"]);
+  await tabs.getByRole("button", { name: /^Files changed/ }).click();
+  await expectInert(page, ["pull-path", "pull-code", "pull-line"]);
+  await page.getByRole("button", { name: "Issue", exact: true }).first().click();
+  await expectInert(page, ["issue-title", "label", "issue-text", "issue-comment"]);
+  expect(
+    await page.locator(".context-body").evaluate((pane) => pane.scrollWidth - pane.clientWidth),
+  ).toBe(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   expectQuiet(seen);
 });

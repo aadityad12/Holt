@@ -12,7 +12,7 @@ import {
   type SessionsResponse,
 } from "@holt/shared";
 import { isIdle } from "./components/session-status.js";
-import { classifyHref } from "./components/SafeMarkdown.js";
+import { classifyHref } from "./href.js";
 
 export const PICK_GROUP_IDS = ["ready", "pairing", "briefings", "snoozed"] as const;
 export type PickGroupId = (typeof PICK_GROUP_IDS)[number];

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { ProjectDto, SessionDto } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter, type InitialEntry } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, type InitialEntry } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewChatPage } from "../src/components/NewChatPage.js";
 import { repoFromText } from "../src/components/ProjectChoice.js";
@@ -279,6 +279,83 @@ describe("the project of a new chat", () => {
     expect(screen.queryByRole("group", { name: "New project" })).toBeNull();
   });
 
+  it("keeps what was typed for each kind apart, and drops an old complaint", async () => {
+    serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    await open();
+    fireEvent.change(select(), { target: { value: "new" } });
+    const field = (name: string) => screen.getByRole<HTMLInputElement>("textbox", { name });
+    const kind = (name: string) => fireEvent.click(screen.getByRole("radio", { name }));
+    fireEvent.change(field("Repository"), { target: { value: "nonsense" } });
+    fireEvent.keyDown(field("Repository"), { key: "Enter" });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.change(field("Repository"), { target: { value: "org/beta" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    kind("Empty folder");
+    expect(field("Name").value).toBe("");
+    fireEvent.change(field("Name"), { target: { value: "Ideas" } });
+    kind("GitHub repository");
+    expect(field("Repository").value).toBe("org/beta");
+    kind("Empty folder");
+    expect(field("Name").value).toBe("Ideas");
+  });
+
+  it("opens with a new project when asked, keeping the draft, and only once", async () => {
+    serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    window.localStorage.setItem("holt-last-project", ALPHA);
+    let state: unknown;
+    function State() {
+      state = useLocation().state;
+      return null;
+    }
+    render(
+      <MemoryRouter initialEntries={["/work"]}>
+        <Routes>
+          <Route
+            path="/work"
+            element={
+              <WorkSessionsList
+                sessions={{ sessions: [], providers: [], max_sessions: 3 }}
+                sessionsError={false}
+                onRetry={() => undefined}
+                titles={new Map()}
+                projects={[]}
+              />
+            }
+          />
+          <Route
+            path="/new"
+            element={
+              <>
+                <State />
+                <NewChatPage
+                  catalog={CATALOG}
+                  onPreference={() => undefined}
+                  onStarted={async () => undefined}
+                  onUnauthorized={() => undefined}
+                />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("link", { name: "New project" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    fireEvent.click(screen.getByRole("link", { name: "New project" }));
+    await settle();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Repository" }));
+    expect((state as { newProject?: unknown }).newProject).toBeUndefined();
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+      target: { value: "Keep me" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("group", { name: "New project" })).toBeNull();
+    expect(select().value).toBe(ALPHA);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe(
+      "Keep me",
+    );
+  });
+
   it("still starts a chat when the projects cannot be loaded, and says without which", async () => {
     window.localStorage.setItem("holt-last-project", ALPHA);
     const posted = serve({ "GET /api/projects": [500, { error: "no" }] });
@@ -340,6 +417,56 @@ describe("chats by project in Work", () => {
       `/projects/${ALPHA}`,
     );
     expect(screen.getByRole("region", { name: "Projects" }).textContent).toContain("2 running");
+  });
+
+  it("can retry the project list independently of sessions", () => {
+    const retry = vi.fn();
+    render(
+      <MemoryRouter>
+        <WorkSessionsList
+          sessions={{ sessions: [], providers: [], max_sessions: 3 }}
+          sessionsError={false}
+          onRetry={() => undefined}
+          onRetryProjects={retry}
+          titles={new Map()}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("filters to one kind of row, with its count", () => {
+    render(
+      <MemoryRouter>
+        <WorkSessionsList
+          onRetry={() => undefined}
+          sessions={{
+            sessions: [chat("a", inAlpha), chat("w", { status: "waiting" })],
+            providers: [],
+            max_sessions: 3,
+          }}
+          sessionsError={false}
+          titles={new Map()}
+          projects={PROJECTS}
+        />
+      </MemoryRouter>,
+    );
+    const headings = () =>
+      screen.queryAllByRole("heading", { level: 2 }).map((node) => node.textContent);
+    const show = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const total = 2 + PROJECTS.length;
+
+    expect(screen.getByRole("button", { name: `All ${total}` }).ariaPressed).toBe("true");
+    show("Active 2");
+    expect(headings()).toEqual(["Waiting for you", "Alpha"]);
+    show("Ended 0");
+    expect(headings()).toEqual([]);
+    expect(screen.getByText("No recent ended sessions.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View history and transcripts" })).toBeTruthy();
+    show(`Projects ${PROJECTS.length}`);
+    expect(headings()).toEqual(["Projects"]);
   });
 });
 

@@ -2,6 +2,12 @@
  * Reads the seed files in demo/seed. They are TOML, so they can be read and edited by hand;
  * each one is checked here, and a mistake names the file and the field.
  */
+import {
+  githubLabelSchema,
+  githubReactionSchema,
+  pullAboutSchema,
+  pullMessageSchema,
+} from "@holt/shared";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +66,7 @@ const chat = z.strictObject({
   project: z.string().optional(),
   /** The Scout pick it works on, as `owner/repo#number`. */
   pick: z.string().optional(),
-  provider: z.enum(["claude", "codex"]).default("claude"),
+  provider: z.enum(["claude", "codex", "gemini"]).default("claude"),
   model: z.string(),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   permission: z.enum(["read", "edit", "full"]).default("edit"),
@@ -118,11 +124,27 @@ const projectsFile = z.strictObject({
 
 const chatsFile = z.strictObject({ chat: z.array(chat), reply: z.array(reply).min(1) });
 
+const githubMessage = z.strictObject({
+  by: z.string(),
+  at: when,
+  body: z.string(),
+  role: pullMessageSchema.shape.role.default(null),
+  reactions: z.array(githubReactionSchema).default([]),
+});
+
 const pick = z.looseObject({
   key: z.string(),
   slug: z.string(),
   availability: z
     .strictObject({ state: z.enum(["free", "maybe", "taken"]), reason: z.string() })
+    .optional(),
+  issue: z
+    .strictObject({
+      title: z.string(),
+      labels: z.array(githubLabelSchema).default([]),
+      assignees: z.array(z.string()).default([]),
+      message: z.array(githubMessage).min(1),
+    })
     .optional(),
   files: z
     .strictObject({
@@ -131,6 +153,11 @@ const pick = z.looseObject({
       post: z.string().optional(),
     })
     .optional(),
+});
+
+/** Files of a clone that nobody changed, for the editor to show. */
+const filesFile = z.strictObject({
+  file: z.array(z.strictObject({ repo: z.string(), path: z.string(), text: z.string() })),
 });
 
 const picksFile = z.strictObject({
@@ -239,7 +266,7 @@ const usageFile = z.strictObject({
   days: z.number().int().min(1).max(60),
   model: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       model: z.string(),
       input: z.number().int().nonnegative(),
       output: z.number().int().nonnegative(),
@@ -252,7 +279,7 @@ const usageFile = z.strictObject({
   ),
   plan: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       name: z.string(),
       price_usd: z.number().nonnegative(),
       since: when,
@@ -260,7 +287,7 @@ const usageFile = z.strictObject({
   ),
   limit: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       window: z.enum(["5h", "7d"]),
       used_percent: z.number().min(0).max(100),
       seen: when,
@@ -292,14 +319,18 @@ const pullsFile = z.strictObject({
       committed: when,
       /** Left out while it is open. */
       merged: when.optional(),
+      /** The title of the chat it was worked on in. */
+      chat: z.string().optional(),
+      description: z.string(),
+      reactions: z.array(githubReactionSchema).default([]),
+      labels: z.array(githubLabelSchema),
+      reviewers: z.record(z.string(), pullAboutSchema.shape.reviewers.element.shape.state),
+      passed: z.array(z.string()),
       failing: z.array(z.string()).default([]),
       message: z
         .array(
-          z.strictObject({
-            by: z.string(),
+          githubMessage.extend({
             bot: z.boolean().default(false),
-            at: when,
-            body: z.string(),
             verdict: z.enum(["approved", "changes", "comment"]).optional(),
             /** Of a comment on the code: the file and the line in its new version. */
             path: z.string().optional(),
@@ -341,6 +372,7 @@ export interface Seed {
   scout: { config: z.infer<typeof holtFile>["scout"] };
   providers: Record<string, Record<string, unknown>>;
   projects: z.infer<typeof projectsFile>["project"];
+  files: z.infer<typeof filesFile>["file"];
   chats: SeedChat[];
   replies: SeedReply[];
   picks: SeedPicks;
@@ -383,6 +415,7 @@ export function loadSeed(dir: string = SEED_DIR): Seed {
     scout: { config: holt.scout },
     providers: holt.providers,
     projects: read(dir, "projects.toml", projectsFile).project,
+    files: read(dir, "files.toml", filesFile).file,
     chats: chats.chat,
     replies: chats.reply,
     picks: read(dir, "picks.toml", picksFile),

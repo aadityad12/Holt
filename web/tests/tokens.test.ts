@@ -5,15 +5,13 @@ const css = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "
 
 type Tokens = Record<string, string>;
 
-/** The hex colours and the mixes of the rule that starts with `start`. */
+/** The hex colours of the rule that starts with `start`. */
 function rule(start: string): Tokens {
   const from = css.indexOf(start);
   expect(from, start).toBeGreaterThan(-1);
   const body = css.slice(from, css.indexOf("}", from));
   return Object.fromEntries(
-    [...body.matchAll(/--([\w-]+): (#[0-9a-f]{6}|var\(--pool\)|color-mix\([^;]+\));/g)].map(
-      ([, name, value]) => [name!, value!],
-    ),
+    [...body.matchAll(/--([\w-]+): (#[0-9a-f]{6});/g)].map(([, name, value]) => [name!, value!]),
   );
 }
 
@@ -22,11 +20,7 @@ const channels = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, a
 function resolve(tokens: Tokens, name: string): number[] {
   const value = tokens[name];
   if (value === undefined) throw new Error(`no --${name}`);
-  if (value === "var(--pool)") return resolve(tokens, "pool");
-  const mix = /var\(--pool\), #ffffff (\d+)%/.exec(value);
-  if (mix === null) return channels(value);
-  const part = Number(mix[1]) / 100;
-  return resolve(tokens, "pool").map((channel) => channel * (1 - part) + 255 * part);
+  return channels(value);
 }
 
 function luminance(rgb: number[]): number {
@@ -46,12 +40,9 @@ function contrast(tokens: Tokens, text: string, ground: string): number {
 
 const light = rule(":root {");
 const dark = rule(':root[data-theme="dark"] {');
-const water = rule(".chat-composer-box {");
 const THEMES: [string, Tokens][] = [
   ["light", light],
   ["dark", dark],
-  ["the composer in light", { ...light, ...water }],
-  ["the composer in dark", { ...dark, ...water }],
 ];
 
 describe("colour tokens", () => {
@@ -59,9 +50,8 @@ describe("colour tokens", () => {
     expect(rule(':root:not([data-theme="light"]) {')).toEqual(dark);
   });
 
-  it.each(THEMES)("keeps WCAG AA for text in %s", (theme, tokens) => {
-    const composer = theme.startsWith("the composer");
-    const grounds = composer ? ["surface", "surface-alt"] : ["surface", "surface-alt", "bg"];
+  it.each(THEMES)("keeps WCAG AA for text in %s", (_theme, tokens) => {
+    const grounds = ["surface", "surface-alt", "bg"];
     const pairs = [
       ...["ink", "muted", "accent"].flatMap((text) => grounds.map((ground) => [text, ground])),
       ...["amber", "red"].flatMap((text) => [
@@ -74,13 +64,9 @@ describe("colour tokens", () => {
       ["accent", "accent-bg"],
       ["ink", "accent-bg"],
       ["ink", "amber-bg"],
-      ...(composer
-        ? []
-        : [
-            ["amber", "bg"],
-            ["green", "surface"],
-            ["green", "green-bg"],
-          ]),
+      ["amber", "bg"],
+      ["green", "surface"],
+      ["green", "green-bg"],
     ];
     const short = pairs
       .map(([text, ground]) => [`${text} on ${ground}`, contrast(tokens, text!, ground!)] as const)

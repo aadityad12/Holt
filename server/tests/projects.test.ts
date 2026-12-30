@@ -601,6 +601,47 @@ describe("cleaning up after a chat in a project", () => {
     });
   });
 
+  it("keeps clean copies intact when removing a project whose main clone has unsaved work", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s);
+      const id = await repoProject(b);
+      const main = await b.start(opening({ project_id: id }));
+      const copy = await b.start(opening({ project_id: id }));
+      await b.manager.stop(main.id, OWNER);
+      await b.manager.stop(copy.id, OWNER);
+      const origStatus = s.clones.runner.workspaceStatus.getMockImplementation();
+      s.clones.runner.workspaceStatus.mockImplementation(async (target: string) => {
+        const base = origStatus ? await origStatus(target) : { ...s.clones.state.status };
+        return target === "o/r" ? { ...base, dirty: true } : { ...base, dirty: false };
+      });
+      const refused = await b.projects.remove(id, { deleteFiles: true, confirmed: false }, OWNER);
+      expect(refused).toMatchObject({ ok: false, status: 409, unsaved: true });
+      expect(s.clones.runner.removeFolder).not.toHaveBeenCalled();
+      expect(s.workspaces.projects.allCopies()).toHaveLength(1);
+    });
+  });
+
+  it("checks chat attachment confirmation before discarding briefing or dispatching unpair", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s);
+      s.addItem("o/r#7", { status: "claimed" });
+      const pick = await b.manager.start({ key: "o/r#7", provider: "claude", kind: "chat" }, OWNER);
+      if (!pick.ok) throw new Error(pick.error);
+      await b.manager.stop(pick.session.id, OWNER);
+      s.clones.runner.deleteAttachments = vi
+        .fn()
+        .mockResolvedValueOnce("has_files")
+        .mockResolvedValueOnce("deleted");
+      const first = await s.cleanup(pick.session.id);
+      expect(first.statusCode).toBe(409);
+      expect(first.json().error).toContain("attached files");
+      // Briefing and GitHub pairing remain untouched so confirmed retry succeeds without 409 pending unpair.
+      expect(existsSync(join(s.briefingsDir, "o__r__7"))).toBe(true);
+      const retry = await s.cleanup(pick.session.id, { deleteFiles: true });
+      expect(retry.statusCode, retry.body).toBe(200);
+    });
+  });
+
   it("cleans up a pick whose copy the owner has deleted", async () => {
     await withSessions(async (s) => {
       const b = boot(s);

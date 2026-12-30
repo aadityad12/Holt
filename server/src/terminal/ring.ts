@@ -32,11 +32,22 @@ export class TerminalRing {
     this.length += bytes.length;
   }
 
-  snapshot(): Buffer {
+  get size(): number {
+    return this.length;
+  }
+
+  /** Contiguous views over the buffered history, avoiding a full-buffer copy on replay. */
+  slices(): readonly Buffer[] {
+    if (this.length === 0) return [];
     const first = Math.min(this.length, this.storage.length - this.start);
-    return Buffer.concat([
-      this.storage.subarray(this.start, this.start + first),
-      this.storage.subarray(0, this.length - first),
-    ]);
+    const tail = this.length - first;
+    if (tail === 0) {
+      return [this.storage.subarray(this.start, this.start + first)];
+    }
+    return [this.storage.subarray(this.start, this.start + first), this.storage.subarray(0, tail)];
+  }
+
+  snapshot(): Buffer {
+    return Buffer.concat(this.slices());
   }
 }

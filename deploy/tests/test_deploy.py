@@ -6773,7 +6773,7 @@ systemctl() {
 
 
 CHAT_RUNNER_SOURCE = DEPLOY.parent / "agent-runner" / "runner.mjs"
-CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-commands.mjs", "chat-claude.mjs", "chat-codex.mjs")
+CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-commands.mjs", "chat-claude.mjs", "chat-codex.mjs", "chat-gemini-tools.mjs", "chat-gemini.mjs")
 
 
 def install_chat_runner_modules(folder: Path) -> None:
@@ -7486,7 +7486,7 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         calls: list[tuple] = []
         with (
             mock.patch.object(agentctl, "set_no_new_privs", lambda: calls.append(("no_new_privs",))),
-            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n, general=False: calls.append(("exec", d, n) + (("general",) if general else ()))),
+            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n, general=False, scratch_of=None: calls.append(("exec", d, n) + (("general",) if general else ()) + (() if scratch_of is None else (scratch_of,)))),
         ):
             result = self.call(
                 ["chat-start", *(argv if argv is not None else [SESSION, self.root + "/o__r"])],
@@ -7507,6 +7507,16 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         scratch = f"{agentctl.CHAT_SCRATCH_ROOT}/{SESSION}"
         for folder in ("--temporary", scratch):
             (code, _, _), calls = self.chat_start([SESSION, folder, "--general"])
+            self.assertEqual((code, calls), (2, []))
+
+    def test_a_helper_names_the_chat_whose_private_folder_it_works_in(self) -> None:
+        other = "holt-0a1b2c3d"
+        folder = f"{agentctl.CHAT_SCRATCH_ROOT}/{other}"
+        (code, _, err), calls = self.chat_start([SESSION, folder])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(calls, [("no_new_privs",), ("exec", folder, SESSION, other)])
+        for bad in (folder + "/x", f"{agentctl.CHAT_SCRATCH_ROOT}/..", f"{agentctl.CHAT_SCRATCH_ROOT}/notes"):
+            (code, _, _), calls = self.chat_start([SESSION, bad])
             self.assertEqual((code, calls), (2, []))
 
     def test_temporary_starts_the_broker_without_a_folder_and_records_none(self) -> None:
@@ -7887,7 +7897,13 @@ class CodexChatDeployTest(unittest.TestCase):
     def test_the_chat_unit_lets_the_sandbox_start_and_sees_holts_requirements(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
         self.assertEqual(settings["RestrictAddressFamilies"], ["AF_UNIX AF_INET AF_INET6 AF_NETLINK"])
-        self.assertEqual(settings["BindReadOnlyPaths"], ["-/usr/local/lib/holt/codex:/etc/codex"])
+        self.assertEqual(
+            settings["BindReadOnlyPaths"],
+            [
+                "-/usr/local/lib/holt/codex:/etc/codex",
+                "-/usr/local/lib/holt/gemini/hooks.json:/home/agent/.gemini/config/hooks.json",
+            ],
+        )
         self.assertEqual(settings["NoNewPrivileges"], ["yes"])
 
     def test_provision_installs_the_guard_the_requirements_and_the_sandbox(self) -> None:

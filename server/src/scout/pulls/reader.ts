@@ -6,7 +6,20 @@
  * What GitHub answers was written by strangers. It leaves this file as plain values with a
  * bounded length: names are checked, addresses are built here, and text stays text.
  */
-import { pullKeyParts, type PullFile, type PullMessage } from "@holt/shared";
+import {
+  githubReactionSchema,
+  isProjectRepo,
+  issueResponseSchema,
+  pullKeyParts,
+  type GithubLabel,
+  type GithubPerson,
+  type GithubReaction,
+  type IssueResponse,
+  type PullAbout,
+  type PullCheck,
+  type PullFile,
+  type PullMessage,
+} from "@holt/shared";
 import { z } from "zod";
 import { bearerAuthorization, type FetchLike, type Secret } from "../../credentials.js";
 
@@ -43,15 +56,60 @@ export class GithubProblem extends Error {
   }
 }
 
-const user = z.object({ login: z.string(), type: z.string().optional() }).nullable();
+const user = z
+  .object({
+    login: z.string(),
+    type: z.string().optional(),
+    id: z.number().int().positive().nullable().catch(null),
+  })
+  .nullable();
+const people = z.array(user.catch(null)).catch([]);
+const labels = z.array(
+  z.union([
+    z.string(),
+    z.object({
+      name: z.string().nullish(),
+      color: z
+        .string()
+        .regex(/^[0-9a-f]{6}$/i)
+        .catch("ededed"),
+    }),
+  ]),
+);
+const written = z.object({
+  user,
+  body: z.string().nullable(),
+  author_association: z.string().catch(""),
+  reactions: z.unknown().transform(reactionsOf).default([]),
+});
 const time = z.iso.datetime({ offset: true });
 const count = z.number().int().nonnegative();
+const date = time
+  .refine((value) => Number.isFinite(Date.parse(value)))
+  .nullable()
+  .catch(null);
+const checkUrl = z
+  .string()
+  .max(2048)
+  .startsWith("https://github.com/")
+  .refine((url) => URL.canParse(url))
+  .nullable()
+  .catch(null);
 const side = z.object({
   ref: z.string(),
   sha: z.string().regex(/^[0-9a-f]{40,64}$/),
   repo: z.object({ full_name: z.string() }).nullable(),
 });
-const pullAnswer = z.object({
+const pullAnswer = written.extend({
+  body: written.shape.body.catch(null),
+  created_at: date,
+  updated_at: date,
+  labels: labels.catch([]),
+  requested_reviewers: people,
+  commits: count.catch(0),
+  changed_files: count.catch(0),
+  additions: count.catch(0),
+  deletions: count.catch(0),
   title: z.string(),
   state: z.enum(["open", "closed"]),
   draft: z.boolean().optional(),
@@ -59,20 +117,15 @@ const pullAnswer = z.object({
   closed_at: time.nullable(),
   mergeable: z.boolean().nullable().optional(),
   mergeable_state: z.string().optional(),
-  user,
   head: side,
   base: side,
 });
-const comment = z.object({
+const comment = written.extend({
   id: z.number().int().positive(),
-  user,
-  body: z.string().nullable(),
   created_at: time,
 });
-const review = z.object({
+const review = written.extend({
   id: z.number().int().positive(),
-  user,
-  body: z.string().nullable(),
   state: z.string(),
   submitted_at: time.nullish(),
 });
@@ -90,11 +143,20 @@ const commit = z.object({
 });
 const checkRuns = z.object({
   check_runs: z.array(
-    z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() }),
+    z.object({
+      id: z.number().int().positive().optional(),
+      name: z.string(),
+      status: z.string(),
+      html_url: checkUrl,
+      details_url: checkUrl,
+      conclusion: z.string().nullable(),
+      started_at: z.string().nullable().optional(),
+      completed_at: z.string().nullable().optional(),
+    }),
   ),
 });
 const statuses = z.object({
-  statuses: z.array(z.object({ context: z.string(), state: z.string() })),
+  statuses: z.array(z.object({ context: z.string(), state: z.string(), target_url: checkUrl })),
 });
 const file = z.object({
   filename: z.string(),
@@ -104,7 +166,50 @@ const file = z.object({
   patch: z.string().optional(),
 });
 
+const issue = written.extend({
+  title: z.string(),
+  state: z.enum(["open", "closed"]),
+  created_at: time,
+  updated_at: date,
+  state_reason: issueResponseSchema.shape.closed_as.catch(null),
+  assignees: people,
+  labels,
+});
+const MAX_LABELS = 20;
+
 const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
+
+type CheckRunItem = z.infer<typeof checkRuns>["check_runs"][number];
+
+function checkRunTimestamp(run: CheckRunItem): number {
+  const raw = run.completed_at ?? run.started_at;
+  if (raw == null) return -Infinity;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
+/** Keeps only the newest check run for each check name across re-triggered suites. */
+function latestCheckRuns(items: readonly CheckRunItem[]): CheckRunItem[] {
+  const byName = new Map<string, { run: CheckRunItem; index: number }>();
+  items.forEach((run, index) => {
+    const key = plain(run.name);
+    const prior = byName.get(key);
+    if (prior === undefined) {
+      byName.set(key, { run, index });
+      return;
+    }
+    const nextTs = checkRunTimestamp(run);
+    const priorTs = checkRunTimestamp(prior.run);
+    const isNewer =
+      nextTs !== priorTs
+        ? nextTs > priorTs
+        : run.id !== undefined && prior.run.id !== undefined && run.id !== prior.run.id
+          ? run.id > prior.run.id
+          : index > prior.index;
+    if (isNewer) byName.set(key, { run, index });
+  });
+  return [...byName.values()].map(({ run }) => run);
+}
 
 /** One pull request as GitHub had it at `readAt`. */
 export interface PullReading {
@@ -118,6 +223,7 @@ export interface PullReading {
   conflict: boolean;
   head: { ref: string; sha: string; repo: string | null };
   base: { ref: string; sha: string };
+  about: PullAbout;
   messages: PullMessage[];
   messagesCut: boolean;
   failing: string[];
@@ -144,18 +250,119 @@ export interface PullReaderOptions {
   now?: () => number;
 }
 
-export type PullSource = Pick<PullReader, "read" | "files" | "forget" | "close">;
+export type PullSource = Pick<PullReader, "read" | "files" | "forget" | "close"> &
+  Partial<Pick<PullReader, "issue">>;
 
 const same = (a: string | null | undefined, b: string): boolean =>
   a != null && b !== "" && a.toLowerCase() === b.toLowerCase();
 const loginOf = (of: z.infer<typeof user>): string | null =>
   of !== null && LOGIN.test(of.login) ? of.login : null;
 /** A name as one short plain line. */
-const plain = (text: string): string =>
+const shortName = (text: string): string =>
   text
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
     .trim()
-    .slice(0, MAX_NAME_CHARS) || "a check without a name";
+    .slice(0, MAX_NAME_CHARS);
+const plain = (text: string): string => shortName(text) || "a check without a name";
+
+function labelsOf(items: z.infer<typeof labels>): GithubLabel[] {
+  const result: GithubLabel[] = [];
+  for (const item of items) {
+    const name = shortName(typeof item === "string" ? item : (item.name ?? ""));
+    if (!name) continue;
+    result.push({ name, color: typeof item === "string" ? "ededed" : item.color.toLowerCase() });
+    if (result.length === MAX_LABELS) break;
+  }
+  return result;
+}
+
+function personOf(account: z.infer<typeof user>): GithubPerson {
+  return { login: loginOf(account), avatar: account?.id ?? null };
+}
+
+function roleOf(role: string): PullMessage["role"] {
+  switch (role) {
+    case "OWNER":
+      return "owner";
+    case "MEMBER":
+      return "member";
+    case "COLLABORATOR":
+      return "collaborator";
+    case "CONTRIBUTOR":
+      return "contributor";
+    case "FIRST_TIMER":
+    case "FIRST_TIME_CONTRIBUTOR":
+      return "first_timer";
+    default:
+      return null;
+  }
+}
+
+function reactionsOf(value: unknown): GithubReaction[] {
+  if (typeof value !== "object" || value === null) return [];
+  return githubReactionSchema.shape.kind.options.flatMap((kind) => {
+    const count = (value as Record<string, unknown>)[kind];
+    return typeof count === "number" && Number.isSafeInteger(count) && count > 0
+      ? [{ kind, count }]
+      : [];
+  });
+}
+
+// GitHub lists reviews in order, including empty reviews with comments on the code.
+function reviewersOf(
+  pull: z.infer<typeof pullAnswer>,
+  reviews: z.infer<typeof review>[],
+): PullAbout["reviewers"] {
+  type Reviewer = PullAbout["reviewers"][number];
+  const result = new Map<string, Reviewer>();
+  const author = loginOf(pull.user);
+  function add(account: z.infer<typeof user>, state: Reviewer["state"] | "dismissed") {
+    const person = personOf(account);
+    if (person.login === null || same(author, person.login)) return;
+    const key = person.login.toLowerCase();
+    if (state === "commented" && result.has(key)) return;
+    result.set(key, { ...person, state: state === "dismissed" ? "commented" : state });
+  }
+  for (const entry of reviews) {
+    const verdict = verdictOf(entry.state);
+    if (entry.submitted_at == null || verdict === undefined) continue;
+    add(entry.user, verdict === "comment" ? "commented" : verdict);
+  }
+  for (const account of pull.requested_reviewers.slice(0, 100)) add(account, "waiting");
+  return [...result.values()].slice(0, 100);
+}
+
+function checksOf(
+  runs: CheckRunItem[],
+  contexts: z.infer<typeof statuses>["statuses"],
+): PullCheck[] {
+  const checks: PullCheck[] = runs.map(({ name, status, conclusion, html_url, details_url }) => ({
+    name: plain(name),
+    state:
+      status !== "completed"
+        ? "running"
+        : conclusion === "success"
+          ? "passed"
+          : conclusion !== null && (FAILED.has(conclusion) || conclusion === "action_required")
+            ? "failed"
+            : "skipped",
+    url: html_url ?? details_url,
+  }));
+  for (const { context, state, target_url } of contexts) {
+    checks.push({
+      name: plain(context),
+      state:
+        state === "success"
+          ? "passed"
+          : state === "failure" || state === "error"
+            ? "failed"
+            : "running",
+      url: target_url,
+    });
+  }
+  const order = { failed: 0, running: 1, passed: 2, skipped: 3 };
+  return checks.sort((a, b) => order[a.state] - order[b.state]).slice(0, 200);
+}
 
 export class PullReader {
   /** The answers of each followed pull request, by path. */
@@ -258,8 +465,34 @@ export class PullReader {
       .filter(({ author }) => author?.login === undefined || same(author.login, owner))
       .map((entry) => Date.parse(entry.commit.committer?.date ?? ""))
       .filter((at) => at <= startedAt + CLOCK_SKEW_MS);
+    const dedupedRuns = latestCheckRuns(runs.items);
+    const readAt = new Date(startedAt).toISOString();
+    const createdAt = utcOrNull(pull.created_at) ?? utcOrNull(pull.updated_at) ?? readAt;
+    const fork = pull.head.repo?.full_name;
+    const prefix = fork && isProjectRepo(fork) && !same(fork, repo) ? `${fork.split("/")[0]}:` : "";
     return {
-      readAt: new Date(startedAt).toISOString(),
+      readAt,
+      about: {
+        description: {
+          ...this.said(pull, page),
+          id: "description",
+          kind: "comment",
+          at: createdAt,
+          verdict: null,
+          code: null,
+        },
+        updated_at: utcOrNull(pull.updated_at) ?? createdAt,
+        draft: pull.draft === true,
+        base: shortName(pull.base.ref),
+        head: prefix + shortName(pull.head.ref),
+        labels: labelsOf(pull.labels),
+        reviewers: reviewersOf(pull, reviews.items),
+        checks: checksOf(dedupedRuns, contexts.items),
+        commits: pull.commits,
+        changed_files: pull.changed_files,
+        added: pull.additions,
+        removed: pull.deletions,
+      },
       title: pull.title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 300),
       state: merged ? "merged" : pull.state,
       finishedAt: utcOrNull(pull.merged_at ?? pull.closed_at),
@@ -272,7 +505,7 @@ export class PullReader {
       messagesCut: comments.cut || reviews.cut || lines.cut,
       failing: [
         ...new Set([
-          ...runs.items
+          ...dedupedRuns
             .filter(({ conclusion }) => conclusion !== null && FAILED.has(conclusion))
             .map((run) => plain(run.name)),
           ...contexts.items
@@ -281,7 +514,7 @@ export class PullReader {
         ]),
       ],
       running:
-        runs.items.filter(({ status }) => status !== "completed").length +
+        dedupedRuns.filter(({ status }) => status !== "completed").length +
         contexts.items.filter(({ state }) => state === "pending").length,
       committedAt: committed.length === 0 ? null : new Date(Math.max(...committed)).toISOString(),
     };
@@ -315,12 +548,68 @@ export class PullReader {
     };
   }
 
-  private said(entry: { user: z.infer<typeof user>; body: string | null }, url: string) {
+  /** An issue and what was said about it. Of a very long talk, the beginning. Not kept here. */
+  async issue(key: string): Promise<IssueResponse> {
+    const { repo, number } = partsOf(key);
+    const path = `/repos/${repo}/issues/${number}`;
+    const url = `https://github.com/${repo}/issues/${number}`;
+    const readAt = new Date(this.now()).toISOString();
+    try {
+      const [{ value }, comments] = await Promise.all([
+        this.get(key, path, issue, false),
+        this.list(key, `${path}/comments`, z.array(comment), (all) => all, true),
+      ]);
+      const message = (id: string, entry: Parameters<PullReader["said"]>[0], link: string) => ({
+        ...this.said(entry, link),
+        id,
+        kind: "comment" as const,
+        verdict: null,
+        code: null,
+      });
+      return {
+        key: `${repo}#${number}`,
+        url,
+        title: value.title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 300),
+        state: value.state,
+        closed_as: value.state === "closed" ? value.state_reason : null,
+        updated_at: utc(value.updated_at ?? value.created_at),
+        labels: labelsOf(value.labels),
+        assignees: value.assignees
+          .filter((account) => loginOf(account) !== null)
+          .slice(0, 100)
+          .map(personOf),
+        messages: [
+          { ...message("issue", value, url), at: utc(value.created_at) },
+          ...comments.items.map((entry) => ({
+            ...message(`comment-${entry.id}`, entry, `${url}#issuecomment-${entry.id}`),
+            at: utc(entry.created_at),
+          })),
+        ],
+        messages_cut: comments.cut,
+        read_at: readAt,
+      };
+    } catch (error) {
+      if (error instanceof GithubProblem && (error.kind === "missing" || error.kind === "moved")) {
+        throw new GithubProblem(
+          error.kind,
+          error.kind === "missing"
+            ? "GitHub shows no such issue. Holt can read public repositories only."
+            : "The repository has moved on GitHub.",
+        );
+      }
+      throw error;
+    }
+  }
+
+  private said(entry: z.infer<typeof written>, url: string) {
     const by = loginOf(entry.user);
     const bot = entry.user?.type === "Bot" || (by !== null && BOT_NAME.test(by));
     const body = entry.body ?? "";
     return {
       by,
+      avatar: entry.user?.id ?? null,
+      role: roleOf(entry.author_association),
+      reactions: entry.reactions,
       who: same(by, this.options.ownerLogin())
         ? ("you" as const)
         : bot
@@ -445,7 +734,7 @@ function partsOf(key: string): { repo: string; number: number } {
   return parts;
 }
 
-function verdictOf(state: string): PullMessage["verdict"] | undefined {
+function verdictOf(state: string): NonNullable<PullMessage["verdict"]> | undefined {
   switch (state) {
     case "APPROVED":
       return "approved";

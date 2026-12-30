@@ -23,7 +23,7 @@ export const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
   "pending",
 ]);
 
-const RUNS_PER_WORKFLOW = 10;
+const RUNS_PER_WORKFLOW = 50;
 const MAX_ERROR_CHARS = 300;
 const MAX_DETAIL_CACHE_ENTRIES = 50;
 // eslint-disable-next-line no-control-regex

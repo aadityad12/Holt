@@ -35,7 +35,7 @@ const isoDateString = z
   .refine(isValidIsoDate, { error: "must be a valid YYYY-MM-DD calendar date" });
 
 const rawModelPriceSchema = z.strictObject({
-  provider: z.enum(["claude", "codex"]),
+  provider: z.enum(["claude", "codex", "gemini"]),
   id: z.string().regex(MODEL_ID_RE),
   aliases: z.array(z.string().regex(MODEL_ID_RE)).default([]),
   service_tier: z.enum(["standard", "priority", "batch", "flex", "scale", "fast"]),
@@ -180,6 +180,27 @@ export function priceMetadata(
   };
 }
 
+const catalogIndexCache = new WeakMap<PriceCatalog, Map<string, ModelPriceEntry[]>>();
+
+function indexOfCatalog(catalog: PriceCatalog): Map<string, ModelPriceEntry[]> {
+  let index = catalogIndexCache.get(catalog);
+  if (index !== undefined) return index;
+  index = new Map<string, ModelPriceEntry[]>();
+  for (const entry of catalog.models) {
+    for (const name of [entry.id, ...entry.aliases]) {
+      const key = `${entry.provider}\0${name}\0${entry.service_tier}`;
+      let list = index.get(key);
+      if (list === undefined) {
+        list = [];
+        index.set(key, list);
+      }
+      list.push(entry);
+    }
+  }
+  catalogIndexCache.set(catalog, index);
+  return index;
+}
+
 function findMatchingEntry(
   catalog: PriceCatalog,
   provider: string,
@@ -187,13 +208,11 @@ function findMatchingEntry(
   serviceTier: string,
   utcDate: string,
 ): ModelPriceEntry | undefined {
-  for (const entry of catalog.models) {
-    if (entry.provider !== provider || entry.service_tier !== serviceTier) {
-      continue;
-    }
-    if (entry.id !== model && !entry.aliases.includes(model)) {
-      continue;
-    }
+  const candidates = indexOfCatalog(catalog).get(`${provider}\0${model}\0${serviceTier}`);
+  if (candidates === undefined) {
+    return undefined;
+  }
+  for (const entry of candidates) {
     if (utcDate < entry.effective_from) {
       continue;
     }

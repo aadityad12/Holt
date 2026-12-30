@@ -844,6 +844,28 @@ class AgentctlUsageReadTest(unittest.TestCase):
         self.assertEqual(rec_b["input_tokens"], 200)
         self.assertEqual(rec_b["output_tokens"], 40)
 
+    def test_sweep_throttle_applies_only_to_the_same_state_directory(self) -> None:
+        def poll(directory: Path, now: float) -> None:
+            usage_extract.read_session_usage(
+                "0a1b2c3d", "", tmux_dir=str(self.tmux_dir),
+                usage_state_dir=str(directory), now=now,
+            )
+
+        now = time.time()
+        poll(self.usage_state_dir, now)
+        stale = self.usage_state_dir / ".cursor-deadbeef.json"
+        stale.write_text("{}", encoding="utf-8")
+        os.utime(stale, (0, 0))
+        poll(self.usage_state_dir, now + 1)
+        self.assertTrue(stale.exists())
+
+        # A rename gives us the same device and inode at another path without
+        # depending on the filesystem to recycle a deleted directory's inode.
+        moved = self.base / "other-state"
+        self.usage_state_dir.rename(moved)
+        poll(moved, now + 2)
+        self.assertFalse((moved / stale.name).exists())
+
     def test_stale_cursor_token_does_not_double_count_skipped_lines_and_sweeps_old_state(self) -> None:
         session_dir = "/srv/agent/oss-contrib/owner__skip"
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")

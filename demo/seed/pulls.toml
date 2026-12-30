@@ -5,11 +5,37 @@
 key = "lumenfield/tilecraft#401"
 title = "Serve tiles with a strong ETag"
 branch = "fix/strong-etag"
+chat = "Serve tiles with a strong ETag"
 committed = "1d 3h"
+labels = [{ name = "bug", color = "d73a4a" }, { name = "http", color = "1d76db" }]
+reviewers = { hollis-wren = "changes", ines-calder = "commented" }
+passed = ["lint", "typecheck", "test (node 22)", "test (node 24)", "build", "coverage"]
+reactions = [{ kind = "+1", count = 3 }, { kind = "rocket", count = 1 }]
+description = """
+Fixes #398. A client resuming a tile download needs a **strong ETag** for its range request. The tag now includes a hash of the tile bytes.
+
+- [x] Check that different bytes give different tags
+- [x] Check the tag has no weak prefix
+- [ ] Try a request through a compressing proxy
+
+<details>
+<summary>Check a tile locally</summary>
+
+```sh
+curl -I http://localhost:3000/tiles/1/0/1.png
+```
+
+Look for a quoted tag without the `W/` prefix.
+</details>
+
+@hollis-wren could you check the proxy case?
+"""
 
 [[pull.message]]
 by = "hollis-wren"
+role = "member"
 at = "22h"
+reactions = [{ kind = "+1", count = 2 }]
 body = """
 Thank you, this is a clear fix. The tests cover a direct request only.
 
@@ -25,12 +51,14 @@ body = "Coverage: **91.4 %** (+0.2 %). No file lost coverage."
 
 [[pull.message]]
 by = "hollis-wren"
+role = "member"
 at = "5h"
 verdict = "changes"
 body = "One question in the code, and the proxy test from above. The rest looks good to me."
 
 [[pull.message]]
 by = "hollis-wren"
+role = "member"
 at = "5h"
 path = "src/server/etag.ts"
 line = 9
@@ -38,6 +66,8 @@ body = "Is `mtime` still needed here? Two builds of the same tile would then get
 
 [[pull.message]]
 by = "ines-calder"
+role = "collaborator"
+reactions = [{ kind = "heart", count = 1 }]
 at = "4h"
 path = "src/server/etag.ts"
 line = 9
@@ -84,6 +114,26 @@ key = "otterpoint/tidecal#82"
 title = "Keep RRULE UNTIL in UTC"
 branch = "fix/until-utc"
 committed = "1d 2h"
+labels = [{ name = "bug", color = "d73a4a" }, { name = "ics", color = "c5def5" }]
+reviewers = { tess-okafor = "waiting" }
+passed = ["ruff", "mypy", "pytest (3.11)", "pytest (3.12)", "pytest (3.13)", "build wheel"]
+description = """
+Fixes #79. We used to add a `Z` to local clock time, which could stop a weekly series one occurrence early. Convert the cutoff to UTC first.
+
+- [x] Keep floating dates unchanged
+- [x] Check a cutoff in New York
+
+<details>
+<summary>Example from the winter calendar</summary>
+
+```python
+until = datetime.fromisoformat("2027-01-14T09:00:00-05:00")
+assert format_until(until) == "20270114T140000Z"
+```
+</details>
+
+Thanks @tess-okafor for the calendar in the report.
+"""
 
 [[pull.file]]
 path = "tidecal/rrule.py"
@@ -100,12 +150,36 @@ patch = """
 [[pull]]
 key = "saltmarsh-dev/ferry#131"
 title = "Stop the retry loop on a closed socket"
+chat = "Retry 503s with backoff"
 branch = "fix/closed-socket"
 committed = "9h"
 failing = ["test (windows)"]
+passed = ["lint", "typecheck", "test (linux)", "test (macos)", "build"]
+labels = [{ name = "bug", color = "d73a4a" }, { name = "transport", color = "0e8a16" }]
+reviewers = { tamsin-roe = "approved" }
+reactions = [{ kind = "eyes", count = 2 }]
+description = """
+Fixes #123. Once the peer closes a socket, waiting and retrying the same write can keep the process alive forever.
+
+- [x] Return the original error on a closed socket
+- [x] Keep retrying transient errors
+- [ ] Verify shutdown on Windows
+
+<details>
+<summary>Reproduce with a closed connection</summary>
+
+```typescript
+socket.destroy();
+await expect(transport.send(frame)).rejects.toThrow();
+```
+</details>
+
+@tamsin-roe this leaves the backoff for HTTP 503 responses alone.
+"""
 
 [[pull.message]]
 by = "tamsin-roe"
+role = "owner"
 at = "7h"
 verdict = "approved"
 body = "Good catch. I will merge it once the checks are green."
@@ -129,9 +203,42 @@ title = "Read the tile size from the style"
 branch = "fix/tile-size"
 committed = "12d"
 merged = "9d"
+labels = [{ name = "enhancement", color = "a2eeef" }, { name = "styles", color = "5319e7" }]
+reviewers = { hollis-wren = "approved" }
+passed = ["lint", "typecheck", "test (node 22)", "test (node 24)", "build", "coverage"]
+reactions = [{ kind = "hooray", count = 4 }]
+description = """
+Closes #369. Raster sources can declare their tile size in the style. We now use that value and keep **256 px** as the default.
+
+- [x] Try a 512 px raster source
+- [x] Check a style with no tile size
+
+<details>
+<summary>Example source</summary>
+
+```json
+{ "type": "raster", "tileSize": 512 }
+```
+</details>
+
+Thanks @ines-calder for checking the high resolution tiles.
+"""
 
 [[pull.message]]
 by = "hollis-wren"
+role = "member"
 at = "9d"
 verdict = "approved"
 body = "Thank you!"
+
+[[pull.file]]
+path = "src/style/source.ts"
+added = 1
+removed = 1
+patch = """
+@@ -18,3 +18,3 @@
+ export function tileSize(source: Source): number {
+-  return 256;
++  return source.tileSize ?? 256;
+ }
+"""

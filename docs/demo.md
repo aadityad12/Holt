@@ -1,8 +1,23 @@
 # The demo
 
-Holt with made-up data, on your own computer: for the README screenshots, the
-video, and anyone who wants to look before installing. It needs no provider
-login, no Tailscale and no `sudo`.
+## Interactive walkthrough
+
+Choose **Try the demo** on the published site. The walkthrough runs entirely
+in your browser. You can also save the page as a single HTML file for offline use.
+
+Read the sample issue, edit `src/map.json` in Scout and choose **Run checks**.
+Open **Changes** to review your own diff. On a phone, switch between **Issue**,
+**Code** and **Chat** with the bottom bar. Hints are scripted. Nothing is sent
+to GitHub or a model. Resetting or reloading clears your edits.
+
+To build the same standalone file from a checkout with Node 22 and pnpm, run
+`pnpm install --frozen-lockfile`, `pnpm --filter @holt/shared build` and
+`pnpm --filter @holt/web build:scout`. Open `docs/site/demo.html` directly.
+
+## Local app
+
+Run the full interface with made-up data on your own computer. It needs no
+provider login, Tailscale or `sudo`.
 
 ## Run it
 
@@ -50,6 +65,7 @@ What would leave the computer or start a process is replaced, in
 | Applier and Inbox model runs      | Scripted answers from `demo/seed/documents.toml`, checked as real ones are  |
 | `sudo agentctl`, tmux, the clones | Answers from the seed; terminal sessions do not start                       |
 | Changes (`agentctl changes`)      | The diffs in `demo/seed/chats.toml`                                         |
+| The editor (`agentctl file-*`)    | The files in `demo/seed/files.toml`; edits are kept in memory only          |
 | Publish (`ownerctl publish`)      | The real screens, then "Demo: nothing was sent"                             |
 | GitHub, Scout sync, ntfy          | Refused; Scout's data is `demo/seed/picks.toml`                             |
 | The followed pull requests        | Answers from `demo/seed/pulls.toml`                                         |
@@ -82,6 +98,7 @@ Everything shown is in `demo/seed`, as TOML files to read and edit:
 | `holt.toml`      | The made-up owner, their Scout repositories and the providers    |
 | `projects.toml`  | Projects                                                         |
 | `chats.toml`     | Chats, what was said in them, their Changes, and visitor replies |
+| `files.toml`     | The files in a chat's editor                                     |
 | `picks.toml`     | Scout's dashboard: picks, briefings and pull requests            |
 | `pulls.toml`     | The followed pull requests, as GitHub would have them            |
 | `applier.toml`   | My profile and the roles in the tracker                          |

@@ -2,7 +2,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { Db } from "../db.js";
-import { extractedLimitSchema, storeCodexLimits, type LimitSnapshot } from "../limits/store.js";
+import {
+  extractedLimitSchema,
+  storeCodexLimits,
+  storeProviderLimits,
+  type LimitSnapshot,
+} from "../limits/store.js";
 import { redactText } from "../redact.js";
 import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
 import type { PriceCatalog } from "./prices.js";
@@ -24,7 +29,7 @@ const MAX_ERROR_CHARS = 200;
 
 export const extractedUsageRecordSchema = z.strictObject({
   ts: z.number().int().min(0).max(MAX_USAGE_TS_MS),
-  provider: z.enum(["claude", "codex"]),
+  provider: z.enum(["claude", "codex", "gemini"]),
   model: z.string().regex(MODEL_RE),
   native_session_id: z.string().min(1).max(100),
   dedupe_id: z.string().min(1).max(200),
@@ -60,7 +65,10 @@ export type UsageReadOutput = z.infer<typeof usageReadOutputSchema>;
 
 export interface UsageReader {
   readUsage(id8: string, cursor: string): Promise<unknown>;
+  readUsageBatch?(requests: readonly { id8: string; cursor: string }[]): Promise<unknown>;
 }
+
+const USAGE_BATCH_SIZE = 7;
 
 export type UsageExecFn = (
   file: string,
@@ -94,11 +102,34 @@ export function createAgentctlUsageReader(options: { execFile?: UsageExecFn } = 
       );
       return JSON.parse(stdout) as unknown;
     },
+    async readUsageBatch(requests) {
+      if (requests.length === 0) return { results: [] };
+      const pairArgs: string[] = [];
+      for (const req of requests) {
+        if (!ID8_RE.test(req.id8)) {
+          throw new Error("bad session id");
+        }
+        if (Buffer.byteLength(req.cursor, "utf8") > MAX_USAGE_CURSOR_BYTES) {
+          throw new Error("cursor exceeds 256 bytes");
+        }
+        pairArgs.push(req.id8, req.cursor);
+      }
+      const { stdout } = await exec(
+        SUDO_PATH,
+        ["-n", "-u", "agent", AGENTCTL_PATH, "usage-read-batch", ...pairArgs],
+        {
+          timeout: USAGE_READ_TIMEOUT_MS,
+          maxBuffer: USAGE_MAX_OUTPUT_BYTES,
+          env: { PATH: "/usr/bin:/bin" },
+        },
+      );
+      return JSON.parse(stdout) as unknown;
+    },
   };
 }
 
 export interface UsageIngestEventDelta {
-  provider: "claude" | "codex";
+  provider: "claude" | "codex" | "gemini";
   model: string;
   input_tokens: number;
   cache_read_tokens: number;
@@ -112,7 +143,7 @@ export interface UsageIngestEventDelta {
 
 export interface UsageIngestSummary {
   sessionId: string;
-  providerGroup: "claude" | "codex" | "unknown";
+  providerGroup: "claude" | "codex" | "gemini" | "unknown";
   skippedUnparsed: number;
   skippedUnknownShape: number;
   ingestedAtSeconds: number;
@@ -144,13 +175,16 @@ function safeErrorSummary(error: unknown): string {
     .slice(0, MAX_ERROR_CHARS);
 }
 
-function providerGroupOf(providerName: string): "claude" | "codex" | "unknown" {
+function providerGroupOf(providerName: string): "claude" | "codex" | "gemini" | "unknown" {
   const lower = providerName.toLowerCase();
   if (lower.includes("claude")) {
     return "claude";
   }
   if (lower.includes("codex")) {
     return "codex";
+  }
+  if (lower.includes("gemini") || lower.includes("antigravity") || lower === "agy") {
+    return "gemini";
   }
   return "unknown";
 }
@@ -205,7 +239,7 @@ export class UsageCollector {
       const nowMs = this.now();
       const postExitCutoff = new Date(nowMs - USAGE_POST_EXIT_WINDOW_MS).toISOString();
       const finalCatchupCutoff = new Date(nowMs - 5 * 60_000).toISOString();
-      const candidates = this.options.db
+      const sessionCandidates = this.options.db
         .prepare(
           "SELECT s.id, s.provider, s.status, s.ended_at " +
             "FROM agent_sessions s " +
@@ -217,18 +251,118 @@ export class UsageCollector {
         )
         .all(postExitCutoff, finalCatchupCutoff) as SessionCandidateRow[];
 
-      for (const session of candidates) {
-        try {
-          await this.pollSession(session);
-        } catch (error) {
-          this.options.logger?.warn(
-            { session_id: session.id, reason: safeErrorSummary(error) },
-            "usage poll for session failed; continuing",
-          );
+      const arenaCandidates = this.options.db
+        .prepare(
+          "SELECT r.session_id AS id, r.provider_account AS provider, r.status, r.ended_at " +
+            "FROM arena_runs r " +
+            "LEFT JOIN usage_cursors c ON c.session_id = r.session_id " +
+            "WHERE r.status = 'running' " +
+            "   OR (r.ended_at IS NOT NULL AND r.ended_at >= ?) " +
+            "   OR (r.ended_at IS NOT NULL AND r.ended_at >= ? AND (c.updated_at IS NULL OR c.updated_at < r.ended_at)) " +
+            "ORDER BY r.started_at, r.session_id",
+        )
+        .all(postExitCutoff, finalCatchupCutoff) as SessionCandidateRow[];
+
+      const seen = new Set<string>();
+      const candidates: SessionCandidateRow[] = [];
+      for (const row of [...sessionCandidates, ...arenaCandidates]) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        candidates.push(row);
+      }
+
+      if (candidates.length > 1 && typeof this.options.reader.readUsageBatch === "function") {
+        await this.pollCandidatesBatched(candidates);
+      } else {
+        for (const session of candidates) {
+          try {
+            await this.pollSession(session);
+          } catch (error) {
+            this.options.logger?.warn(
+              { session_id: session.id, reason: safeErrorSummary(error) },
+              "usage poll for session failed; continuing",
+            );
+          }
         }
       }
     } finally {
       this.polling = false;
+    }
+  }
+
+  /** Polls usage and limit logs immediately for one session (e.g. at the end of an Arena run). */
+  async pollSessionById(sessionId: string, provider: string): Promise<void> {
+    await this.pollSession({ id: sessionId, provider, status: "ended", ended_at: null });
+  }
+
+  private async pollCandidatesBatched(candidates: readonly SessionCandidateRow[]): Promise<void> {
+    const readBatch = this.options.reader.readUsageBatch!;
+    const selectCursor = this.options.db.prepare(
+      "SELECT cursor, updated_at FROM usage_cursors WHERE session_id = ?",
+    );
+    const prepared: {
+      session: SessionCandidateRow;
+      id8: string;
+      cursor: string;
+      existingRow: { cursor: string; updated_at: string } | undefined;
+    }[] = [];
+    for (const session of candidates) {
+      const id8 = id8Of(session.id);
+      if (id8 === undefined) continue;
+      const existingRow = selectCursor.get(session.id) as
+        { cursor: string; updated_at: string } | undefined;
+      const cursor = existingRow?.cursor ?? "";
+      if (Buffer.byteLength(cursor, "utf8") > MAX_USAGE_CURSOR_BYTES) continue;
+      prepared.push({ session, id8, cursor, existingRow });
+    }
+    for (let offset = 0; offset < prepared.length; offset += USAGE_BATCH_SIZE) {
+      const slice = prepared.slice(offset, offset + USAGE_BATCH_SIZE);
+      let rawBatch: unknown;
+      try {
+        rawBatch = await readBatch(slice.map(({ id8, cursor }) => ({ id8, cursor })));
+      } catch {
+        for (const item of slice) {
+          try {
+            await this.pollSession(item.session);
+          } catch (error) {
+            this.options.logger?.warn(
+              { session_id: item.session.id, reason: safeErrorSummary(error) },
+              "usage poll for session failed; continuing",
+            );
+          }
+        }
+        continue;
+      }
+      const results =
+        typeof rawBatch === "object" &&
+        rawBatch !== null &&
+        Array.isArray((rawBatch as { results?: unknown }).results)
+          ? (rawBatch as { results: unknown[] }).results
+          : undefined;
+      if (results === undefined || results.length !== slice.length) {
+        for (const item of slice) {
+          try {
+            await this.pollSession(item.session);
+          } catch (error) {
+            this.options.logger?.warn(
+              { session_id: item.session.id, reason: safeErrorSummary(error) },
+              "usage poll for session failed; continuing",
+            );
+          }
+        }
+        continue;
+      }
+      for (let i = 0; i < slice.length; i += 1) {
+        const item = slice[i]!;
+        try {
+          this.handlePollPayload(item.session, item.cursor, item.existingRow, results[i]);
+        } catch (error) {
+          this.options.logger?.warn(
+            { session_id: item.session.id, reason: safeErrorSummary(error) },
+            "usage poll for session failed; continuing",
+          );
+        }
+      }
     }
   }
 
@@ -238,8 +372,8 @@ export class UsageCollector {
       return;
     }
     const existingRow = this.options.db
-      .prepare("SELECT cursor FROM usage_cursors WHERE session_id = ?")
-      .get(session.id) as { cursor: string } | undefined;
+      .prepare("SELECT cursor, updated_at FROM usage_cursors WHERE session_id = ?")
+      .get(session.id) as { cursor: string; updated_at: string } | undefined;
     const cursor = existingRow?.cursor ?? "";
     if (Buffer.byteLength(cursor, "utf8") > MAX_USAGE_CURSOR_BYTES) {
       return;
@@ -256,6 +390,15 @@ export class UsageCollector {
       return;
     }
 
+    this.handlePollPayload(session, cursor, existingRow, raw);
+  }
+
+  private handlePollPayload(
+    session: SessionCandidateRow,
+    cursor: string,
+    existingRow: { cursor: string; updated_at: string } | undefined,
+    raw: unknown,
+  ): void {
     const parsed = usageReadOutputSchema.safeParse(raw);
     if (!parsed.success) {
       this.options.logger?.warn(
@@ -266,6 +409,18 @@ export class UsageCollector {
     }
 
     const output = parsed.data;
+    const isIdleNoOp =
+      existingRow !== undefined &&
+      output.cursor === cursor &&
+      output.records.length === 0 &&
+      (output.limits?.length ?? 0) === 0 &&
+      output.skipped_unparsed === 0 &&
+      output.skipped_unknown_shape === 0 &&
+      (session.ended_at === null || existingRow.updated_at >= session.ended_at);
+    if (isIdleNoOp) {
+      return;
+    }
+
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
     const group = providerGroupOf(session.provider);
@@ -284,7 +439,7 @@ export class UsageCollector {
 
   private applyPollResult(
     sessionId: string,
-    providerGroup: "claude" | "codex" | "unknown",
+    providerGroup: "claude" | "codex" | "gemini" | "unknown",
     output: UsageReadOutput,
     nowMs: number,
     nowIso: string,
@@ -318,8 +473,17 @@ export class UsageCollector {
         output.skipped_unknown_shape,
         nowIso,
       );
-      if (providerGroup === "codex" && output.limits !== undefined) {
-        snapshots = storeCodexLimits(db, output.limits, nowMs);
+      if (output.limits !== undefined && output.limits.length > 0) {
+        const codexLimits = output.limits.filter((item) => (item.provider ?? "codex") === "codex");
+        const geminiLimits = output.limits.filter((item) => item.provider === "gemini");
+        const stored: LimitSnapshot[] = [];
+        if (codexLimits.length > 0) {
+          stored.push(...storeCodexLimits(db, codexLimits, nowMs));
+        }
+        if (geminiLimits.length > 0) {
+          stored.push(...storeProviderLimits(db, "gemini", geminiLimits, nowMs, "gemini_usage"));
+        }
+        snapshots = stored;
       }
     }).immediate();
 

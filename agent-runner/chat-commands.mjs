@@ -38,7 +38,7 @@ const REMOTE = list(
 );
 /** Other agents, which would run on the owner's account and past this chat's level. */
 const LOGINS = list(
-  "claude claude-code codex gemini gemini-cli ssh-add ssh-keygen ssh-agent gpg pass secret-tool op",
+  "claude claude-code codex gemini gemini-cli agy antigravity ssh-add ssh-keygen ssh-agent gpg pass secret-tool op",
 );
 const ROOT = list("sudo sudoedit su doas pkexec run0");
 /** What goes on after the chat, outside its folder. */
@@ -75,9 +75,9 @@ const INSTALLS =
 const TEST_NAME = /^(?:tests?|spec|bench|e2e)[:_-]|(?:_tests?|Tests?|_benchmark)$/;
 
 const SECRET_PLACE =
-  /\/proc(?:\/|$)(?!(?:cpuinfo|meminfo|loadavg|version|uptime|stat|filesystems|mounts)$)|\.ssh\b|\.aws\b|\.kube\b|\.docker\b|\.netrc|\.npmrc|\.pypirc|\.gnupg|\.config\/gh|credential|\bid_(?:rsa|dsa|ecdsa|ed25519)|\.sock\b|huggingface\/\w*token|\.claude\b|\.codex\b|\.mcp\.json|\/(?:etc|run|lib|srv)\/holt\b/i;
+  /\/proc(?:\/|$)(?!(?:cpuinfo|meminfo|loadavg|version|uptime|stat|filesystems|mounts)$)|\.ssh\b|\.aws\b|\.kube\b|\.docker\b|\.netrc|\.npmrc|\.pypirc|\.gnupg|\.config\/gh|credential|\bid_(?:rsa|dsa|ecdsa|ed25519)|\.sock\b|huggingface\/\w*token|\.claude\b|\.codex\b|\.gemini\b|\.agents\b|\.mcp\.json|\/(?:etc|run|lib|srv)\/holt\b/i;
 const SECRET_NAME =
-  /(?:^|[^A-Za-z])[A-Z0-9_]*(?:API_?KEY|(?:AUTH|SESSION|OAUTH|ACCESS|REFRESH|GH|GITHUB|GITLAB|NPM|HOLT|CLAUDE|CODEX|HF)_TOKEN|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|CREDENTIALS)/;
+  /(?:^|[^A-Za-z])[A-Z0-9_]*(?:API_?KEY|(?:AUTH|SESSION|OAUTH|ACCESS|REFRESH|GH|GITHUB|GITLAB|NPM|HOLT|CLAUDE|CODEX|GEMINI|HF)_TOKEN|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|CREDENTIALS)/;
 /** What is hidden in a home and holds tools and caches. A login may be in anything else. */
 const HOME_TOOLS =
   /^\.(?:cache|cargo|rustup|local\/(?:bin|lib)|npm|nvm|pyenv|rbenv|bun|deno|gradle\/caches|m2\/repository|ccache|conan2?|vcpkg|gitconfig)(?:\/|$)/;
@@ -105,7 +105,7 @@ const GIT_SETTINGS =
   /^(?:core\.(?:hookspath|sshcommand|fsmonitor|pager|editor|askpass)|alias\.|credential|filter\.|diff\..*\.(?:command|textconv)|url\.|remote\.|include|http\.)/i;
 /** What decides what the agent and git may run here: hooks, settings and rules. */
 const OWN_SETTINGS =
-  /(?:^|\/)(?:\.claude|\.codex|\.mcp\.json|\.git\/(?:hooks|config|modules|info\/attributes))(?:\/|$)|(?:^|\/)\.git$/;
+  /(?:^|\/)(?:\.claude|\.codex|\.gemini|\.agents|\.mcp\.json|\.git\/(?:hooks|config|modules|info\/attributes))(?:\/|$)|(?:^|\/)\.git$/;
 
 const SYSTEM_BIN = /^\/(?:usr\/)?(?:local\/)?bin\/([\w.+-]+)$/;
 const TEMP = ["/tmp", "/var/tmp"];

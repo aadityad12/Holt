@@ -460,7 +460,7 @@ a.chat-key:hover {
   margin-top: 1rem;
 }
 
-/* What the owner said keeps a tint of the water it was written in. */
+/* Distinguish the owner’s messages from replies. */
 .chat-bubble-user {
   max-width: 85%;
   padding: 0.625rem 1rem;
@@ -880,23 +880,61 @@ a.chat-key:hover {
   margin: 0 auto;
 }
 
-/* The one strong thing on the page; its colours are in tokens.css. */
 .chat-composer-box {
   padding: 0.875rem 0.625rem 0.625rem;
-  border: 2px solid var(--surface);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-l);
   background: var(--surface);
+  /* A lit top edge and two shadows lift it off the page, in the dark theme too. */
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 1px 2px rgb(0 0 0 / 14%),
+    0 8px 22px -10px rgb(0 0 0 / 22%);
   color: var(--ink);
 }
 
 .chat-composer-box:focus-within {
-  border-color: var(--line-strong);
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 8px 22px -10px rgb(0 0 0 / 22%);
 }
 
 .chat-composer-box[data-drag-over="true"] {
   border-color: var(--accent);
   border-style: dashed;
-  background: var(--surface-alt);
+  background: var(--accent-bg);
+}
+
+/* With a mouse the controls are quiet until pointed at; only Full access keeps an edge. On a
+   phone they keep their own shapes, below. */
+@media (min-width: 641px) {
+  .chat-composer-box .chat-attach-btn,
+  .chat-composer-box .model-picker-trigger {
+    border: 1px solid transparent;
+    color: var(--ink);
+  }
+
+  .chat-composer-box .chat-attach-btn {
+    background: transparent;
+  }
+
+  .chat-composer-box .chat-attach-btn:hover:not(:disabled),
+  .chat-composer-box .model-picker-trigger:hover:not(:disabled),
+  .chat-composer-box .model-picker-trigger[aria-expanded="true"] {
+    background: var(--surface-alt);
+  }
+
+  .chat-composer-box .permission-picker[data-level="full"] .model-picker-trigger {
+    border-color: var(--full);
+    background: var(--full-bg);
+    color: var(--full);
+  }
+
+  .chat-composer-box .chat-composer-bar,
+  .chat-composer-box .model-picker {
+    gap: 0.5rem;
+  }
 }
 
 /* Attachments in composer and messages ------------------------------------- */
@@ -958,7 +996,7 @@ a.chat-key:hover {
   max-width: 100%;
   min-width: 0;
   padding: 0.3125rem 0.375rem 0.3125rem 0.5rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-m);
   background: var(--surface-alt);
   color: var(--ink);
@@ -1209,6 +1247,7 @@ a.chat-key:hover {
 
 .chat-send:disabled {
   background: var(--surface-alt);
+  box-shadow: inset 0 0 0 1px var(--line);
   color: var(--muted);
   cursor: default;
 }
@@ -1220,8 +1259,9 @@ a.chat-key:hover {
 
 .chat-queued {
   padding: 0.1rem 0.5rem;
+  border: 1px solid var(--accent);
   border-radius: 999px;
-  background: var(--surface-alt);
+  background: var(--accent-bg);
   color: var(--ink);
   font-size: var(--text-xs);
   font-weight: 600;
@@ -1326,6 +1366,7 @@ a.chat-key:hover {
   width: min(19rem, calc(100vw - 2rem));
   max-height: min(24rem, 60vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0.375rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-m);
@@ -1463,23 +1504,6 @@ a.chat-key:hover {
 
 .model-picker-option[aria-disabled] .model-picker-option-name {
   color: var(--muted);
-}
-
-/* The default for new chats, above the picks. */
-.picks-model-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.5rem;
-  padding: 0.25rem 0.25rem 0.25rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-m);
-  background: var(--surface);
-}
-
-.picks-model-bar-label {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 
 /* Briefing: a panel beside the conversation, over it on a narrow screen. */
@@ -1858,7 +1882,8 @@ a.chat-key:hover {
   }
 
   /* When there is no room for all, the name of the model is cut. */
-  .chat-composer .model-picker-control:last-child:not(:first-child) {
+  .chat-composer .model-picker-control:last-child:not(:first-child),
+  .new-chat-composer .model-picker-control:last-child:not(:first-child) {
     flex: none;
   }
 
@@ -1867,22 +1892,28 @@ a.chat-key:hover {
   }
 
   /* Without their arrows all three fit whole at 360 px. A fill says that they can be pressed. */
-  .chat-composer .model-picker {
+  .chat-composer .model-picker,
+  .new-chat-composer .model-picker {
     gap: 0;
   }
 
-  .chat-composer .model-picker-trigger {
+  .chat-composer .model-picker-trigger,
+  .new-chat-composer .model-picker-trigger {
+    min-width: 2.75rem;
+    justify-content: center;
     padding: 0 0.5rem;
     border: solid transparent;
     border-width: 0.375rem 0.1875rem;
     background: var(--surface-alt) padding-box;
   }
 
-  .chat-composer .permission-picker[data-level="full"] .model-picker-trigger {
+  .chat-composer .permission-picker[data-level="full"] .model-picker-trigger,
+  .new-chat-composer .permission-picker[data-level="full"] .model-picker-trigger {
     background: var(--full-bg) padding-box;
   }
 
-  .chat-composer .model-picker-trigger > .icon:last-child {
+  .chat-composer .model-picker-trigger > .icon:last-child,
+  .new-chat-composer .model-picker-trigger > .icon:last-child {
     display: none;
   }
 
@@ -1893,24 +1924,8 @@ a.chat-key:hover {
     bottom: calc(100% + 0.5rem);
   }
 
-  .new-chat-composer .chat-composer-bar {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  .new-chat-composer .model-picker {
-    order: -2;
-    max-width: calc(100% - 7.5rem);
-  }
-
-  .new-chat-composer .permission-picker {
-    order: -2;
-  }
-
-  .new-chat-composer .chat-composer-bar::before {
-    content: "";
-    order: -1;
-    flex-basis: 100%;
+  .new-chat-composer {
+    padding: 0.625rem 0.375rem 0.375rem;
   }
 
   .chat-briefing {
@@ -2011,6 +2026,10 @@ a.chat-key:hover {
 }
 
 @media (min-width: 641px) {
+  .new-chat:has(.new-project) {
+    padding-top: 1rem;
+  }
+
   .new-chat {
     padding-top: 18vh;
   }
@@ -2029,6 +2048,148 @@ a.chat-key:hover {
 
 .new-chat-send {
   margin-inline-start: auto;
+}
+
+/* Too narrow for one line, on a phone or beside the rail: the model and its effort have the
+   first, the file, the permission and Send the second. */
+@media (max-width: 799px) {
+  .new-chat-composer .chat-composer-bar {
+    position: relative;
+    flex-wrap: wrap;
+    row-gap: 0.125rem;
+  }
+
+  .new-chat-composer .model-picker {
+    order: -1;
+    flex: 1 0 100%;
+  }
+}
+
+/* A chat beside the rail has the same two lines. On a phone it has its own, above. */
+@media (min-width: 641px) and (max-width: 799px) {
+  .chat-composer .chat-composer-bar {
+    position: relative;
+    flex-wrap: wrap;
+  }
+
+  .chat-composer .model-picker {
+    order: -1;
+    flex: 1 0 100%;
+  }
+
+  /* The lists open from the edge of the box, so that none runs off the screen. */
+  .chat-composer-box .model-picker-control {
+    position: static;
+  }
+}
+
+@media (max-width: 799px), (pointer: coarse) {
+  .chat-composer-box .chat-attach-btn,
+  .chat-composer-box .chat-round {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .chat-composer-box .model-picker-trigger {
+    min-width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .new-chat-send {
+    min-height: 2.75rem;
+  }
+}
+
+.new-chat-full {
+  margin: 0.5rem 0 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.new-chat-unavailable {
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.new-chat-unavailable p {
+  margin: 0 0 0.5rem;
+}
+
+.new-chat-keys {
+  margin: 0.375rem 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+
+/* Where there is room, the project is chosen on the line of the heading. */
+@media (min-width: 800px) {
+  .new-chat {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: start;
+    align-items: start;
+    column-gap: 1.5rem;
+  }
+
+  .new-chat > .page-title {
+    grid-area: 1 / 1;
+    margin: 0;
+    line-height: 2.75rem;
+  }
+
+  .new-chat > form {
+    display: contents;
+  }
+
+  .new-chat > form > * {
+    grid-column: 1 / -1;
+  }
+
+  .new-chat > form > .project-choice {
+    grid-area: 1 / 2;
+  }
+
+  .new-chat .project-choice-line {
+    justify-content: flex-end;
+  }
+
+  /* A project being added needs the whole width, under the heading. */
+  .new-chat > form > .project-choice:has(> .new-project) {
+    grid-area: 2 / 1 / auto / -1;
+    margin-top: 1rem;
+  }
+
+  .new-chat .project-choice-line .text-field {
+    width: auto;
+    min-width: 11rem;
+    max-width: min(18rem, 100%);
+  }
+}
+
+/* The project is a detail beside the heading, not a second one. */
+.new-chat .project-choice-line {
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.new-chat .project-choice-line label {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* Smaller only with a mouse: under 16px a phone zooms, and a finger needs the height. */
+@media (min-width: 800px) and (pointer: fine) {
+  .new-chat .project-choice-line {
+    min-height: 2.75rem;
+  }
+
+  .new-chat .project-choice-line .text-field {
+    min-height: 2.25rem;
+    padding-block: 0.25rem;
+    font-size: var(--text-sm);
+  }
 }
 
 .new-chat .load-error {
@@ -2065,8 +2226,13 @@ a.chat-key:hover {
     flex-direction: column;
   }
 
-  .new-chat > form {
+  /* The heading stays with the form, at the bottom. */
+  .new-chat > .page-title {
     margin-top: auto;
+  }
+
+  .new-chat-keys {
+    display: none;
   }
 }
 
@@ -2099,4 +2265,96 @@ a.chat-key:hover {
 .pause-strip[data-kind="idle"] {
   background: var(--surface-alt);
   color: var(--muted);
+}
+
+/* Copy buttons, queue inspection, and approval countdown ------------------- */
+
+.chat-assistant-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+}
+
+.chat-copy-btn,
+.safe-md-copy,
+.chat-queue-clear {
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+@media (max-width: 799px), (pointer: coarse) {
+  .chat-copy-btn,
+  .safe-md-copy,
+  .chat-queue-clear,
+  .chat-queued {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+.chat-copy-btn:hover,
+.safe-md-copy:hover,
+.chat-queue-clear:hover {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.safe-md-code {
+  position: relative;
+}
+
+.safe-md-copy {
+  position: absolute;
+  top: 0.375rem;
+  right: 0.375rem;
+  z-index: 1;
+}
+
+button.chat-queued {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat-queue-panel {
+  margin-bottom: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface-alt);
+  font-size: 0.85rem;
+}
+
+.chat-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--muted);
+}
+
+.chat-queue-list {
+  margin: 0.375rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.chat-queue-list li {
+  margin: 0.125rem 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approval-expires {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
 }

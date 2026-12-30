@@ -197,6 +197,9 @@ export function openDatabase(dataDir: string, { fileMustExist = false } = {}): D
     }
     db.pragma("foreign_keys = ON");
     db.pragma("synchronous = NORMAL");
+    db.pragma("cache_size = -32000");
+    db.pragma("temp_store = MEMORY");
+    db.pragma("mmap_size = 67108864");
   } catch (error) {
     db.close();
     throw error;

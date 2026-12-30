@@ -225,24 +225,51 @@ export type AvailabilityService = Pick<IssueAvailability, "check" | "note">;
 
 export class IssueAvailability {
   private readonly kept = new Map<string, PickAvailability>();
-  /** One request to GitHub at a time: a second asker then finds the answers of the first. */
-  private queue: Promise<void> = Promise.resolve();
+  /** One request to GitHub at a time; interactive single-pick checks jump ahead of background list batches. */
+  private readonly interactiveQueue: (() => void)[] = [];
+  private readonly backgroundQueue: (() => void)[] = [];
+  private runningTask = false;
   private owner: { login: string; id: number; name: string } | undefined;
 
   constructor(private readonly options: AvailabilityOptions) {}
 
-  /** The state of some issues, none older than `maxAgeMs`. Never throws: `unknown` says why. */
-  async check(keys: readonly string[], maxAgeMs: number): Promise<PickAvailability[]> {
-    const work = this.queue.then(async () => {
-      const stale = [...new Map(keys.map((key) => [canonicalItemKey(key), key])).values()].filter(
-        (key) => !this.fresh(key, maxAgeMs),
-      );
-      for (let at = 0; at < stale.length; at += BATCH) {
-        await this.refresh(stale.slice(at, at + BATCH));
+  private runInTurn<T>(work: () => Promise<T>, priority: "interactive" | "background"): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const task = () => {
+        this.runningTask = true;
+        Promise.resolve()
+          .then(work)
+          .then(resolve, reject)
+          .finally(() => {
+            this.runningTask = false;
+            const next = this.interactiveQueue.shift() ?? this.backgroundQueue.shift();
+            if (next !== undefined) next();
+          });
+      };
+      if (!this.runningTask) {
+        task();
+      } else if (priority === "interactive") {
+        this.interactiveQueue.push(task);
+      } else {
+        this.backgroundQueue.push(task);
       }
     });
-    this.queue = work.catch(() => undefined);
-    await this.queue;
+  }
+
+  /** The state of some issues, none older than `maxAgeMs`. Never throws: `unknown` says why. */
+  async check(keys: readonly string[], maxAgeMs: number): Promise<PickAvailability[]> {
+    const priority =
+      keys.length <= 1 && maxAgeMs <= START_MAX_AGE_MS ? "interactive" : "background";
+    const unique = [...new Map(keys.map((key) => [canonicalItemKey(key), key])).values()];
+    for (let at = 0; at < unique.length; at += BATCH) {
+      const slice = unique.slice(at, at + BATCH);
+      await this.runInTurn(async () => {
+        const stale = slice.filter((key) => !this.fresh(key, maxAgeMs));
+        if (stale.length > 0) {
+          await this.refresh(stale);
+        }
+      }, priority);
+    }
     return keys.map((key) => {
       const kept = this.kept.get(canonicalItemKey(key));
       return kept === undefined

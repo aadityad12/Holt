@@ -76,6 +76,8 @@ export type ChatModelOption = z.infer<typeof chatModelOptionSchema>;
 /** Models grouped by a single chat-capable provider. */
 export const chatProviderModelsSchema = z.object({
   provider: z.string().refine((v) => CHAT_PROVIDER_NAME_RE.test(v)),
+  /** Underlying CLI driver kind, useful when `provider` is a custom account name. */
+  kind: z.enum(["claude", "codex", "gemini"]).optional(),
   label: z.string().min(1).max(80),
   models: z.array(chatModelOptionSchema),
   default_model: z.string().refine(isSafeModelName),
@@ -172,7 +174,16 @@ export const chatEventSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("error"), message: z.string() }),
   /** Short status line recorded by Holt, such as when a session begins on a target. */
-  z.strictObject({ type: z.literal("note"), text: z.string() }),
+  z.strictObject({
+    type: z.literal("note"),
+    text: z.string(),
+    /** The chat the note is about: a helper that was started, or the other end of `message`. */
+    session_id: z.string().max(40).optional(),
+    /** How that helper ended. Without it the note says that it was started. */
+    outcome: z.enum(["done", "failed", "stopped"]).optional(),
+    /** `text` was written by the agent of one chat to that of another, whose title this is. */
+    message: z.strictObject({ direction: z.enum(["in", "out"]), title: z.string() }).optional(),
+  }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;
 
@@ -223,6 +234,7 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     truncated: z.boolean().optional(),
     status: z.string(),
     queued_count: z.number().int().nonnegative(),
+    queued_messages: z.array(z.string().max(160)).max(50).optional(),
     /** The requests of the session and where each stands, so a card never shows a stale button. */
     approvals: z.array(approvalSchema).optional(),
     /** Live partial assistant output in progress, never stored in history. */
@@ -243,6 +255,12 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     text: z.string(),
     model: z.string().max(160).optional(),
   }),
+  /** Incremental suffix appended to the current partial assistant text; never stored. */
+  z.strictObject({
+    type: z.literal("stream_delta"),
+    delta: z.string(),
+    model: z.string().max(160).optional(),
+  }),
   /** Updated model/effort selection or refreshed provider model list. */
   z.strictObject({
     type: z.literal("model_state"),
@@ -258,6 +276,7 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("status"),
     state: z.string(),
     queued_count: z.number().int().nonnegative(),
+    queued_messages: z.array(z.string().max(160)).max(50).optional(),
   }),
   z.strictObject({ type: z.literal("error"), reason: z.string().max(100) }),
 ]);
@@ -267,6 +286,7 @@ export type ChatServerMessage = z.infer<typeof chatServerMessageSchema>;
 export const chatClientMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("user_message"), text: z.string().min(1) }),
   z.strictObject({ type: z.literal("cancel") }),
+  z.strictObject({ type: z.literal("clear_queue") }),
   z.strictObject({
     type: z.literal("set_model"),
     provider: z.string().refine((v) => CHAT_PROVIDER_NAME_RE.test(v)),

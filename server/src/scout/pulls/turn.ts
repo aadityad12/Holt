@@ -41,10 +41,6 @@ export function turnOf(facts: TurnFacts): Turn {
     since: null,
     asked: false,
   });
-  if (facts.draft) {
-    return state("you", "It is still a draft. Mark it as ready on GitHub when you want a review.");
-  }
-
   // Whatever the owner did last answers everything before it. What bots say is never a question.
   const answered = Math.max(
     ms(facts.committedAt),
@@ -61,6 +57,30 @@ export function turnOf(facts: TurnFacts): Turn {
       // An approval takes back what the same person wrote before it.
       !approvals.some((approval) => by !== null && approval.by === by && ms(approval.at) > ms(at)),
   );
+  if (facts.draft) {
+    const notes: string[] = [];
+    if (asks.length > 0) {
+      const change = asks.findLast(({ verdict }) => verdict === "changes");
+      const { by } = change ?? asks.reduce((a, b) => (ms(b.at) >= ms(a.at) ? b : a));
+      notes.push(
+        change === undefined ? `${name(by)} wrote to you` : `${name(by)} asked for changes`,
+      );
+    }
+    if (facts.failing.length > 0) {
+      const shown = facts.failing.slice(0, NAMED).join(", ");
+      const more = facts.failing.length - NAMED;
+      notes.push(
+        `${facts.failing.length === 1 ? "a check" : `${facts.failing.length} checks`} failed: ${shown}${more > 0 ? ` and ${more} more` : ""}`,
+      );
+    }
+    const detail = notes.length === 0 ? "" : ` (${notes.join("; ")})`;
+    return {
+      turn: "you",
+      reason: `It is still a draft${detail}. Mark it as ready on GitHub when you want a review.`,
+      since: asks.length > 0 ? asks.reduce((a, b) => (ms(b.at) < ms(a.at) ? b : a)).at : null,
+      asked: asks.length > 0,
+    };
+  }
   if (asks.length > 0) {
     const first = asks.reduce((a, b) => (ms(b.at) < ms(a.at) ? b : a));
     const change = asks.findLast(({ verdict }) => verdict === "changes");

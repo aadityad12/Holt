@@ -144,9 +144,24 @@ export function capSentences(text: string, maxSentences: number): string {
     .join(" ");
 }
 
+function clampSummaryFields(candidate: unknown): unknown {
+  if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) {
+    return candidate;
+  }
+  const obj = candidate as Record<string, unknown>;
+  if (
+    typeof obj["summary"] !== "string" ||
+    obj["summary"].trim().length <= INBOX_SUMMARY_MAX_CHARS
+  ) {
+    return candidate;
+  }
+  const capped = capSentences(obj["summary"], 3).slice(0, INBOX_SUMMARY_MAX_CHARS).trimEnd();
+  return { ...obj, summary: capped };
+}
+
 /**
  * Parses and strictly validates the model's summary JSON. Rejects malformed JSON,
- * missing fields, extra fields, unknown actions, and over-length values.
+ * missing fields, extra fields, and unknown actions while clamping slightly over-length text.
  */
 export function parseSummaryOutput(raw: string): InboxModelSummary {
   const trimmed = raw.trim();
@@ -163,7 +178,7 @@ export function parseSummaryOutput(raw: string): InboxModelSummary {
   }
 
   if (directCandidate !== undefined) {
-    const checked = inboxModelSummarySchema.safeParse(directCandidate);
+    const checked = inboxModelSummarySchema.safeParse(clampSummaryFields(directCandidate));
     if (!checked.success) {
       throw new SummaryParseError("summary reply did not match strict schema");
     }
@@ -174,7 +189,7 @@ export function parseSummaryOutput(raw: string): InboxModelSummary {
   let foundObject = false;
   for (const candidate of candidateObjects(trimmed)) {
     foundObject = true;
-    const checked = inboxModelSummarySchema.safeParse(candidate);
+    const checked = inboxModelSummarySchema.safeParse(clampSummaryFields(candidate));
     if (checked.success) {
       return normalizeSummary(checked.data);
     }

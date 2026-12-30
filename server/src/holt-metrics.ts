@@ -20,8 +20,8 @@ const VALID_ACTIONS: ReadonlySet<string> = new Set(ACT_CONTRACT.actions);
 const VALID_RESULTS: ReadonlySet<string> = new Set(AUDIT_RESULTS);
 const VALID_MODES: ReadonlySet<string> = new Set(SESSION_MODES);
 
-function safeUsageProvider(value: string): "claude" | "codex" | "unknown" {
-  return value === "claude" || value === "codex" ? value : "unknown";
+function safeUsageProvider(value: string): "claude" | "codex" | "gemini" | "unknown" {
+  return value === "claude" || value === "codex" || value === "gemini" ? value : "unknown";
 }
 
 export interface HoltMetricsSources {
