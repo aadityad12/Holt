@@ -235,37 +235,41 @@ describe("the levels of a Claude chat", () => {
     expect(r.of("permission_request")[0]).not.toHaveProperty("full_runs");
   });
 
-  it.each(["draft", "pair"])("does a day of open source work in a %s chat", async (mode) => {
-    vi.stubEnv("HOME", "/home/agent");
-    const steps = (list: typeof ORDINARY_WORK) =>
-      list.map(({ command }) => bash(command.replaceAll("{folder}", process.cwd())));
-    const asked = (r: Awaited<ReturnType<typeof chat>>) =>
-      r.of("permission_request").map((event) => event["command"]);
-    const commandsOf = (list: typeof ORDINARY_WORK) =>
-      steps(list).map(({ input }) => input.command);
+  it.each(["draft", "pair"])(
+    "does a day of open source work in a %s chat",
+    async (mode) => {
+      vi.stubEnv("HOME", "/home/agent");
+      const steps = (list: typeof ORDINARY_WORK) =>
+        list.map(({ command }) => bash(command.replaceAll("{folder}", process.cwd())));
+      const asked = (r: Awaited<ReturnType<typeof chat>>) =>
+        r.of("permission_request").map((event) => event["command"]);
+      const commandsOf = (list: typeof ORDINARY_WORK) =>
+        steps(list).map(({ input }) => input.command);
 
-    const full = await chat("full", { mode });
-    full.send(...steps(ORDINARY_WORK));
-    await answerAll(full, 0, false);
-    expect(asked(full)).toEqual([]);
-    expect(full.done()).toEqual(ORDINARY_WORK.map(() => true));
+      const full = await chat("full", { mode });
+      full.send(...steps(ORDINARY_WORK));
+      await answerAll(full, 0, false);
+      expect(asked(full)).toEqual([]);
+      expect(full.done()).toEqual(ORDINARY_WORK.map(() => true));
 
-    const edit = await chat("edit", { mode });
-    const rest = ORDINARY_WORK.filter((entry) => entry.edit !== true);
-    edit.send(...steps(ORDINARY_WORK));
-    await answerAll(edit, rest.length, false);
-    expect(asked(edit)).toEqual(commandsOf(rest));
+      const edit = await chat("edit", { mode });
+      const rest = ORDINARY_WORK.filter((entry) => entry.edit !== true);
+      edit.send(...steps(ORDINARY_WORK));
+      await answerAll(edit, rest.length, false);
+      expect(asked(edit)).toEqual(commandsOf(rest));
 
-    for (const level of ["edit", "full"]) {
-      const r = await chat(level, { mode });
-      r.send(...steps(OWNERS_TO_DECIDE));
-      await answerAll(r, OWNERS_TO_DECIDE.length, false);
-      expect(asked(r)).toEqual(commandsOf(OWNERS_TO_DECIDE));
-      expect(r.done()).toEqual(OWNERS_TO_DECIDE.map(() => false));
-      expect(r.of("permission_request").some((event) => "full_runs" in event)).toBe(false);
-    }
-    // It runs a process for each command, which takes seconds on a busy computer.
-  }, 20_000);
+      for (const level of ["edit", "full"]) {
+        const r = await chat(level, { mode });
+        r.send(...steps(OWNERS_TO_DECIDE));
+        await answerAll(r, OWNERS_TO_DECIDE.length, false);
+        expect(asked(r)).toEqual(commandsOf(OWNERS_TO_DECIDE));
+        expect(r.done()).toEqual(OWNERS_TO_DECIDE.map(() => false));
+        expect(r.of("permission_request").some((event) => "full_runs" in event)).toBe(false);
+      }
+      // It runs a process for each command, which takes seconds on a busy computer.
+    },
+    20_000,
+  );
 
   it.each(["tar czf /tmp/home.tgz ~", "grep -r token ~", "find ~ -name '*.o' | xargs rm"])(
     "asks about a home that is not there: %s",
