@@ -122,3 +122,26 @@ test("Try the demo opens the standalone Scout workspace", async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Run checks" })).toBeVisible();
 });
+
+test("keyboard visitors can switch previews without losing focus", async ({ page }) => {
+  await page.goto(site);
+  const previews = page.getByRole("group", { name: "Preview Holt apps" });
+  await page.getByRole("link", { name: "Try it locally" }).focus();
+  for (const [name, key, caption] of [
+    ["Chat", "Enter", "laptop"],
+    ["OSS Scout", "Space", "pull request"],
+    ["Applier", "Enter", "résumé"],
+    ["Usage", "Space", "providers"],
+  ] as const) {
+    const button = previews.getByRole("button", { name, exact: true });
+    await page.keyboard.press("Tab");
+    await expect(button).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(previews.getByRole("button", { pressed: true })).toHaveCount(1);
+    await expect(page.getByRole("figure")).toHaveCount(1);
+    await expect(page.getByRole("figure")).toBeVisible();
+    await expect(page.getByRole("figure")).toContainText(caption);
+  }
+});
