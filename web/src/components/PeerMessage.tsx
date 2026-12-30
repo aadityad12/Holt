@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import "./peer-message.css";
 
 type Note = Extract<ChatEvent, { type: "note" }>;
-export type PeerNote = Note & Required<Pick<Note, "session_id" | "message">>;
+export type PeerNote = Note & { session_id: string; message: NonNullable<Note["message"]> };
 
 export const isPeerNote = (event: ChatEvent): event is PeerNote =>
   event.type === "note" && event.message !== undefined && event.session_id !== undefined;
