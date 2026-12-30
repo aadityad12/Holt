@@ -1,6 +1,6 @@
 /** Scout's chats by the repository they work in. A chat without a repository is not Scout's. */
 import { pullKeyParts, type ProjectDto, type PullDto, type SessionDto } from "@holt/shared";
-import { isUnderWay, needsOwner } from "../components/SessionRow.js";
+import { inRail, isUnderWay, needsOwner } from "../components/SessionRow.js";
 import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
 
 export function repoOfSession(
@@ -91,7 +91,7 @@ export function groupByRepo({
   for (const repo of pinned) groupOf(repo).pinned = true;
   for (const session of [...sessions].sort((a, b) => b.started_at.localeCompare(a.started_at))) {
     const repo = repoOfSession(session);
-    if (repo === null) continue;
+    if (repo === null || !inRail(session)) continue;
     groupOf(repo).chats.push({
       id: session.id,
       to: sessionWorkPath(session),

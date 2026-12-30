@@ -36,7 +36,6 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Link } from "react-router-dom";
 import {
   ApiResponseError,
   postChatMessage,
@@ -55,6 +54,7 @@ import {
   useAttachments,
 } from "./AttachmentComposer.js";
 import { DiffView } from "./DiffView.js";
+import { HelperRow, isHelperNote } from "./HelperRow.js";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -158,14 +158,17 @@ type Tool = {
   use: Extract<ChatEvent, { type: "tool_use" }> | undefined;
   result: Extract<ChatEvent, { type: "tool_result" }> | undefined;
 };
-type Item = { kind: "event"; stored: StoredChatEvent } | Tool;
+/** `end` is the note that a helper ended, on the one that it was started. */
+type EventItem = { kind: "event"; stored: StoredChatEvent; end?: StoredChatEvent };
+type Item = EventItem | Tool;
 /** Tool calls that follow each other, with the thinking between them, are one run. */
-type Block = { kind: "event"; stored: StoredChatEvent } | { kind: "run"; parts: Item[] };
+type Block = EventItem | { kind: "run"; parts: Item[] };
 
 /** Joins each tool_result to the tool_use of the same id; the rest stay as they came. */
 export function toItems(events: readonly StoredChatEvent[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, Tool>();
+  const helpers = new Map<string, EventItem>();
   for (const stored of events) {
     const { event } = stored;
     if (event.type === "tool_use") {
@@ -178,6 +181,14 @@ export function toItems(events: readonly StoredChatEvent[]): Item[] {
         joined.result = event;
       } else {
         items.push({ kind: "tool", seq: stored.seq, use: undefined, result: event });
+      }
+    } else if (event.type === "note" && event.session_id !== undefined) {
+      const started = helpers.get(event.session_id);
+      if (started !== undefined) started.end = stored;
+      else {
+        const item: EventItem = { kind: "event", stored };
+        helpers.set(event.session_id, item);
+        items.push(item);
       }
     } else if (event.type !== "status") {
       items.push({ kind: "event", stored });
@@ -225,6 +236,10 @@ function parseInput(raw: string): Record<string, unknown> | undefined {
 function toolSummary(raw: string): string {
   const input = parseInput(raw);
   if (input !== undefined) {
+    if (Array.isArray(input["tasks"])) {
+      const tasks = input["tasks"] as ({ title?: unknown; task?: unknown } | null)[];
+      return oneLine(tasks.map((task) => String(task?.title ?? task?.task ?? "")).join(", "));
+    }
     for (const key of ["file_path", "path"]) {
       const value = input[key];
       if (typeof value === "string" && value !== "") return oneLine(shortPath(value));
@@ -237,9 +252,13 @@ function toolSummary(raw: string): string {
   return oneLine(raw);
 }
 
-/** `mcp__server__tool` reads as `server · tool`. */
+/** `mcp__server__tool` reads as `server · tool`, and Holt's own tool as what it does. */
 const toolName = (name: string): string =>
-  name.startsWith("mcp__") ? name.slice(5).split("__").join(" · ") : name;
+  name === "mcp__holt__delegate" || name === "delegate"
+    ? "Helpers"
+    : name.startsWith("mcp__")
+      ? name.slice(5).split("__").join(" · ")
+      : name;
 
 const ToolRow = memo(function ToolRow({ tool }: { tool: Tool }) {
   const [open, setOpen] = useState(false);
@@ -429,12 +448,6 @@ const EventRow = memo(function EventRow({
                 <code className="work-ended-cmd">{workEnded.command}</code> {workEnded.rest}
               </>
             )}
-            {event.session_id !== undefined && (
-              <>
-                {" "}
-                <Link to={`/work/${event.session_id}/chat`}>Open its chat</Link>
-              </>
-            )}
           </span>
         </div>
       );
@@ -582,6 +595,13 @@ const ChatHistoryList = memo(function ChatHistoryList({
       {blocks.map((block) =>
         block.kind === "run" ? (
           <Run key={seqOf(block.parts[0]!)} parts={block.parts} />
+        ) : isHelperNote(block.stored) ? (
+          <HelperRow
+            key={block.stored.seq}
+            start={block.stored}
+            end={block.end !== undefined && isHelperNote(block.end) ? block.end : undefined}
+            onUnauthorized={approvals.onUnauthorized}
+          />
         ) : (
           <EventRow
             key={block.stored.seq}

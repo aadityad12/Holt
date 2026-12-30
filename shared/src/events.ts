@@ -179,6 +179,8 @@ export const chatEventSchema = z.discriminatedUnion("type", [
     text: z.string(),
     /** The chat the note is about: a helper that was started. */
     session_id: z.string().max(40).optional(),
+    /** How that helper ended. Without it the note says that it was started. */
+    outcome: z.enum(["done", "failed", "stopped"]).optional(),
   }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;

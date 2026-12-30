@@ -17,6 +17,10 @@ export function needsOwner(session: Pick<SessionDto, "status" | "paused">): bool
   );
 }
 
+/** A helper is shown in the chat that started it, and beside the other chats only when it asks. */
+export const inRail = (session: Pick<SessionDto, "status" | "paused" | "parent_id">): boolean =>
+  session.parent_id == null || needsOwner(session);
+
 /** Whether it is under way: active, or paused, when its process may have ended meanwhile. */
 export function isUnderWay(session: Pick<SessionDto, "status" | "paused">): boolean {
   return session.paused != null || isActiveSessionStatus(session.status);

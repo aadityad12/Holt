@@ -104,6 +104,9 @@ const askSchema = z.strictObject({
 /** How the work of a helper came to its end. */
 type Ending = "done" | "gone" | Exclude<PauseReason, "restart">;
 
+/** What the owner sees of that. */
+type Outcome = "done" | "failed" | "stopped";
+
 const WHY: Readonly<Record<Exclude<Ending, "done">, string>> = {
   gone: "It was stopped before it was done.",
   approval: "It was stopped: it asked the owner for approval and nobody answered.",
@@ -125,7 +128,7 @@ export interface HelpersOptions {
   };
   chat: {
     events(id: string): StoredChatEvent[];
-    note(id: string, text: string, sessionId?: string): void;
+    note(id: string, text: string, about: { session_id: string; outcome?: Outcome }): void;
     setPermission(
       id: string,
       level: ChatPermission,
@@ -271,21 +274,25 @@ export class Helpers {
     const ended = new Promise<Ending>((resolve) => {
       this.working.set(id, { parent: parent.id, edits: task.can_edit === true, end: resolve });
     });
+    let outcome: Outcome = "failed";
     try {
       const name = this.options.models.nameOf(provider, resolved.choice.model);
-      chat.note(parent.id, `Helper on ${name}: ${title}`, id);
+      chat.note(parent.id, `Helper on ${name}: ${title}`, { session_id: id });
       const running = await sessions.runHelper(id);
       if (!running.ok) return refused(running.error);
       const ending = await ended;
       // Ended before its parent goes on, so that nothing of it still changes the folder.
       const stopped = await sessions.stop(id, SYSTEM, ending === "done" ? "done" : "stopped");
-      return this.answer(id, title, name, ending, {
+      const answer = this.answer(id, title, name, ending, {
         minutes: Math.max(1, Math.round((this.now() - started) / 60_000)),
         // 409: it is being ended already, by the owner or with its parent.
         runs: !stopped.ok && stopped.status !== 409,
       });
+      outcome = answer.outcome;
+      return answer;
     } finally {
       this.working.delete(id);
+      chat.note(parent.id, `Helper ${outcome}: ${title}`, { session_id: id, outcome });
     }
   }
 
@@ -299,7 +306,7 @@ export class Helpers {
     name: string,
     ending: Ending,
     { minutes, runs }: { minutes: number; runs: boolean },
-  ): HoltToolAnswer {
+  ): HoltToolAnswer & { outcome: Outcome } {
     const events = this.options.chat.events(id).map((stored) => stored.event);
     const last = events.findLast((event) => event.type === "assistant_text");
     const after = last === undefined ? events : events.slice(events.indexOf(last) + 1);
@@ -312,8 +319,10 @@ export class Helpers {
     else if (ending === "gone") why = WHY.gone;
     const { text, truncated } = truncateUtf8(last?.text ?? "", HELPER_ANSWER_MAX_BYTES);
     const marker = `holt-helper-${randomBytes(6).toString("hex")}`;
+    const ok = why === undefined && text !== "";
     return {
-      ok: why === undefined && text !== "",
+      ok,
+      outcome: ok ? "done" : stopped || ending !== "done" ? "stopped" : "failed",
       text: [
         `Helper "${title}" on ${name}, ${minutes} min.${why === undefined ? "" : ` ${why}`}`,
         ...(runs ? ["Holt could not end it, so it may still work in the folder."] : []),

@@ -679,12 +679,12 @@ export class ChatService implements ChatBackend {
   }
 
   /** A line of Holt's own in a chat, running or not; viewers of a running one see it at once. */
-  note(sessionId: string, text: string, about?: string): void {
-    const event: ChatEvent = {
-      type: "note",
-      text,
-      ...(about === undefined ? {} : { session_id: about }),
-    };
+  note(
+    sessionId: string,
+    text: string,
+    about: Pick<Extract<ChatEvent, { type: "note" }>, "session_id" | "outcome"> = {},
+  ): void {
+    const event: ChatEvent = { type: "note", text, ...about };
     const live = this.live.get(sessionId);
     if (live !== undefined && !live.dead) {
       this.record(live, event);

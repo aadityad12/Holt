@@ -162,6 +162,8 @@ describe("the chats by repository", () => {
       sessions: [
         session({ id: "holt-0000000a", status: "ended", started_at: "2026-12-22T00:00:00.000Z" }),
         session({ id: "holt-0000000b" }),
+        // It is shown in the chat that started it.
+        session({ id: "holt-0000000d", parent_id: "holt-0000000b" }),
         session({ id: "holt-0000000c", status: "waiting", key: "acme/widget#42", title: null }),
       ],
       pulls: [pull({ chats: ["holt-0000000a"] })],
