@@ -1,10 +1,10 @@
-/** Scout's own sidebar: the way back to Holt, a new chat, and the chats by repository. */
-import { currentLogo, type ProjectDto, type PullsResponse, type SessionDto } from "@holt/shared";
+/** Scout's sidebar: its pages, a new chat, and its chats by repository. */
+import type { ProjectDto, PullsResponse, SessionDto } from "@holt/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import {
-  BackIcon,
-  DashboardIcon,
+  IssueIcon,
+  PicksIcon,
   PinIcon,
   PlusIcon,
   RailIcon,
@@ -18,47 +18,27 @@ const PINS = "holt:scout:pins";
 /** Of the ended chats of one repository, before "Show more". */
 const ENDED_SHOWN = 4;
 
-export function ScoutTop({ closed }: { closed: boolean }) {
-  return (
-    <Link to="/" className="scout-back" aria-label="Back to Holt" title="Back to Holt">
-      <BackIcon />
-      <svg
-        aria-hidden="true"
-        height="22"
-        viewBox={closed ? "0 0 120 104" : "0 0 304 104"}
-        fillRule="evenodd"
-      >
-        <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
-        {closed ? null : (
-          <path
-            fill="currentColor"
-            transform="translate(136 0) skewX(-8)"
-            d={currentLogo.lettering}
-          />
-        )}
-      </svg>
-    </Link>
-  );
-}
-
 const STATE = { waiting: "Waiting for you", active: "Under way", ended: "Ended" };
 
 function ChatRow({ chat }: { chat: ScoutChat }) {
   return (
     <li>
-      <NavLink to={chat.to} className="scout-chat" title={chat.title}>
+      <NavLink to={chat.to} className="shell-row scout-chat" title={chat.title}>
         {chat.runningWork ? (
           <span className="scout-chat-work" title="A command is running">
             <WorkSpinner />
             <span className="visually-hidden">A command is running: </span>
           </span>
         ) : (
-          <span className="scout-chat-dot" data-state={chat.state}>
+          <>
+            {chat.state === "ended" ? null : (
+              <span className="shell-dot" data-state={chat.state} aria-hidden="true" />
+            )}
             <span className="visually-hidden">{STATE[chat.state]}: </span>
-          </span>
+          </>
         )}
         {chat.number === null ? null : <span className="scout-chat-number">#{chat.number}</span>}
-        <span className="scout-chat-title">{chat.title}</span>
+        <span className="shell-row-title">{chat.title}</span>
         {chat.replied ? <span className="scout-tag">Reply</span> : null}
       </NavLink>
     </li>
@@ -165,7 +145,7 @@ export function ScoutChats({
         });
   return (
     <>
-      <label className="scout-filter">
+      <label className="sidebar-search scout-filter">
         <SearchIcon />
         <span className="visually-hidden">Find a chat</span>
         <input
@@ -202,6 +182,7 @@ export function ScoutRail({
   projects,
   pulls,
   titles,
+  waiting,
   closed,
   floats,
   onClosed,
@@ -211,11 +192,14 @@ export function ScoutRail({
   projects: readonly ProjectDto[];
   pulls: PullsResponse | null;
   titles: ReadonlyMap<string, string>;
+  /** How many pull requests wait for the owner. */
+  waiting: number;
   closed: boolean;
   /** Open, it lies over the page, and goes away again by itself. */
   floats: boolean;
   onClosed: (closed: boolean) => void;
 }) {
+  const { pathname } = useLocation();
   const nav = useRef<HTMLElement>(null);
   // It slides from now on, but not into its place when it appears.
   const [settled, setSettled] = useState(false);
@@ -246,12 +230,13 @@ export function ScoutRail({
       document.removeEventListener("keydown", onKey);
     };
   }, [floats, closed]);
-  const mine = pulls?.pulls.filter(({ state, turn }) => state === "open" && turn === "you").length;
+  const onPulls = /^\/picks\/(sent|merged|pull\/.*)$/.test(pathname);
+  const label = closed ? "Show Scout sidebar" : "Hide Scout sidebar";
   return (
-    <nav
+    <aside
       ref={nav}
-      className="scout-rail"
-      aria-label="OSS Scout"
+      className="app-sidebar scout-rail"
+      aria-label="Scout"
       data-closed={closed}
       data-floats={floats}
       data-settled={settled}
@@ -259,37 +244,53 @@ export function ScoutRail({
         if (floats && (target as Element).closest("a") !== null) onClosed(true);
       }}
     >
-      <div className="scout-rail-head">
-        {closed ? null : <strong>OSS Scout</strong>}
+      <div className="sidebar-head">
+        {closed ? null : <strong className="sidebar-title">Scout</strong>}
         <button
           type="button"
-          className="scout-repo-btn"
+          className="sidebar-icon-btn"
           aria-expanded={!closed}
-          aria-label={closed ? "Show the chats" : "Hide the chats"}
-          title={closed ? "Show the chats" : "Hide the chats"}
+          aria-label={label}
+          title={closed ? "Show sidebar" : "Hide sidebar"}
           onClick={() => onClosed(!closed)}
         >
           <RailIcon />
         </button>
       </div>
-      <NavLink to="/picks" end className="scout-nav" title="Dashboard">
-        <DashboardIcon />
-        <span className={closed ? "visually-hidden" : undefined}>Dashboard</span>
-        {mine ? (
-          <span className="scout-count" title="Replies that wait for you">
-            {mine}
-            <span className="visually-hidden"> replies wait for you</span>
-          </span>
-        ) : null}
-      </NavLink>
-      <NavLink to="/picks/new" className="scout-nav" title="New chat">
-        <PlusIcon />
-        <span className={closed ? "visually-hidden" : undefined}>New chat</span>
-      </NavLink>
       {/* Kept while it is closed, with the place one had scrolled to. */}
-      <div className="scout-rail-chats" style={closed ? { visibility: "hidden" } : undefined}>
+      <div className="scout-rail-body" style={closed ? { visibility: "hidden" } : undefined}>
+        <NavLink to="/picks/new" className="sidebar-primary-btn">
+          <PlusIcon />
+          <span>New chat</span>
+        </NavLink>
+        <nav aria-label="Scout pages">
+          <ul className="sidebar-list">
+            <li>
+              <NavLink to="/picks" end className="shell-row">
+                <PicksIcon />
+                <span className="shell-row-title">Picks</span>
+              </NavLink>
+            </li>
+            <li>
+              <Link
+                to="/picks/sent"
+                className={onPulls ? "shell-row active" : "shell-row"}
+                aria-current={onPulls ? "page" : undefined}
+              >
+                <IssueIcon />
+                <span className="shell-row-title">Pull requests</span>
+                {waiting === 0 ? null : (
+                  <span className="scout-count" title="Waiting for you">
+                    {waiting}
+                    <span className="visually-hidden"> waiting for you</span>
+                  </span>
+                )}
+              </Link>
+            </li>
+          </ul>
+        </nav>
         <ScoutChats sessions={sessions} projects={projects} pulls={pulls} titles={titles} />
       </div>
-    </nav>
+    </aside>
   );
 }

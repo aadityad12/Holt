@@ -104,7 +104,7 @@ describe("work page clean up", () => {
     const server = serve();
     open();
     await confirmCleanup();
-    fireEvent.click(screen.getByRole("link", { name: "Work" }));
+    fireEvent.click(screen.getByRole("link", { name: "All work & projects" }));
     await server.reply(
       answer(200, {
         history: {
@@ -163,7 +163,7 @@ describe("work sessions list (/work)", () => {
     ...over,
   });
 
-  it("lists active sessions and up to 5 recent ended sessions with a History link and Work nav badge", async () => {
+  it("lists active sessions and up to 5 recent ended sessions with a History link, and counts who waits beside the app", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-01T00:02:15.000Z") });
     const activeTerminal = makeSession({
       id: "holt-1111aaaa",
@@ -215,10 +215,11 @@ describe("work sessions list (/work)", () => {
     );
     await act(() => vi.advanceTimersByTimeAsync(0));
 
-    // Work nav item displays the active-session count badge.
-    const nav = screen.getByRole("navigation", { name: "Primary" });
-    const workNav = within(nav).getByRole("link", { name: /Work/ });
-    expect(within(workNav).getByLabelText("2 active, 1 waiting for you").textContent).toBe("2");
+    // They are Scout's, so the count of the one that waits stands beside Scout.
+    const nav = screen.getByRole("navigation", { name: "Apps" });
+    const scout = within(nav).getByRole("link", { name: "Scout" });
+    expect(within(scout).getByLabelText("1 waiting for you").textContent).toBe("1");
+    expect(within(nav).getByRole("link", { name: "Chat" }).querySelector("span")).toBeNull();
 
     // The one waiting for the owner stands first, the other below it.
     const waitingSection = screen.getByRole("region", { name: "Waiting for you" });
@@ -251,7 +252,7 @@ describe("work sessions list (/work)", () => {
     ).toBe("/history");
   });
 
-  it("keeps the badge of a phone's Chats current on pages that do not list sessions", async () => {
+  it("keeps the badge of a phone's Chat current on pages that do not list sessions", async () => {
     stubPhone();
     vi.useFakeTimers({ now: Date.parse("2026-12-01T00:02:15.000Z") });
     let status = "running";
@@ -261,20 +262,20 @@ describe("work sessions list (/work)", () => {
         loadStatus={never}
         loadHistory={never}
         loadSessions={async () => ({
-          sessions: [makeSession({ status })],
+          sessions: [makeSession({ status, key: null, slug: null, repo: null })],
           providers: [],
           max_sessions: 3,
         })}
       />,
     );
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getByLabelText("1 active")).toBeTruthy();
+    expect(screen.queryByLabelText("1 waiting")).toBeNull();
     status = "waiting";
     await act(() => vi.advanceTimersByTimeAsync(15_000));
-    expect(screen.getByLabelText("1 active, 1 waiting for you")).toBeTruthy();
+    expect(screen.getByLabelText("1 waiting")).toBeTruthy();
   });
 
-  it("names sessions after the scout's headlines, in the list and in the rail", async () => {
+  it("names sessions after the scout's headlines, in the list and in the search", async () => {
     const scout = {
       generated_at: "2026-12-03T00:00:00Z",
       to_do: 1,
@@ -309,6 +310,7 @@ describe("work sessions list (/work)", () => {
         loadSessions={async () => ({
           sessions: [
             makeSession({ kind: "chat", status: "waiting" }),
+            makeSession({ id: "holt-4444dddd", key: null, slug: null, repo: null, title: "Notes" }),
             makeSession({ id: "holt-3333cccc", key: "x/y#2", slug: "x__y__2", status: "exited" }),
             makeSession({ id: "holt-2222bbbb", key: "x/y#1", slug: "x__y__1" }),
           ],
@@ -321,15 +323,22 @@ describe("work sessions list (/work)", () => {
     const row = await within(list).findByRole("link", { name: "Fix the crash" });
     expect(row.getAttribute("href")).toBe(`/work/${FIRST}/chat`);
     expect(list.textContent).toContain("o/r#7 · Claude");
-    const rail = screen.getByRole("list", { name: "Chats" });
+    // The sidebar of Chat has none of Scout's. The search has all, each with its app.
+    const sidebar = screen.getByRole("complementary", { name: "Chat" });
     expect(
-      within(rail)
-        .getAllByRole("link")
-        .map((link) => [link.textContent, link.getAttribute("href")]),
-    ).toEqual([
-      ["Fix the crash, waiting for you", `/work/${FIRST}/chat`],
-      ["x/y#1, running", "/work/holt-2222bbbb"],
-      ["x/y#2", "/work/holt-3333cccc"],
+      within(sidebar)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Notes, running"]);
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+    fireEvent.change(screen.getByRole("searchbox", { name: /^Jump to/ }), {
+      target: { value: "chats" },
+    });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Fix the crashScout",
+      "NotesChat",
+      "x/y#1Scout",
+      "x/y#2Scout",
     ]);
   });
 
@@ -344,9 +353,8 @@ describe("work sessions list (/work)", () => {
     );
     expect(await screen.findByRole("heading", { name: "No sessions yet" })).toBeTruthy();
     expect(within(screen.getByRole("main")).getByRole("link", { name: "Picks" })).toBeTruthy();
-    // No active badge when count is 0.
-    const nav = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(nav).getByRole("link", { name: "Work" }).querySelector(".nav-badge")).toBeNull();
+    // No badge when nothing waits.
+    expect(document.querySelector(".app-strip-badge")).toBeNull();
   });
 
   it("shows loading and error states when sessions cannot be loaded", async () => {

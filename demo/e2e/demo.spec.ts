@@ -57,7 +57,7 @@ const PAGES: [string, string][] = [
 test("every page of the navigation shows its made-up data", async ({ page }) => {
   const errors = watchErrors(page);
   await page.goto(demo.signInUrl);
-  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Apps" })).toBeVisible();
   await expect(page.getByRole("note", { name: /Demo/ })).toBeVisible();
   for (const [path, text] of PAGES) {
     await page.goto(`${demo.origin}${path}`);
@@ -118,15 +118,12 @@ test("another Host or Origin is refused", async ({ request }) => {
   expect(foreign.status()).toBe(403);
 });
 
-test("a pull request that waits leads from the home screen to a chat for the reply", async ({
-  page,
-}) => {
+test("a pull request that waits leads from Scout to a chat for the reply", async ({ page }) => {
   const errors = watchErrors(page);
   await page.goto(demo.signInUrl);
-  await page
-    .getByRole("region", { name: "Needs you" })
-    .getByRole("link", { name: "Serve tiles with a strong ETag" })
-    .click();
+  await page.getByRole("link", { name: "Scout", exact: true }).click();
+  await page.getByRole("link", { name: /^Pull requests/ }).click();
+  await page.getByRole("link", { name: "Serve tiles with a strong ETag", exact: true }).click();
   await page.getByRole("button", { name: "Draft a reply in a chat" }).click();
   await expect(page.getByRole("combobox", { name: "Project" })).toContainText("tilecraft");
   await expect(page.getByText("pull-request-401.txt")).toBeVisible();

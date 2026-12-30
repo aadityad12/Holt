@@ -70,11 +70,10 @@
 .walk-diff > * {
   flex: none;
 }
-.scout-repo .scout-chat {
+.scout-repo button.shell-row {
   width: 100%;
-  cursor: pointer;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  font-family: inherit;
+  text-align: left;
 }
 .walk-labels {
   display: flex;

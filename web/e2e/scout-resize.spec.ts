@@ -222,7 +222,7 @@ test("a splitter follows the pointer and the keys, and stops where a pane would 
   // From where it is, and not from the share that has no room here.
   const start = await x();
   await line.press("ArrowLeft");
-  expect(start - (await x())).toBeCloseTo(0.03 * 972, 0);
+  expect(start - (await x())).toBeCloseTo(0.03 * 928, 0);
 
   const from = await x();
   await page.getByRole("textbox", { name: "Message" }).focus();
@@ -237,7 +237,7 @@ test("a splitter follows the pointer and the keys, and stops where a pane would 
   await page.mouse.up();
   await expectAtLeast(page.locator(".chat-pane"), 300, 300);
   const kept = await page.evaluate(() => window.localStorage.getItem("holt:scout:bench"));
-  expect((JSON.parse(kept!) as { chatShare: number }).chatShare).toBeCloseTo(304 / 972, 2);
+  expect((JSON.parse(kept!) as { chatShare: number }).chatShare).toBeCloseTo(304 / 928, 2);
 });
 
 test("on a chat in a small window the chats open over the page", async ({ page }) => {
@@ -248,14 +248,14 @@ test("on a chat in a small window the chats open over the page", async ({ page }
   await resize(page, 1024);
   await expect(chats).toBeHidden();
   const place = await chat.boundingBox();
-  await page.getByRole("button", { name: "Show the chats" }).click();
+  await page.getByRole("button", { name: "Show Scout sidebar" }).click();
   await settled(page);
   await expect(chats).toBeVisible();
   expect(await chat.boundingBox()).toEqual(place);
   await page.keyboard.press("Escape");
   await expect(chats).toBeHidden();
 
-  await page.getByRole("button", { name: "Show the chats" }).click();
+  await page.getByRole("button", { name: "Show Scout sidebar" }).click();
   await page.locator(".context-pane").click();
   await expect(chats).toBeHidden();
 

@@ -7,7 +7,7 @@ import type { CSSProperties } from "react";
 export const IS_DEMO = import.meta.env.VITE_HOLT_DEMO === "1";
 
 const STYLE: CSSProperties = {
-  gridArea: "1 / 1 / 2 / 3",
+  gridArea: "1 / 1 / 2 / -1",
   flexShrink: 0,
   display: "flex",
   alignItems: "center",

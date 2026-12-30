@@ -6,46 +6,73 @@
  */
 
 /* --- Desktop Shell Grid --- */
+/* Rows: the label of the demo, the update banner, the page. */
 @media (min-width: 641px) {
   .app-shell--unified {
     display: grid;
-    grid-template: auto 1fr / 3.25rem minmax(0, 1fr);
+    grid-template: auto auto 1fr / 3.25rem minmax(0, 1fr);
     min-height: 100dvh;
   }
 
   .app-shell--unified[data-sidebar="open"] {
-    grid-template: auto 1fr / 3.25rem 15.5rem minmax(0, 1fr);
+    grid-template-columns: 3.25rem 15.5rem minmax(0, 1fr);
   }
 
   .app-shell--unified[data-sidebar="collapsed"] {
-    grid-template: auto 1fr / 3.25rem 2.75rem minmax(0, 1fr);
+    grid-template-columns: 3.25rem 2.75rem minmax(0, 1fr);
   }
 
   .app-shell--unified .update-banner {
-    grid-column: 1 / -1;
-    grid-row: 1;
+    grid-area: 2 / 1 / auto / -1;
+  }
+
+  .app-shell--unified .app-strip,
+  .app-shell--unified .app-sidebar {
+    position: sticky;
+    top: 0;
+    grid-row: 3;
+    height: 100dvh;
   }
 
   .app-shell--unified .app-strip {
     grid-column: 1;
-    grid-row: 2;
-    position: sticky;
-    top: 0;
-    height: 100dvh;
   }
 
-  .app-shell--unified .app-sidebar,
-  .app-shell--unified .scout-rail {
+  .app-shell--unified .app-sidebar {
     grid-column: 2;
-    grid-row: 2;
-    position: sticky;
-    top: 0;
-    height: 100dvh;
   }
 
   .app-shell--unified .main-content {
     grid-column: -2 / -1;
-    grid-row: 2;
+    grid-row: 3;
+  }
+
+  /* What stands above the page pushes the ends of the two below what is visible. */
+  .app-shell--unified:has(> [role="note"]) {
+    --above: 1.5625rem;
+  }
+
+  .app-shell--unified:has(> .update-banner) {
+    --above: 3rem;
+  }
+
+  .app-shell--unified:has(> [role="note"]):has(> .update-banner) {
+    --above: 4.5625rem;
+  }
+
+  .app-shell--unified:not(.app-shell--chat) :is(.app-strip, .app-sidebar) {
+    padding-bottom: calc(0.625rem + var(--above, 0rem));
+  }
+
+  /* A chat is as tall as what is visible, and nothing around it scrolls. */
+  .app-shell--unified.app-shell--chat {
+    min-height: 0;
+  }
+
+  .app-shell--chat :is(.app-strip, .app-sidebar) {
+    position: static;
+    height: auto;
+    min-height: 0;
   }
 }
 
@@ -58,6 +85,9 @@
   gap: 0.5rem;
   background: var(--bg);
   border-right: 1px solid var(--line);
+  /* A window can be lower than all of them. */
+  overflow-y: auto;
+  scrollbar-width: none;
   z-index: 25;
 }
 
@@ -75,6 +105,10 @@
 
 .app-strip-brand:hover {
   background: var(--surface-alt);
+}
+
+.app-strip > * {
+  flex: none;
 }
 
 .app-strip-group,
@@ -540,6 +574,16 @@
 }
 
 @media (max-width: 640px) {
+  .app-shell--unified {
+    /* With its line. What covers a page ends above it. */
+    --mobile-bar: calc(3.5rem + 1px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The bar on top has that room itself, and keeps it as the page scrolls. */
+  .app-shell--unified:has(> .mobile-topbar) {
+    padding-top: 0;
+  }
+
   .app-strip,
   .app-sidebar {
     display: none;
@@ -550,10 +594,11 @@
     top: 0;
     z-index: 20;
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
-    height: 3rem;
-    padding: 0 0.875rem;
+    min-height: calc(3rem + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 0.375rem 0 0.75rem;
     background: var(--bg);
     border-bottom: 1px solid var(--line);
   }
@@ -562,9 +607,32 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    min-height: 2.75rem;
     font-weight: 650;
     color: var(--ink);
     text-decoration: none;
+  }
+
+  .mobile-topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  /* As large as a finger, and no field makes the page zoom. */
+  :is(.mobile-topbar, .palette-dialog) .sidebar-icon-btn {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  :is(.mobile-sheet, .palette-dialog) :is(.shell-row, .palette-item, .theme-btn) {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .palette-input {
+    min-height: 2.75rem;
+    font-size: 1rem;
   }
 
   .mobile-bar {
@@ -673,8 +741,7 @@
   }
 
   .mobile-sheet-new {
-    height: 1.875rem;
-    font-size: var(--text-xs);
+    height: 2.75rem;
   }
 
   .mobile-sheet-footer {
@@ -691,7 +758,7 @@
   }
 }
 
-/* --- Scout Mobile Sub-Tabs (replaces ScoutBar without swapping bottom bar) --- */
+/* --- Scout's pages on a phone, as tabs under its name --- */
 .scout-subtabs {
   display: flex;
   align-items: center;
