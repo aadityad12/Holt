@@ -11,7 +11,9 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/build-release.sh"
+      - "deploy/setup.sh"
       - "deploy/get-holt.sh"
+      - "deploy/remote-setup.sh"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
   workflow_dispatch:
@@ -59,6 +61,7 @@ jobs:
           test "v$(cat "$app/RELEASE")" = "v$(node -p "require('$app/server/package.json').version")"
           test -x "$app/deploy/install.sh" && test -x "$app/deploy/upgrade.sh" && test -x "$app/deploy/uninstall.sh"
           test -x "$app/deploy/setup.sh"
+          "$app/deploy/setup.sh" --help
           test ! -e "$app/deploy/tests" && test ! -e "$app/.git"
           grep -q '<div id="root">' "$app/web/dist/index.html"
           run=$RUNNER_TEMP/run && mkdir -p "$run/data" "$run/credentials"

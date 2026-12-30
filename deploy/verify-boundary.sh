@@ -84,10 +84,13 @@ guard_hook_exit() {
   echo $?
 }
 
-sudo -v || {
-  echo "verify-boundary: needs sudo" >&2
+# On Ubuntu cloud images, sudo -v can demand a password even though the
+# login has NOPASSWD access. Confirm the identities used by the checks so
+# a failed sudo invocation cannot count as a successful access denial.
+if [[ $(sudo id -un) != root || $(as_agent id -un) != agent || $(as_holt id -un) != holt ]]; then
+  echo "verify-boundary: needs sudo access to root, agent and holt" >&2
   exit 1
-}
+fi
 
 # --- agent cannot reach holt's or owner's secrets ---------------------------
 expect_ok "/var/lib/holt exists" sudo test -d /var/lib/holt

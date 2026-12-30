@@ -37,6 +37,7 @@ test("a planted literal fails, by file and line, in every folder", () => {
     ["shared/src/x.ts", 'const origin = "https://box.tail0a1b2c.ts.net";'],
     ["agent-runner/x.mjs", 'const home = "/home/someone";'],
     ["agent-runner/y.mjs", 'const home = "/home/agent2";'],
+    ["deploy/setup.sh", "RELEASE_REPO=aadityad12/Holt-private"],
     ["deploy/files/tool", "OWNER=aadi"],
     ["deploy/provision.sh", "DATA_REPO=aadityad12/oss-scout"],
     ["deploy/systemd/holt.service", "# https://github.com/aadityad12/Holt"],
@@ -53,6 +54,7 @@ test("a planted literal fails, by file and line, in every folder", () => {
 
 test("upstream's addresses, the agent's home, tests, examples and docs pass", () => {
   const result = check({
+    "deploy/setup.sh": "RELEASE_REPO=aadityad12/Holt",
     "deploy/provision.sh": "OSS_SCOUT_REPO=aadityad12/oss-scout\nAGENT_HOME=/home/agent",
     "deploy/systemd/holt.service": "Documentation=https://github.com/aadityad12/Holt",
     "deploy/systemd/holt-chat.service": "BindPaths=/home/agent",
