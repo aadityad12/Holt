@@ -1,7 +1,6 @@
 # Helpers: an agent hands a task to another model
 
-Status: the engine is built, for 0.2.x. The interface comes after it: for now a line in the chat
-leads to each helper.
+Status: built, for 0.2.x.
 
 ## What it is
 
@@ -23,7 +22,9 @@ What differs from a chat the owner starts:
 - It works in the folder of its parent, and only while its parent waits for it.
 - It ends when its task is done. It is not continued.
 - It cannot start helpers.
-- It is in the lists of chats only while it works. Its parent leads to it at any time.
+- The chat that started it shows it: its task, its model, whether it works, waits for the owner or
+  is over, Stop while it works, and the way to its own chat. There is no page for helpers. The rail
+  has one only when it needs the owner, and Work lists it while it works.
 - It is cleaned up with its parent, never alone.
 
 ## How the agent asks

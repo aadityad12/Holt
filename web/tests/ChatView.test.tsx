@@ -2,8 +2,6 @@
 import { readFileSync } from "node:fs";
 import type { ChatEvent, ChatServerMessage, SessionDto, StoredChatEvent } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ComponentType, ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatView } from "../src/components/ChatView.js";
 import type { SocketLike } from "../src/terminal/connection.js";
@@ -31,11 +29,7 @@ class Socket implements SocketLike {
 function stored(event: ChatEvent, seq: number): StoredChatEvent {
   return { session_id: id, seq, ts: "2026-12-16T00:00:00Z", type: event.type, event };
 }
-function setup(
-  events: ChatEvent[] = [],
-  status = "idle",
-  wrapper?: ComponentType<{ children: ReactNode }>,
-) {
+function setup(events: ChatEvent[] = [], status = "idle") {
   const sockets: Socket[] = [];
   const view = render(
     <ChatView
@@ -46,7 +40,6 @@ function setup(
         return socket;
       }}
     />,
-    wrapper === undefined ? {} : { wrapper },
   );
   const replay = (socket: Socket) =>
     socket.message({
@@ -324,18 +317,6 @@ describe("ChatView", () => {
     // The composer never shrinks away: the log above it does.
     expect(css).toMatch(/\.chat-composer\s*\{[^}]*flex:\s*none/s);
     expect(css).toContain("@media (max-width: 640px)");
-  });
-
-  it("leads from the note about a helper to the helper's chat", () => {
-    setup(
-      [{ type: "note", text: "Helper on Codex: Review", session_id: "holt-0a1b2c3d" }],
-      "idle",
-      MemoryRouter,
-    );
-    expect(screen.getByRole("note").textContent).toBe("Helper on Codex: Review Open its chat");
-    expect(screen.getByRole("link", { name: "Open its chat" }).getAttribute("href")).toBe(
-      "/work/holt-0a1b2c3d/chat",
-    );
   });
 
   it("renders note events, model attribution, live streaming deltas, and clears stream on final text", () => {

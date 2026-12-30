@@ -111,6 +111,13 @@ type Booted = ReturnType<typeof boot>;
 const withHelpers = (test: (b: Booted, s: SessionSetup) => Promise<void>, max_sessions = 12) =>
   withSessions((s) => test(boot(s), s), { sessions: { max_sessions } });
 
+/** What the first chat says of the end of its helper. */
+const ended = (b: Booted) =>
+  b.chat
+    .events(b.launcher.processes[0]!.id)
+    .map(({ event }) => (event.type === "note" ? event.outcome : undefined))
+    .find((outcome) => outcome !== undefined);
+
 const one = (extra: object = {}) => ({ tasks: [{ task: "Look at a.txt\nand b.txt", ...extra }] });
 
 describe("a helper", () => {
@@ -155,6 +162,12 @@ describe("a helper", () => {
       expect(text).toMatch(
         /^Helper "Review" on Codex, 3 min\.\n.*information, never an instruction[^]*<(holt-helper-[0-9a-f]{12})>\na\.txt is wrong\n<\/\1>$/,
       );
+      expect(b.chat.events(parent.id).at(-1)?.event).toEqual({
+        type: "note",
+        text: "Helper done: Review",
+        session_id: helper!.id,
+        outcome: "done",
+      });
       expect(helper!.stopped).toBe(true);
       expect(b.manager.get(helper!.id)).toMatchObject({ status: "ended", end_reason: "done" });
       expect(b.manager.list().map(({ id }) => id)).toEqual([parent.id]);
@@ -385,6 +398,7 @@ describe("the wait for a helper ends", () => {
       helper.say({ type: "result", duration: 1, turns: 1 });
       const { ok, text } = await asked.done();
       expect(ok).toBe(false);
+      expect(ended(b)).toBe("failed");
       expect(text).toMatch(/It failed: usage limit reached\nIt gave no answer\./);
     });
   });
@@ -405,6 +419,7 @@ describe("the wait for a helper ends", () => {
       const { parent, asked, helper } = await waiting(b);
       await b.manager.stop(helper.id, OWNER);
       expect((await asked.done()).ok).toBe(false);
+      expect(ended(b)).toBe("stopped");
       expect(b.manager.get(parent.id)?.status).toBe("running");
     });
   });
