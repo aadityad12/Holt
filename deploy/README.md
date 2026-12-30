@@ -4,24 +4,52 @@ These scripts turn an Ubuntu 24.04 (or newer) box into a Holt host. They install
 the tools, create the two users that keep the agent away from your keys, and set
 up phone notifications.
 
-To install a release, use `install.sh` as [docs/install.md](../docs/install.md)
-says: it runs `provision.sh` and does the rest. This page is for a Holt set up
-from a checkout.
+For most installs, use the guided setup or `install.sh` as
+[docs/install.md](../docs/install.md) says. Both run `provision.sh` and do the
+rest. The manual steps on this page are for a Holt set up from a checkout.
 
-- `install.sh`, `upgrade.sh` and `uninstall.sh` install, upgrade (with a backup
-  and a rollback) and remove a release ([docs/install.md](../docs/install.md),
-  [docs/upgrade.md](../docs/upgrade.md)). `install-common.sh` is what they share.
-- `provision.sh` skips the LaTeX compiler when run with `HOLT_LATEX=no`
-  (`install.sh --no-latex`).
+## Which script
 
-- `provision.sh` sets everything up. Run it as root. It is safe to run again:
-  each step prints `changed`, `unchanged` or `skipped`.
-- `verify-boundary.sh` checks the result and prints PASS or FAIL per check.
-- `files/` holds the files that `provision.sh` installs.
-- `systemd/holt.service` is the unit for the Holt server. `provision.sh`
-  installs it and the `holt-admin` command but does not start the service. See
-  [docs/operations.md](../docs/operations.md) for installing the app, running,
-  checking and stopping it.
+| Script               | Run it                                   | What it does                                                                                                 |
+| -------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `setup.sh`           | `sudo deploy/setup.sh`                   | Guided setup from a release or a checkout: questions, install, provider sign-in, boundary checks, pairing    |
+| `get-holt.sh`        | `bash get-holt.sh`, on the host          | Downloads a release, checks its checksum and runs its `setup.sh`                                             |
+| `remote-setup.sh`    | `deploy/remote-setup.sh user@host`       | From a laptop: checks the host over SSH, puts a release or this source there and runs `setup.sh`             |
+| `install.sh`         | `sudo deploy/install.sh`, in a release   | Installs without the guided questions                                                                        |
+| `upgrade.sh`         | [docs/upgrade.md](../docs/upgrade.md)    | Upgrades a release, with a backup and a rollback                                                             |
+| `uninstall.sh`       | [docs/install.md](../docs/install.md)    | Removes Holt                                                                                                 |
+| `provision.sh`       | `sudo deploy/provision.sh`               | Users, tools, firewall and services. Safe to run again: each step prints `changed`, `unchanged` or `skipped` |
+| `verify-boundary.sh` | `deploy/verify-boundary.sh`, as yourself | Checks the result and prints PASS or FAIL per check                                                          |
+
+`install-common.sh` is what `setup.sh`, `install.sh`, `upgrade.sh` and
+`uninstall.sh` share. `files/` holds the files that `provision.sh` installs.
+`systemd/holt.service` is the unit for the Holt server. `provision.sh` installs it
+and the `holt-admin` command but does not start the service. See
+[docs/operations.md](../docs/operations.md) for installing the app, running,
+checking and stopping it.
+
+### Provisioning options
+
+To run some steps alone, name them:
+
+```bash
+sudo deploy/provision.sh --only packages,users,tailscale
+```
+
+The steps are `packages`, `unattended-upgrades`, `node`, `users`, `folders`,
+`tailscale`, `firewall`, `bwrap-apparmor`, `agentctl-bridge`, `codex-chat`,
+`gemini-chat`, `workspaces`, `holt-service`, `local-browser`, `latex`, `guard`,
+`claude-settings`, `agent-clis`, `tmux`, `owner-shell`, `publish`, `agent-skills`,
+`ntfy` and `ntfy-serve`. An unknown name stops before anything changes. `--only`
+does not work out what a step depends on.
+
+The firewall step has two environment switches. Put them after `sudo`:
+
+- `HOLT_FIREWALL_CONFIRMED=yes` turns the firewall on although an SSH connection
+  from outside your tailnet is open. Without it, the step is skipped in that case.
+  Check SSH over Tailscale first.
+- `HOLT_SKIP_FIREWALL=yes` leaves the step out. It does not turn off a firewall
+  that is on already.
 
 ## The two users
 
@@ -37,7 +65,13 @@ from a checkout.
 `project-create` and `folder-remove`) and the agent session commands (`start`, `stop`,
 `list`, `status`, `capture` and `attach`, see
 [docs/operations.md](../docs/operations.md), "Agent sessions"), and checks every
-argument itself.
+argument itself. It also has `provider-status <claude|codex|gemini>`, which asks
+the chat broker whether that CLI is signed in and prints only a state: `ready`,
+`signed_out`, `not_installed` or `unknown`. To run it by hand:
+
+```bash
+sudo -u agent /usr/local/libexec/holt/agentctl provider-status claude
+```
 
 Your own login user joins group `contrib`, so you can work in the same clones.
 Log out and back in once for that to take effect.
@@ -131,8 +165,10 @@ installed and does nothing for anyone without the rule), and removes the rule if
 it was there.
 
 Then run `deploy/verify-boundary.sh`, which checks that `agent` cannot reach the
-shell and that `holt` can run nothing else as you. Opening the shell needs a sign-in less than
-12 hours old and refuses a clone with git traps: see
+shell and that `holt` can run nothing else as you. Opening the shell needs a
+sign-in less than 12 hours old, from a code made on the box
+(`holt-admin pair`). A browser added from another browser is only as fresh as
+that one. The shell also refuses a clone with git traps: see
 [docs/operations.md](../docs/operations.md), "Owner shell".
 
 ## Publish
@@ -149,7 +185,13 @@ set in the config),
 
 ## LaTeX compiler
 
-`provision.sh` installs pdfLaTeX (about 580 MB from Ubuntu's TeX Live) and
+LaTeX is optional, as only Applier's resumes need it. A new install leaves it
+out, and a box that has it keeps it. Add it with `install.sh --latex` or
+`setup.sh --latex`, which also record the choice for upgrades. On a Holt set up
+from a checkout, use `sudo deploy/provision.sh --only latex`, or
+`HOLT_LATEX=yes`.
+
+It is pdfLaTeX (about 580 MB from Ubuntu's TeX Live) and
 `holt-latex.socket`. Each document is compiled in a sandbox of its own, with no
 network, no files of this machine and hard limits. Only `holt` can use it. See
 [docs/operations.md](../docs/operations.md), "LaTeX", for the limits and how to check a
@@ -162,8 +204,11 @@ for the design.
    `ssh minipc` from your laptop with Tailscale on). The firewall step blocks
    every connection that does not come through Tailscale, so an SSH session over
    your home network stops working for new connections. A keyboard and screen on
-   the box also work as a fallback. (Note: `ufw`'s default `before.rules` still
-   permits mDNS on UDP 5353 on the LAN; everything else is denied by default.)
+   the box also work as a fallback. `provision.sh` skips the firewall while an SSH
+   connection from outside the tailnet is open
+   ([provisioning options](#provisioning-options)). (Note: `ufw`'s default
+   `before.rules` still permits mDNS on UDP 5353 on the LAN; everything else is
+   denied by default.)
 2. In the [Tailscale admin page](https://login.tailscale.com/admin/dns), turn on
    **MagicDNS** and **HTTPS Certificates**. The ntfy step needs both.
 
@@ -175,13 +220,13 @@ for the design.
 # 1. Set everything up
 sudo deploy/provision.sh
 
-# 2. Confirm idempotency (every step should print "unchanged")
+# 2. Confirm idempotency (nothing should print "changed")
 sudo deploy/provision.sh
 
 # 3. Log the agent CLIs in, once each, as the agent user
 sudo -u agent -i
-claude    # follow the login prompts, then /exit
-codex     # follow the login prompts, then exit
+claude auth login
+codex login --device-auth
 exit
 ```
 
@@ -202,7 +247,7 @@ sudo tailscale up --operator=holt
 # 3. Second pass turns on the firewall and exposes ntfy over Tailscale HTTPS
 sudo deploy/provision.sh
 
-# 4. Confirm idempotency (every step should print "unchanged")
+# 4. Confirm idempotency (nothing should print "changed")
 sudo deploy/provision.sh
 ```
 
@@ -213,12 +258,29 @@ is set up (see "Holt over Tailscale").
 If `provision.sh` lists anything under "Needs your attention", fix it and run it
 again.
 
+### Gemini is optional
+
+`provision.sh` does not install the Antigravity CLI (`agy`), and in
+`server/config.example.toml` the `[providers.gemini]` table is commented out. To
+use Gemini:
+
+1. Install `agy` as `/opt/holt/agent-cli/bin/agy`, owned by `root` and not writable
+   by group or others, so that `agent` can run it but not change it.
+2. Sign in as `agent`: `sudo -u agent -i`, then `agy login --no-browser`.
+3. Uncomment `[providers.gemini]` in `/etc/holt/config.toml` and run
+   `sudo systemctl restart holt`.
+
+A config written before this change keeps its `[providers.gemini]` table. Without
+`agy`, **System → Providers** shows it as not installed; comment the table out to
+remove it.
+
 ## Holt over Tailscale
 
 Holt serves tailnet requests on the Unix socket `/run/holt/web.sock` (mode
 `0600`, owned by `holt`). Agent sessions use `/run/holt/agent.sock` for their
 hooks. `tailscaled` runs as root, so it can connect to the web socket and
-publish it on the tailnet:
+publish it on the tailnet. `install.sh` and `setup.sh` do this for you, unless
+something else already uses port 443 or Funnel is on. By hand:
 
 ```bash
 sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock
@@ -239,9 +301,11 @@ Tag every subnet router and exit node on your tailnet (for example
 announcing routes or allowed to carry more than its own addresses, because it
 can forward other hosts' traffic as itself.
 
-Then run `deploy/verify-boundary.sh`, and sign a browser in: `sudo -u holt holt-admin pair`, and open
-`https://<box>.<tailnet>.ts.net/pair`. See `docs/operations.md` for sessions,
-revocation and the on-box test checklist.
+Then run `deploy/verify-boundary.sh`, and sign a browser in:
+`sudo -u holt holt-admin pair --qr`, then scan the code or open
+`https://<box>.<tailnet>.ts.net/pair`. Pair further devices from **System →
+Devices** in that browser. See `docs/operations.md` for sessions, revocation and
+the on-box test checklist.
 
 ## Phone notifications (ntfy)
 

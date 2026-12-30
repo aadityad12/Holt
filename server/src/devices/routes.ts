@@ -24,7 +24,7 @@ import {
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import {
   listLiveSessions,
-  revokeSession,
+  revokeSessionTree,
   type SessionConnections,
   type SessionRow,
 } from "../auth/sessions.js";
@@ -142,10 +142,13 @@ export function registerDeviceRoutes(api: FastifyInstance, deps: DeviceRouteDepe
 
   api.delete<{ Params: { id: string } }>("/devices/:id", write, async (request, reply) => {
     const id = ID.test(request.params.id) ? Number(request.params.id) : 0;
-    if (id === 0 || !revokeSession(deps.db, id, now())) {
+    const revokedIds = id === 0 ? [] : revokeSessionTree(deps.db, id, now());
+    if (revokedIds.length === 0) {
       return reply.code(404).send({ error: "not_found" });
     }
-    deps.connections?.closeSession(id);
+    for (const revokedId of revokedIds) {
+      deps.connections?.closeSession(revokedId);
+    }
     // Like holt-admin revoke, the sign-out stands when this row cannot be written.
     deps.audit({
       actor: "owner",
@@ -153,7 +156,7 @@ export function registerDeviceRoutes(api: FastifyInstance, deps: DeviceRouteDepe
       result: "ok",
       peer: peerOf(request),
       target: `session:${id}`,
-      detail: { session_id: id, count: 1 },
+      detail: { session_id: id, count: revokedIds.length },
     });
     return { ok: true };
   });

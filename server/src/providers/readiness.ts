@@ -49,6 +49,7 @@ const PROBE_STATES: readonly ProviderReadinessState[] = [
   "ready",
   "signed_out",
   "not_installed",
+  "unsupported_account",
   "unknown",
 ];
 

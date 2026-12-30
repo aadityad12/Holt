@@ -13,6 +13,8 @@
 - [ ] Guide the owner through [pairing a phone](getting-started.md#4-pick-it-up-on-another-device) and reopening the same task.
 - [ ] Explain what failed and how to resume safely after an interrupted setup.
 
+The setup scripts and screens for these steps are built and tested with stand-ins, but are not in a release yet (0.2.2 does not have them). Nothing is checked off until it has been verified on real hardware as below.
+
 **How we'll verify it** — Ask someone new to start on a clean, supported Ubuntu host using only the public instructions. Watch where they get stuck, including how they recover from a missed prerequisite. Check off each step once verified.
 
 <!-- Keep the "Next release" heading stable for incoming links. When a release ships, record shipped changes in CHANGELOG.md, review unfinished items and replace the version, goal, checklist and verification plan here. -->

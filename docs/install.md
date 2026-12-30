@@ -1,19 +1,32 @@
 # Install Holt
 
-This experimental installer requires a [published release](https://github.com/aadityad12/Holt/releases) with a Linux archive and checksum. For a first install, follow [Getting started from source](getting-started.md).
+Holt is early software, and this installer is experimental. This page installs it
+on one Ubuntu machine that stays on, such as a mini PC, and lets you use it from
+your other devices over Tailscale. Holt needs no data repository of yours: OSS
+Scout, which finds GitHub issues for you, is optional, and needs its own data
+repository if you want it (see [Connect OSS Scout](#connect-oss-scout)).
 
-Holt is early software. This page installs it on one Ubuntu machine that stays
-on, such as a mini PC, and lets you use it from your other devices over
-Tailscale. Holt needs no data repository of yours: OSS Scout, which finds GitHub
-issues for you, is optional, and needs its own data repository if you want it
-(see [Connect OSS Scout](#connect-oss-scout)).
+There are two ways in:
+
+- **[Guided setup](#guided-setup)**, for a person at a terminal. It asks a few
+  questions, installs, and helps you sign in and pair.
+- **[`install.sh`](#run-installsh-yourself)**, the installer underneath, for when
+  you want each step under your own control or are scripting it.
+
+Both need a [published release](https://github.com/aadityad12/Holt/releases) with a
+Linux archive and checksum, or a source checkout on Ubuntu 24.04.
+
+> Releases up to 0.2.2 do not include the guided setup, and their `install.sh`
+> differs from what this page describes. Until a newer release is out, use
+> [a source build](getting-started.md#build-from-source-instead), or follow the
+> `docs/install.md` inside the release you downloaded.
 
 ## What you need
 
-- A machine with **Ubuntu 24.04 or newer**, x86-64, that you can use `sudo` on.
-  A fresh install is best: Holt adds two users, a firewall and several services.
-  8 GB of memory and 100 GB of disk are suggestions; the install itself takes
-  about 4 GB.
+- A machine with **Ubuntu 24.04 or newer**, x86-64, that you can use `sudo` on
+  from your own login user. A fresh install is best: Holt adds two users, a
+  firewall and several services. 4 GB of memory or more is better for agents that
+  build code. The install needs about 3.4 GB of free disk, or 4 GB with LaTeX.
 - A **Tailscale account** (free for personal use). Your laptop and phone join the
   same tailnet. In the [Tailscale admin page](https://login.tailscale.com/admin/dns),
   turn on **MagicDNS** and **HTTPS Certificates**.
@@ -21,13 +34,90 @@ issues for you, is optional, and needs its own data repository if you want it
   the installer adds a narrow AppArmor profile for `/usr/bin/bwrap` when Ubuntu
   does not ship one, so ChatGPT (Codex) chats and Arena runs work while keeping
   Ubuntu's system-wide user-namespace restriction on.
-- A keyboard and screen on the machine, or an SSH session over Tailscale. The
-  firewall closes every other way in, so an SSH session over your home network
-  stops working for new connections once Tailscale is up.
+- A keyboard and screen on the machine, or an SSH session. The firewall lets new
+  connections in through Tailscale only, so SSH over your home network stops
+  working for new connections once it is on. See [The firewall](#the-firewall).
 - The machine must be online during the install: it downloads Node.js,
   Tailscale, ntfy, the agent programs and Ubuntu packages.
 
-## 1. Download and check the release
+## Guided setup
+
+### On the machine
+
+As your own user:
+
+```bash
+curl -fsSLO https://github.com/aadityad12/Holt/releases/latest/download/get-holt.sh
+bash get-holt.sh
+```
+
+Save the file and then run it. `curl | bash` would leave setup unable to ask you
+anything. `get-holt.sh` downloads the release, checks it against its `.sha256`,
+unpacks it in a temporary folder and runs its `deploy/setup.sh` with `sudo`. It
+deletes the folder when setup ends.
+
+| `get-holt.sh` option  | What it does                                    |
+| --------------------- | ----------------------------------------------- |
+| `--version <version>` | Get that release, not the latest one            |
+| `--repo <owner/name>` | Get it from another GitHub repository           |
+| `--dir <folder>`      | Unpack there for the time of setup (`/var/tmp`) |
+| `--dry-run`           | Show what would be downloaded and run, and stop |
+| `--verify-only`       | Download and check the release, then delete it  |
+
+Other options go on to `setup.sh`, for example `bash get-holt.sh --latex`.
+
+The checksum shows that the file arrived whole and is the one on the releases
+page. It is not a signature: it cannot show who built the file. Holt has no
+signing keys yet.
+
+### From your laptop
+
+In a checkout of Holt on Linux or macOS:
+
+```bash
+deploy/remote-setup.sh you@machine
+deploy/remote-setup.sh you@machine -- --latex    # setup.sh options go after --
+```
+
+`you@machine` is your own user there, or a name from `~/.ssh/config`. The script
+uses your system's `ssh` and keys, checks the machine before it sends anything,
+and runs setup in your terminal. It downloads the latest release on the machine
+unless you choose one of these:
+
+- `--release <version>` for a particular release;
+- `--archive <holt-...-linux-x64.tar.gz>` to send a release file from your laptop;
+- `--from-source` to send this checkout and build it on the machine (Ubuntu 24.04
+  only). Files that git ignores are not sent.
+
+### From an unpacked release or a checkout
+
+```bash
+sudo ./holt-<version>-linux-x64/deploy/setup.sh   # an unpacked release
+sudo deploy/setup.sh                             # a checkout, Ubuntu 24.04
+```
+
+### What setup asks and does
+
+It checks the machine without changing it, shows its plan and waits for Enter.
+Then it signs the machine in to Tailscale if needed, confirms the login that may
+open Holt, checks for HTTPS certificates and turns on the
+[firewall](#the-firewall). The install then runs by itself. At the end it helps you
+sign in to Claude Code or Codex, offers `chmod 700` on your home folder if the
+agents can look into it, runs `verify-boundary.sh` and shows a pairing code with a
+QR code. It ends with a list of anything still to do.
+
+`setup.sh` takes `--tailscale-login`, `--owner`, `--latex`, `--no-latex`,
+`--scout`, `--owner-shell`, `--adopt` and `--yes`; `--help` explains each. `--yes`
+asks nothing and takes the default answers, which includes closing your home
+folder. It needs a machine that is signed in to Tailscale already, and leaves
+provider sign-in and pairing on the list for you.
+
+## Run `install.sh` yourself
+
+`install.sh` asks at most for your Tailscale login and never signs in to anything
+for you.
+
+### 1. Download and check the release
 
 On the machine, download `holt-<version>-linux-x64.tar.gz` and its `.sha256`
 from the [releases page](https://github.com/aadityad12/Holt/releases), into the
@@ -38,18 +128,17 @@ sha256sum --check holt-<version>-linux-x64.tar.gz.sha256
 tar -xzf holt-<version>-linux-x64.tar.gz
 ```
 
-The checksum shows that the file arrived whole and is the one on the releases
-page. It is not a signature: it cannot show who built the file. Holt has no
-signing keys yet.
-
-## 2. Run the installer
-
-Give it the login you sign in to Tailscale with. Only that login can sign in to
-Holt:
+### 2. Run the installer
 
 ```bash
-sudo ./holt-<version>-linux-x64/deploy/install.sh --tailscale-login you@example.com
+sudo ./holt-<version>-linux-x64/deploy/install.sh
 ```
+
+Only one Tailscale login may sign in to Holt. On a machine that is signed in to
+Tailscale, the installer finds that login and asks you to confirm it; without a
+terminal it uses it and says so. To name it yourself, or on a machine with a
+Tailscale tag (which belongs to no person), add
+`--tailscale-login you@example.com`.
 
 It takes 10 to 15 minutes the first time. Each step prints `changed`,
 `unchanged`, `skipped` or `needs you`. On a fresh machine it stops once, before
@@ -61,64 +150,61 @@ sudo ./holt-<version>-linux-x64/deploy/install.sh
 ```
 
 The second run picks up where the first stopped, turns on the firewall, writes
-`/etc/holt/config.toml`, starts Holt and runs `holt-admin check`. It ends with
+`/etc/holt/config.toml`, starts Holt, publishes it on your tailnet with
+`tailscale serve` on port 443 and runs `holt-admin check`. It ends with
 `Holt <version> is installed and running` and a short list of what is left.
 
-Running it again at any time changes nothing that is already right. If it stops
-with an error, it says what to fix; fix that and run the same command again.
-Ctrl-C is safe too: run it again to finish.
+It never replaces something else that already uses port 443, and never accepts
+Tailscale Funnel, which would open Holt to the internet. In either case, and when
+the tailnet has no HTTPS certificates, it reports `tailscale-serve needs you` and
+says what to do.
 
-Three parts are optional, each one flag:
+| Flag                             | What it does                                                                  |
+| -------------------------------- | ----------------------------------------------------------------------------- |
+| `--tailscale-login <login>`      | Who may sign in to Holt                                                       |
+| `--owner <user>`                 | Your login user on the machine (default: who ran `sudo`)                      |
+| `--origin <https://...>`         | The address you open Holt at (default: the machine's Tailscale name)          |
+| `--latex`                        | Add the LaTeX compiler (about 580 MB), for Applier's resumes                  |
+| `--no-latex`                     | Leave it out. The default on a new install; one that has it keeps it          |
+| `--owner-shell`                  | A browser terminal of your own user ([operations](operations.md#owner-shell)) |
+| `--scout <data> <branch> <tool>` | Connect OSS Scout ([below](#connect-oss-scout))                               |
+| `--adopt`                        | Manage a Holt that was [set up by hand](#a-holt-set-up-by-hand)               |
 
-- `--no-latex` leaves out the LaTeX compiler (about 580 MB). Only Applier's
-  resumes need it.
-- `--owner-shell` adds a terminal of your own login user in the browser, next to
-  the agent's. It is off without the flag; see
-  [operations.md, "Owner shell"](operations.md#owner-shell).
-- `--scout <data repo> <branch> <tool repo>` connects OSS Scout; see
-  [Connect OSS Scout](#connect-oss-scout).
+`sudo ./holt-<version>-linux-x64/deploy/install.sh --help` lists them too.
 
-`sudo ./holt-<version>-linux-x64/deploy/install.sh --help` lists every flag.
+### 3. The steps a script cannot do
 
-## 3. The steps a script cannot do
+Each of these needs you in a browser or at an account.
 
-Each of these needs you in a browser or at an account, so they stay manual.
-
-1. **Put Holt on your tailnet.** Holt listens only on a local socket, and
-   Tailscale publishes it to your devices, never to the internet:
-
-   ```bash
-   sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock
-   ```
-
-2. **Log the agents in**, once each, as the `agent` user. Each prints a link to
+1. **Log the agents in**, once each, as the `agent` user. Each prints a link to
    open in your browser:
 
    ```bash
    sudo -u agent -i
-   claude    # log in, then /exit
-   codex     # log in, then exit
+   claude auth login
+   codex login --device-auth
    exit
    ```
 
-3. **Sign your browser in.** On the machine:
+2. **Sign your browser in.** On the machine:
 
    ```bash
-   sudo -u holt holt-admin pair
+   sudo -u holt holt-admin pair --qr
    ```
 
-   On your laptop or phone, with Tailscale on, open the address it prints
-   (`https://<machine>.<tailnet>.ts.net/pair`) and enter the code within 5
-   minutes. Pair each device with a new code.
+   On your laptop or phone, with Tailscale on, scan the QR code or open the
+   address it prints (`https://<machine>.<tailnet>.ts.net/pair`) and enter the
+   code within 5 minutes. For more devices, use **System → Devices** in the
+   browser you just paired.
 
-4. **Close your home folder** to other users, if it is not already, so the
+3. **Close your home folder** to other users, if it is not already, so the
    `agent` user cannot read it. Ubuntu 24.04 makes new home folders `0750`:
 
    ```bash
    chmod 700 ~
    ```
 
-5. **Check the walls between the users:**
+4. **Check the walls between the users:**
 
    ```bash
    /opt/holt/app/deploy/verify-boundary.sh
@@ -130,6 +216,48 @@ Each of these needs you in a browser or at an account, so they stay manual.
 
 Phone alerts are optional: [deploy/README.md, "Phone notifications
 (ntfy)"](../deploy/README.md#phone-notifications-ntfy) sets up the ntfy app.
+
+## The firewall
+
+The firewall (`ufw`) lets new connections in through Tailscale only. Turning it on
+while you are connected over your home network would stop you from coming back, so
+the scripts do not do that without your word.
+
+- **Guided setup**, when you are connected from outside your tailnet, asks you to
+  open a second connection with `ssh you@<machine>.<tailnet>.ts.net` and goes on
+  when it sees it. You can also say that you have a keyboard and screen on the
+  machine, or skip the firewall. Over an SSH connection, it then turns the
+  firewall on for a 120-second trial and puts it back unless you confirm. With
+  `--yes` there is nobody to ask: it runs no trial, and skips the firewall when you
+  are connected from outside the tailnet unless `HOLT_FIREWALL_CONFIRMED=yes` is
+  set.
+- **`install.sh` and `provision.sh`** leave the firewall off while an SSH
+  connection from outside the tailnet is open, and say so. After you have checked
+  that SSH over Tailscale works, run:
+
+  ```bash
+  sudo HOLT_FIREWALL_CONFIRMED=yes /opt/holt/app/deploy/provision.sh --only firewall
+  ```
+
+- `HOLT_SKIP_FIREWALL=yes` (as `sudo HOLT_SKIP_FIREWALL=yes .../install.sh`)
+  leaves the step out. Your home network can then reach the services of the
+  machine. It does not turn off a firewall that is on already.
+
+## If an install is interrupted
+
+Run the same command again. Each step looks at what the machine has now and does
+only what is missing, so Ctrl-C, a dropped connection or a reboot do not need
+undoing. If a script stops with an error, fix what it names first.
+
+- Guided setup prints the command that continues it. Answers that are not saved
+  yet are asked again.
+- If it stopped during the firewall trial, the firewall goes back by itself within
+  120 seconds, and the next run asks afresh.
+- `remote-setup.sh` can be run again with the same arguments. Once the firewall is
+  on, use the machine's Tailscale name.
+
+These scripts install, and do not upgrade. For a machine that runs an older
+version, use [upgrade.sh](upgrade.md).
 
 ## Connect OSS Scout
 
@@ -149,6 +277,8 @@ job. Set those up as the oss-scout README says, then:
    sudo ./holt-<version>-linux-x64/deploy/install.sh --scout you/scout-data scout/data you/oss-scout
    ```
 
+   Guided setup takes the same `--scout` option.
+
    On a machine where Holt is already installed, the installer does not change
    your config: add the `[scout]` names with `sudoedit /etc/holt/config.toml`,
    then run the installer again. Until both token files exist, it says
@@ -159,7 +289,8 @@ job. Set those up as the oss-scout README says, then:
 It runs `deploy/provision.sh` from the release, which is what
 [deploy/README.md](../deploy/README.md) describes: the users `holt` and `agent`,
 Node.js, Tailscale, the firewall, ntfy, the guard hook, the pinned Claude Code and
-Codex, and the systemd units. Then it:
+Codex, and the systemd units. It does not install the Antigravity CLI for
+[Gemini](../deploy/README.md#gemini-is-optional). Then it:
 
 - copies the app to `/opt/holt/app` (root's, so Holt cannot change its own code);
 - writes `/etc/holt/config.toml` from the example in the release, with your
@@ -167,7 +298,8 @@ Codex, and the systemd units. Then it:
 - turns on `holt-backup.timer`, which copies the database to
   `/var/lib/holt/backups` every day and keeps the last 7
   ([upgrade.md](upgrade.md#back-up-and-restore));
-- starts `holt.service` and runs `sudo -u holt holt-admin check`;
+- starts `holt.service`, hands port 443 of your tailnet address to it with
+  `tailscale serve` and runs `sudo -u holt holt-admin check`;
 - writes `/etc/holt/install.conf`, its own record that it set this Holt up.
 
 No token is ever passed on a command line, printed or written anywhere but
@@ -205,8 +337,8 @@ tmux), the firewall rules and Tailscale's login.
 
 ## How this was tested
 
-On clean Ubuntu 24.04 virtual machines (2 CPUs, 3 GB of memory), following only
-this page: a fresh install to a running service and a passing `holt-admin check`,
+On clean Ubuntu 24.04 virtual machines (2 CPUs, 3 GB of memory), following the
+`install.sh` steps of this page as they were before the guided setup: a fresh install to a running service and a passing `holt-admin check`,
 a second run that changed nothing, Ctrl-C during provisioning followed by a
 second run that finished, the upgrade and failed-migration rollback of
 [upgrade.md](upgrade.md) (both with local browser access off and with
@@ -219,3 +351,9 @@ the server's tests use), and not against a real tailnet; the three
 `verify-boundary.sh` checks that need a real tailnet (`ufw`, `tailscale serve`,
 and the tailnet HTTPS probe) failed as expected, while the `bwrap` and Arena
 namespace checks passed with `kernel.apparmor_restrict_unprivileged_userns = 1`.
+
+The guided setup (`setup.sh`, `get-holt.sh`, `remote-setup.sh`), the automatic
+`tailscale serve` step and the firewall checks were added later. They are tested
+with stand-ins for the system commands (`deploy/tests/test_setup.py`,
+`deploy/tests/test_install.py`, `deploy/tests/test_deploy.py`). This page records
+no run of them on a real machine yet.

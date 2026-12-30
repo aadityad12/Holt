@@ -9054,7 +9054,8 @@ class FirewallProvisionTest(unittest.TestCase):
             'skipped() { STATUS=skipped; WARNINGS+=("$1"); }\n'
             "exec 3>&1\n"
             'ufw() { if [[ $1 == status ]]; then echo "$STUB_UFW"; else echo "ufw $*" >&3; fi; }\n'
-            + bash_functions(PROVISION, "tailnet_or_local", "ssh_non_tailnet_peers", "step_firewall")
+            + bash_functions(PROVISION, "tailnet_or_local", "ssh_connections", "tailscale0_addresses",
+                             "through_tailscale", "ssh_non_tailnet_peers", "step_firewall")
             + body
         )
 
@@ -9073,7 +9074,7 @@ class FirewallProvisionTest(unittest.TestCase):
     def peers(self, sockets: str | None, **env: str) -> list[str]:
         return self.run_bash(sockets, "ssh_non_tailnet_peers", **env)
 
-    def firewall(self, sockets: str, ufw: str, **env: str) -> list[str]:
+    def firewall(self, sockets: str | None, ufw: str, **env: str) -> list[str]:
         body = "step_firewall\necho \"status $STATUS\"\nfor w in \"${WARNINGS[@]}\"; do echo \"warning: $w\"; done\n"
         return self.run_bash(sockets, body, STUB_UFW=ufw, **env)
 
@@ -9120,7 +9121,7 @@ class FirewallProvisionTest(unittest.TestCase):
         lan = "192.168.1.20 51234 192.168.1.10 22"
         self.assertEqual(self.peers(None, SSH_CONNECTION=lan), ["192.168.1.20"])
         self.assertEqual(self.peers(None, SSH_CONNECTION="100.64.0.2 5 100.64.0.1 22"), [])
-        self.assertEqual(self.peers(None), [])
+        self.assertEqual(self.peers(None), ["unknown"])
         self.assertEqual(self.peers(self.TAILNET, SSH_CONNECTION=lan), [])
 
     def test_refuses_to_lock_out_a_connection_from_the_lan(self) -> None:
@@ -9132,6 +9133,18 @@ class FirewallProvisionTest(unittest.TestCase):
                 self.assertIn("192.168.1.20", lines[1])
                 self.assertIn("ssh sam@holt.example.ts.net", lines[1])
                 self.assertIn("HOLT_FIREWALL_CONFIRMED=yes", lines[1])
+
+    def test_refuses_when_it_cannot_tell_who_is_connected(self) -> None:
+        lines = self.firewall(None, self.OFF)
+        self.assertEqual(lines[0], "status skipped")
+        self.assertIn("it is unknown whether somebody is connected", lines[1])
+        self.assertEqual(len(lines), 2)
+        self.assertIn("ufw --force enable", self.firewall(None, self.OFF, HOLT_FIREWALL_CONFIRMED="yes"))
+
+    def test_a_tailnet_like_address_on_another_interface_is_not_the_tailnet(self) -> None:
+        ip = "ip() { echo '4: tailscale0    inet 100.64.0.1/32 scope global tailscale0'; }\n"
+        cgnat = 'ESTAB 0 0 100.70.0.10:22 100.70.0.20:51234 users:(("sshd",pid=1,fd=4))'
+        self.assertEqual(self.run_bash(f"{cgnat}\n{self.TAILNET}", ip + "ssh_non_tailnet_peers"), ["100.70.0.20"])
 
     def test_turns_on_when_confirmed_or_when_every_connection_is_from_the_tailnet(self) -> None:
         confirmed = self.firewall(self.LAN, self.OFF, HOLT_FIREWALL_CONFIRMED="yes")

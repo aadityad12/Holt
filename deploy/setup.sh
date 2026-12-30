@@ -26,8 +26,11 @@ DNS_PAGE=https://login.tailscale.com/admin/dns
 ROLLBACK_UNIT=holt-fw-rollback
 ROLLBACK_DIR=/run/holt-fw-rollback
 ROLLBACK_SECONDS=120
+# How long to wait for a rollback that the timer has started.
+ROLLBACK_WAIT_SECONDS=60
 # The question ends before the timer does, so a late answer cannot meet a rollback halfway.
 CONFIRM_SECONDS=100
+ROLLBACK_FAILED="the firewall could not be put back: look at 'sudo ufw status verbose'. Its settings from before are kept in $ROLLBACK_DIR"
 UFW_FILES=(/etc/ufw/ufw.conf /etc/ufw/user.rules /etc/ufw/user6.rules /etc/default/ufw)
 TAILNET_POLL_SECONDS=2
 
@@ -47,7 +50,8 @@ usage: sudo deploy/setup.sh [options]
   --yes                      ask nothing: take the default answers, and list at the end what
                              needs a person (model sign-in, pairing). The firewall is then not
                              turned on over an SSH connection from outside your tailnet, unless
-                             HOLT_FIREWALL_CONFIRMED=yes is set
+                             HOLT_FIREWALL_CONFIRMED=yes is set. HOLT_SKIP_FIREWALL=yes
+                             leaves the firewall out
   --resume-command <text>    the command to show for running this again (get-holt.sh and
                              remote-setup.sh set it)
   -h, --help                 this text
@@ -185,7 +189,7 @@ as_owner() {
 }
 
 # --- who is connected --------------------------------------------------------
-# The first two functions are provision.sh's, word for word (a test compares them), so
+# All but ssh_tailnet_peers are provision.sh's, word for word (a test compares them), so
 # that this script and step_firewall there never judge one connection differently.
 
 # tailnet_or_local ADDRESS: true for loopback and for the addresses Tailscale gives
@@ -197,33 +201,71 @@ tailnet_or_local() {
     $address =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+$ ]]
 }
 
+# ssh_connections: "LOCAL PEER" for each SSH connection to this machine now. Fails when
+# ss does not work.
+ssh_connections() {
+  local sockets
+  sockets=$(ss -Htnp 2>/dev/null) || return 1
+  # State Recv-Q Send-Q Local:Port Peer:Port users:(("sshd",...)). OpenSSH 9.8 and
+  # newer call the process of a session sshd-session.
+  awk '$1 == "ESTAB" && /\(\("sshd[^"]*"/ { print $4, $5 }' <<<"$sockets" |
+    sed -E 's/:[0-9]+( |$)/\1/g; s/[][]//g; s/%[^ ]*//g'
+}
+
+# The addresses of tailscale0, or nothing when they cannot be read.
+tailscale0_addresses() {
+  ip -o addr show dev tailscale0 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print tolower($4) }' || true
+}
+
+# through_tailscale LOCAL PEER OWN: true for a connection within this machine or over
+# Tailscale. A home network or a provider may use 100.64.0.0/10 as well, so the peer's
+# address alone proves nothing: this end must be one of OWN, tailscale0's addresses.
+through_tailscale() {
+  local here=${1,,}
+  here=${here#::ffff:}
+  tailnet_or_local "$2" || return 1
+  [[ -z $3 || $here =~ ^127\.[0-9.]+$ || $here == ::1 || $'\n'$3$'\n' == *$'\n'"$here"$'\n'* ]]
+}
+
+# Prints "unknown" when it cannot be told who is connected.
 ssh_non_tailnet_peers() {
-  local sockets peers peer
-  if sockets=$(ss -Htnp 2>/dev/null); then
-    # State Recv-Q Send-Q Local:Port Peer:Port users:(("sshd",...)). OpenSSH 9.8 and
-    # newer call the process of a session sshd-session.
-    peers=$(awk '$1 == "ESTAB" && /\(\("sshd[^"]*"/ { print $5 }' <<<"$sockets" |
-      sed -E 's/:[0-9]+$//; s/^\[//; s/\]//; s/%.*$//')
-  else
-    peers=${SSH_CONNECTION:-}
-    peers=${peers%% *}
+  local connections own here peer
+  if ! connections=$(ssh_connections); then
+    # Nothing to judge by is no proof that nobody is connected.
+    if [[ -z ${SSH_CONNECTION:-} ]]; then
+      echo unknown
+      return
+    fi
+    read -r peer _ here _ <<<"$SSH_CONNECTION" || true
+    connections="$here $peer"
   fi
-  while IFS= read -r peer; do
-    [[ -z $peer ]] || tailnet_or_local "$peer" || printf '%s\n' "$peer"
-  done <<<"$peers" | sort -u
+  own=$(tailscale0_addresses)
+  while read -r here peer; do
+    [[ -z $peer ]] || through_tailscale "$here" "$peer" "$own" || printf '%s\n' "$peer"
+  done <<<"$connections" | sort -u
 }
 
 # Prints each tailnet address that has an SSH connection to this machine now. Loopback
 # is no proof that anybody can get in, so it does not count.
 ssh_tailnet_peers() {
-  local peer
-  ss -Htnp 2>/dev/null | awk '$1 == "ESTAB" && /\(\("sshd[^"]*"/ { print $5 }' |
-    sed -E 's/:[0-9]+$//; s/^\[//; s/\]//; s/%.*$//' | sort -u |
-    while IFS= read -r peer; do
-      if [[ $peer != 127.* && $peer != ::1 && ${peer,,} != ::ffff:127.* ]] && tailnet_or_local "$peer"; then
-        printf '%s\n' "$peer"
-      fi
-    done
+  local connections own here peer
+  connections=$(ssh_connections) || return 0
+  own=$(tailscale0_addresses)
+  while read -r here peer; do
+    if [[ -n $peer && $peer != 127.* && $peer != ::1 && ${peer,,} != ::ffff:127.* ]] &&
+      through_tailscale "$here" "$peer" "$own"; then
+      printf '%s\n' "$peer"
+    fi
+  done <<<"$connections" | sort -u
+}
+
+# peers_text PEERS: the answer of ssh_non_tailnet_peers, for a sentence
+peers_text() {
+  if [[ $1 == unknown ]]; then
+    echo "an address that could not be read ('ss' does not work here)"
+  else
+    printf '%s\n' "$1"
+  fi
 }
 
 # --- preflight ---------------------------------------------------------------
@@ -346,7 +388,7 @@ stage_preflight() {
   check_port_443
   peers=$(ssh_non_tailnet_peers | paste -sd ' ')
   if [[ -n $peers ]]; then
-    report ssh "from $peers, which is not through Tailscale: the firewall step will ask you about it"
+    report ssh "from $(peers_text "$peers"), not known to be through Tailscale: the firewall step will ask you about it"
   elif [[ -n $(ssh_tailnet_peers) ]]; then
     report ssh "through Tailscale"
   else
@@ -519,8 +561,28 @@ ufw_closed() {
 
 rollback_pending() { systemctl is-active --quiet "$ROLLBACK_UNIT.timer" 2>/dev/null; }
 
+rollback_running() {
+  case $(systemctl is-active "$ROLLBACK_UNIT.service" 2>/dev/null || true) in
+  active | activating | deactivating | reloading) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# Stops the timer, and waits for a rollback that it has started already.
+stop_rollback_timer() {
+  local i
+  systemctl stop "$ROLLBACK_UNIT.timer" >/dev/null 2>&1 || ! rollback_pending || return 1
+  for ((i = 0; i < ROLLBACK_WAIT_SECONDS * 5; i++)); do
+    rollback_running || return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 # Copies ufw's settings and writes the script that puts them back. Every step is
 # checked by hand: the caller tests the result, which turns set -e off in here.
+# That script goes on after a step that fails, to restore what it can, but removes the
+# copies only when all of it worked. It gets its name last, so it is never half-written.
 write_rollback() {
   local file
   rm -rf "$ROLLBACK_DIR" || return 1
@@ -528,16 +590,39 @@ write_rollback() {
   {
     echo '#!/bin/bash'
     echo '# Written by deploy/setup.sh: puts the firewall back as it was.'
+    printf 'dir=%q\n' "$ROLLBACK_DIR"
+    cat <<'EOF'
+export LC_ALL=C
+# setup.sh and the timer may both run this. The second waits, and has nothing left to
+# do when the first one managed.
+[[ -d $dir ]] || exit 0
+exec 9<"$dir" && flock -w 60 9 || exit 1
+[[ -e $dir/rollback.sh ]] || exit 0
+: >"$dir/started"
+rc=0
+EOF
     # Off first, so that nothing is closed while the files are copied.
-    ((HAD_UFW)) || echo 'ufw --force disable'
+    ((HAD_UFW)) || echo 'ufw --force disable || rc=1'
     for file in "${UFW_FILES[@]}"; do
       [[ -f $file ]] || continue
       cp -p "$file" "$ROLLBACK_DIR/$(basename "$file")" || return 1
-      printf 'cp -p %q %q\n' "$ROLLBACK_DIR/$(basename "$file")" "$file"
+      printf 'cp -p %q %q || rc=1\n' "$ROLLBACK_DIR/$(basename "$file")" "$file"
     done
-    ((!HAD_UFW)) || echo 'ufw reload'
-  } >"$ROLLBACK_DIR/rollback.sh" || return 1
-  chmod 0700 "$ROLLBACK_DIR/rollback.sh"
+    if ((HAD_UFW)); then
+      echo 'want=active'
+      echo 'ufw reload || rc=1'
+    else
+      echo 'want=inactive'
+    fi
+    cat <<'EOF'
+grep -q "^Status: $want" <<<"$(ufw status)" || rc=1
+((rc)) || rm -rf "$dir" || rc=1
+((!rc)) || echo "the firewall was not fully put back: its settings from before are in $dir" >&2
+exit "$rc"
+EOF
+  } >"$ROLLBACK_DIR/rollback.new" || return 1
+  chmod 0700 "$ROLLBACK_DIR/rollback.new" || return 1
+  mv "$ROLLBACK_DIR/rollback.new" "$ROLLBACK_DIR/rollback.sh"
 }
 
 # The timer is systemd's, so it also runs when this script or its connection is gone.
@@ -551,20 +636,23 @@ arm_rollback() {
   ROLLBACK_ARMED=1
 }
 
-# Keeps the firewall. False when the timer was no longer there to stop.
+# Keeps the firewall. False when the timer was no longer there to stop, or had already
+# begun to undo it.
 cancel_rollback() {
   rollback_pending || return 1
-  systemctl stop "$ROLLBACK_UNIT.timer" || return 1
+  stop_rollback_timer || return 1
+  [[ -f $ROLLBACK_DIR/rollback.sh && ! -e $ROLLBACK_DIR/started ]] || return 1
   ROLLBACK_ARMED=0
   rm -rf "$ROLLBACK_DIR"
 }
 
-# The script first and the timer after: if this is cut off between, it only runs twice.
+# The script first and the timer after: if this is cut off between, or the script fails,
+# the timer still runs it again. The script's lock keeps the two apart.
 roll_back_now() {
   if [[ -f $ROLLBACK_DIR/rollback.sh ]]; then
     /bin/bash "$ROLLBACK_DIR/rollback.sh" >/dev/null || return 1
   fi
-  systemctl stop "$ROLLBACK_UNIT.timer" >/dev/null 2>&1 || true
+  stop_rollback_timer || return 1
   ROLLBACK_ARMED=0
   rm -rf "$ROLLBACK_DIR"
 }
@@ -578,15 +666,18 @@ skip_firewall() {
 # Waits for proof that the owner can come in without the home network. Sets
 # FIREWALL_CONFIRMED, or skips the firewall.
 wait_for_a_way_in() {
-  local peers=$1 answer dns status
+  local peers=$1 answer dns status who
+  who="You are connected over SSH from $peers, which is not through Tailscale."
+  [[ $peers != unknown ]] ||
+    who="Setup cannot tell whether you are connected over SSH, as 'ss' does not work here."
   dns=$(tailscale_field dns)
   cat <<EOF
 
 The firewall comes next. It lets new connections in through Tailscale only.
 
-You are connected over SSH from $peers, which is not through Tailscale. Once the
-firewall is on, a new connection from there is refused. So first check that you can
-get in the other way: on your laptop, with Tailscale on, open a second terminal and run
+$who Once the
+firewall is on, a new connection from outside Tailscale is refused. So first check that
+you can get in the other way: on your laptop, with Tailscale on, open a second terminal and run
 
     ssh $OWNER@${dns:-<the Tailscale name of this machine>}
 
@@ -632,10 +723,15 @@ turn_firewall_on() {
 
 stage_firewall() {
   local peers started left status=0 dns
-  # A run that was cut off may have left the timer. Put things back, then ask afresh.
-  if rollback_pending; then
+  # A run that was cut off may have left the timer, and a rollback that failed its copies
+  # of the settings. Put things back, then ask afresh.
+  if rollback_pending || [[ -f $ROLLBACK_DIR/rollback.sh ]]; then
     say "the last run did not get to confirm the firewall: putting it back as it was first"
-    roll_back_now || die "the firewall could not be put back: look at 'sudo ufw status verbose'"
+    roll_back_now || die "$ROLLBACK_FAILED"
+  fi
+  if [[ ${HOLT_SKIP_FIREWALL:-no} == yes ]]; then
+    skip_firewall "HOLT_SKIP_FIREWALL=yes was set"
+    return
   fi
   HAD_UFW=0
   if ufw_active; then HAD_UFW=1; fi
@@ -655,7 +751,7 @@ stage_firewall() {
       if [[ ${HOLT_FIREWALL_CONFIRMED:-no} == yes ]]; then
         FIREWALL_CONFIRMED=1
       else
-        skip_firewall "an SSH connection from $peers does not come through Tailscale"
+        skip_firewall "an SSH connection from $(peers_text "$peers") may not come through Tailscale"
         return
       fi
     else
@@ -678,7 +774,7 @@ stage_firewall() {
   fi
   started=$SECONDS
   if ! turn_firewall_on; then
-    roll_back_now || say "the firewall goes back to how it was within $ROLLBACK_SECONDS seconds" >&2
+    roll_back_now || say "$ROLLBACK_FAILED" >&2
     skip_firewall "it did not come on"
     return
   fi
@@ -700,7 +796,7 @@ EOF
     return
   fi
   echo
-  roll_back_now || die "the firewall could not be put back: look at 'sudo ufw status verbose'"
+  roll_back_now || die "$ROLLBACK_FAILED"
   say "the firewall is back as it was"
   skip_firewall "not confirmed"
 }
@@ -773,11 +869,11 @@ stage_install() {
 
 # --- one provider ------------------------------------------------------------
 
-# provider_state KIND: ready, signed_out, not_installed or unknown
+# provider_state KIND: ready, signed_out, not_installed, unsupported_account or unknown
 provider_state() {
   local answer state=''
   answer=$(runuser -u agent -- "$AGENTCTL" provider-status "$1" 2>/dev/null) || answer=''
-  [[ $answer =~ \"state\":\ *\"(ready|signed_out|not_installed|unknown)\" ]] && state=${BASH_REMATCH[1]}
+  [[ $answer =~ \"state\":\ *\"(ready|signed_out|not_installed|unsupported_account|unknown)\" ]] && state=${BASH_REMATCH[1]}
   printf '%s\n' "${state:-unknown}"
 }
 
@@ -819,6 +915,7 @@ stage_provider() {
         printf '✓ %s is already signed in\n' "$(provider_name "$kind")"
         ;;
       not_installed) printf '  %s is not installed\n' "$(provider_name "$kind")" ;;
+      unsupported_account) printf '  %s is signed in with an API key, and Holt needs a ChatGPT login\n' "$(provider_name "$kind")" ;;
       unknown) printf '  %s: Holt could not tell whether it is signed in\n' "$(provider_name "$kind")" ;;
       *) printf '  %s is not signed in\n' "$(provider_name "$kind")" ;;
       esac
@@ -848,6 +945,7 @@ stage_provider() {
     state=$(provider_state "$kind")
     case $state in
     ready) printf '✓ %s is ready\n' "$(provider_name "$kind")" ;;
+    unsupported_account) printf '%s is still signed in with an API key. Holt needs a ChatGPT login.\n' "$(provider_name "$kind")" ;;
     signed_out) printf '%s is still signed out. You can try again, or skip it for now.\n' "$(provider_name "$kind")" ;;
     *) printf 'Holt could not confirm the sign-in to %s (%s).\n' "$(provider_name "$kind")" "$state" ;;
     esac
@@ -918,8 +1016,13 @@ unreachable_because() {
     echo "Holt is not running yet: the lines of the install above say what it needs"
     return
   }
-  [[ $(serve_state "$(tailscale_field dns)") == holt ]] ||
-    echo "Holt is not on your tailnet yet. Turn on MagicDNS and HTTPS Certificates at $DNS_PAGE, and see that port 443 is free (tailscale serve status)"
+  local state
+  state=$(serve_state "$(tailscale_field dns)")
+  case $state in
+  holt) ;;
+  other*) echo "Port 443 of this machine is also used by something else: ${state#other }. Holt must be alone there, as everything on that address gets its session cookie. See tailscale serve status" ;;
+  *) echo "Holt is not on your tailnet yet. Turn on MagicDNS and HTTPS Certificates at $DNS_PAGE, and see that port 443 is free (tailscale serve status)" ;;
+  esac
 }
 
 pair_browser() {
@@ -974,7 +1077,7 @@ stage_finish() {
   heading "Last checks"
   close_home
   check_boundary
-  if [[ $FIREWALL == skipped ]]; then
+  if [[ $FIREWALL == skipped ]] && ! ufw_closed; then
     todo "The firewall is OFF, so your home network can reach the services of this machine. Turn it on by running this again"
   fi
   pair_browser

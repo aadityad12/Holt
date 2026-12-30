@@ -49,11 +49,15 @@ export function registerSetupRoutes(api: FastifyInstance, deps: SetupRouteDepend
       .prepare("SELECT dismissed_at, first_task_session_id FROM setup_state WHERE id = 1")
       .get() as SetupRow | undefined;
     const browsers = listLiveSessions(db, now()).filter((session) => session.scope === "full");
-    // A chat writes a `result` event when the agent ends a turn. One that failed has only `error`.
+    // A turn that failed, such as for an expired sign-in, ends with a `result` event as well:
+    // only a chat in which the agent also said something has worked.
     const answered = db
       .prepare(
-        "SELECT EXISTS (SELECT 1 FROM agent_sessions AS s WHERE s.kind = 'chat' AND EXISTS " +
-          "(SELECT 1 FROM chat_events AS e WHERE e.session_id = s.id AND e.type = 'result'))",
+        "SELECT EXISTS (SELECT 1 FROM agent_sessions AS s WHERE s.kind = 'chat' " +
+          "AND EXISTS (SELECT 1 FROM chat_events AS e " +
+          "WHERE e.session_id = s.id AND e.type = 'result') " +
+          "AND EXISTS (SELECT 1 FROM chat_events AS a " +
+          "WHERE a.session_id = s.id AND a.type = 'assistant_text'))",
       )
       .pluck()
       .get();

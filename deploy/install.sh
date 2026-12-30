@@ -161,6 +161,21 @@ ask_login() {
 
 # --- steps -------------------------------------------------------------------
 
+# Says early what step_tailscale_serve would find on port 443 after the long install.
+# It stops nothing: Holt can be installed first and put on the tailnet later.
+check_port_443() {
+  local state
+  tailscale_running || return 0
+  state=$(serve_state "$(tailscale_field dns)")
+  case $state in
+  funnel) state="open to the whole internet through Tailscale Funnel" ;;
+  other*) state="already in use by Tailscale: ${state#other }" ;;
+  *) return 0 ;;
+  esac
+  report "port 443" "needs you"
+  say "port 443 of this machine is $state. Holt must be alone there, so it is not put on your tailnet until that is gone (tailscale serve status)." >&2
+}
+
 step_preflight() {
   local found
   release_version "$RELEASE_DIR" >/dev/null ||
@@ -184,6 +199,7 @@ step_preflight() {
     need_space / "$mb" "Installing Holt and its tools"
     need_network
   fi
+  check_port_443
   report preflight ok
 }
 
@@ -473,7 +489,7 @@ serve_needs_you() {
 # Hands https://<this machine>.<tailnet>.ts.net to Holt's socket. What already uses
 # port 443 is never replaced, and Funnel, which is open to the internet, never accepted.
 step_tailscale_serve() {
-  local again="then run this again" dns_page=https://login.tailscale.com/admin/dns help state out
+  local again="then run this again" dns_page=https://login.tailscale.com/admin/dns help state out dns
   if ((CREDENTIALS_MISSING)) || ! systemctl is-active --quiet holt || [[ ! -S $WEB_SOCKET ]]; then
     report tailscale-serve "skipped (Holt is not running)"
     return
@@ -489,7 +505,8 @@ step_tailscale_serve() {
       "Upgrade Tailscale: sudo tailscale update, $again"
     return
   fi
-  state=$(serve_state "$(tailscale_field dns)")
+  dns=$(tailscale_field dns)
+  state=$(serve_state "$dns")
   case $state in
   holt)
     report tailscale-serve unchanged
@@ -502,8 +519,12 @@ step_tailscale_serve() {
     return
     ;;
   other*)
-    serve_needs_you "port 443 of this machine is already in use by Tailscale: ${state#other }. It was left as it is." \
-      "Free port 443, if you no longer need what is on it (tailscale serve status): sudo tailscale serve --https=443 off, $again"
+    local free_it="sudo tailscale serve --https=443 off"
+    # "off" only finds what is served under the name this machine has now.
+    [[ $state != "other https://"* || $state == "other https://$dns/"* ]] ||
+      free_it="sudo tailscale serve reset (it clears the other ports too)"
+    serve_needs_you "port 443 of this machine is already in use by Tailscale: ${state#other }. It was left as it is. Holt must be alone there, as everything on that address gets its session cookie." \
+      "Free port 443, if you no longer need what is on it (tailscale serve status): $free_it, $again"
     return
     ;;
   free) ;;

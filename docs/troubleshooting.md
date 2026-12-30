@@ -14,7 +14,79 @@ sudo -u holt holt-admin check       # one PASS, WARN, FAIL or SKIP line per chec
 [operations.md, "Check"](operations.md#check) explains each `check` line and its
 exit codes.
 
-## The installer
+## Setup and the installer
+
+`deploy/setup.sh`, `get-holt.sh`, `remote-setup.sh` and `install.sh` can all be run
+again. In the commands below, `/opt/holt/app/deploy/` exists once the app is
+installed; before that, use the `deploy/` folder you ran them from.
+
+### Setup or an install was interrupted
+
+Run the same command again. Guided setup prints it when it stops; from an
+installed machine, `sudo /opt/holt/app/deploy/setup.sh` also works. It checks what
+the machine has now and continues with what is missing. Nothing needs to be undone
+first.
+
+- **"setup is already running in another terminal".** Go on there, or stop it.
+- **Cut off during the firewall step.** A systemd timer puts the firewall back as
+  it was within 120 seconds, also when the connection is gone. The next run does
+  the same before it asks again. `systemctl list-timers holt-fw-rollback.timer`
+  shows a timer that is still waiting.
+- **The SSH connection of `remote-setup.sh` ended.** Run it again with the same
+  arguments. If the firewall is on by now, give the machine's Tailscale name.
+- **"run deploy/upgrade.sh".** Setup does not upgrade. Use
+  [upgrade.sh](upgrade.md).
+- **"is from before the guided setup".** That release has no `setup.sh`. Choose a
+  newer one, or [build from source](getting-started.md#build-from-source-instead).
+
+### The firewall was skipped
+
+The message names an SSH connection that "does not come through Tailscale", or
+setup says `firewall  skipped`. Turning the firewall on would have stopped that
+connection from being opened again. Until it is on, your home network can reach
+the services of the machine.
+
+1. On your laptop, with Tailscale on, open a new terminal and run
+   `ssh you@<machine>.<tailnet>.ts.net`. It must log you in. Keep it open.
+2. Then run setup again and follow the firewall step:
+
+   ```bash
+   sudo /opt/holt/app/deploy/setup.sh
+   ```
+
+   Or, without the guided questions and without a timed trial:
+
+   ```bash
+   sudo HOLT_FIREWALL_CONFIRMED=yes /opt/holt/app/deploy/provision.sh --only firewall
+   ```
+
+Setup looks for the connection in the sockets of OpenSSH (`sshd`). A session
+through Tailscale's own SSH feature does not show there, so setup keeps waiting:
+type `s`, and use the second command once you have checked that you can get in.
+
+**"not confirmed" after the trial.** Setup put the firewall back as it was. Check
+step 1, then run it again.
+
+### Port 443 is in use, or Funnel is on
+
+Holt is opened on port 443 of the machine's tailnet address. Setup and the
+installer never replace what is there, and never accept Tailscale Funnel, which
+opens a port to the whole internet. See what is there:
+
+```bash
+tailscale serve status
+tailscale funnel status
+```
+
+- **Something else is served on 443.** If you no longer need it, run
+  `sudo tailscale serve --https=443 off`, then setup or the installer again. If you
+  do need it, Holt needs a different machine.
+- **Funnel is on for 443.** Turn it off (`sudo tailscale funnel reset` turns off
+  every Funnel on the machine), check both status commands, then run setup again.
+- **"no HTTPS certificates".** Turn on **MagicDNS** and **HTTPS Certificates** in
+  the [Tailscale admin page](https://login.tailscale.com/admin/dns).
+
+### Messages from the installer
 
 **"this machine already has a Holt that install.sh did not set up".** A Holt
 from a checkout of the repository is on the machine, or files of one are left.
@@ -75,7 +147,40 @@ name is known`.** Tailscale is not logged in yet. Log in, run the installer agai
 (it turns the firewall on), and run `verify-boundary.sh` again.
 
 **The Holt web checks fail.** They need Holt running and `tailscale serve`
-publishing its socket ([install.md, step 3](install.md#3-the-steps-a-script-cannot-do)).
+publishing its socket (see [Port 443](#port-443-is-in-use-or-funnel-is-on), and
+`sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock`).
+
+## Providers
+
+**System → Providers** shows each chat provider, and **Check** asks again. Sign-in
+commands run on the host as the `agent` user:
+
+```bash
+sudo -u agent -i
+```
+
+| State                  | What to do                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------ |
+| **Sign in required**   | Run `claude auth login`, `codex login --device-auth` or `agy login --no-browser`, then press **Check** |
+| **Sign-in expired**    | A chat was refused for want of a sign-in. Sign in again with the same command, then press **Check**    |
+| **Not installed**      | For Claude Code or Codex, run `sudo /opt/holt/app/deploy/provision.sh`. For Gemini, see below          |
+| **Status unavailable** | Holt could not tell. A chat may still work. See below                                                  |
+
+**Gemini shows Not installed.** Holt does not install the Antigravity CLI. Either
+[install it](../deploy/README.md#gemini-is-optional), or comment out
+`[providers.gemini]` in `/etc/holt/config.toml` and restart Holt.
+
+**Status unavailable** is expected when a provider's command in the config is not
+the program Holt installed under `/opt/holt/agent-cli/bin`, or when that program or
+its folder is not `root`'s. It also appears after an app update without
+provisioning, as the chat broker is then older than the server: run
+`sudo /opt/holt/app/deploy/provision.sh`, then
+`sudo systemctl restart holt-chat holt` (this ends running chats). To see what the
+broker answers:
+
+```bash
+sudo -u agent /usr/local/libexec/holt/agentctl provider-status claude
+```
 
 ## Signing in
 
@@ -85,8 +190,35 @@ your tailnet, at exactly the address in `public_origin` of
 installer (`[owner] tailscale_login`). Run `tailscale serve status` on the
 machine: it must show `unix:/run/holt/web.sock` on port 443.
 
-**"That code did not work".** A code works once, for 5 minutes. Run
-`sudo -u holt holt-admin pair` again.
+**"This device uses another tailnet login".** Switch the Tailscale app on that
+device to the owner's account and load the page again.
+
+**"This connection comes through a subnet router or exit node".** Holt cannot tell
+who is behind such a device. Use another one, or stop it from offering routes and
+an exit node.
+
+**"That code did not work".** A code works once, for 5 minutes. Make a new one in
+**System → Devices**, or run `sudo -u holt holt-admin pair --qr` again. A code made
+in a browser also stops working when that browser is signed out, or when it makes a
+newer code.
+
+**A scanned code did not pair.** Scanning only fills in the form. Press **Pair**.
+
+**"This browser was added from another browser".** Only a browser paired with a
+code made on the host can add browsers. Use that browser, or run
+`sudo -u holt holt-admin pair --qr` on the host.
+
+**"Too many codes were made in the last hour".** A browser can make five codes an
+hour, cancelled and replaced ones included. Wait, or make one on the host.
+
+**"This browser may not add a device".** Its sign-in may have ended. Pair it
+again, then retry.
+
+**"Too many failed attempts".** Wait 10 minutes, then make a new code.
+
+**Owner shell or Publish says the sign-in is older than 12 hours.** Pairing from
+another browser does not renew it. Pair this browser with a code from
+`sudo -u holt holt-admin pair`.
 
 ## Upgrades
 

@@ -127,18 +127,49 @@ class ProviderStatusTest(unittest.TestCase):
         self.assertEqual((status, err), (0, ""))
         self.assertEqual(json.loads(out), {"ok": True, "state": "ready"})
 
-    def test_claude_is_signed_out_unless_it_says_it_is_logged_in(self):
-        for body in (
-            "print('{\"loggedIn\": false}')\nsys.exit(1)\n",
-            "print('{\"loggedIn\": false}')\n",
-            "print('{\"loggedIn\": \"true\"}')\n",
-            "print('[true]')\n",
-            "print('Logged in')\n",
-            "print('{\"loggedIn\": true}')\nsys.exit(1)\n",
+    def test_claude_is_what_its_answer_says(self):
+        for code in (0, 1):
+            for answer, state in (
+                ('{"loggedIn": true}', "ready"),
+                ('{"loggedIn": false}', "signed_out"),
+                # No clear answer must not take a provider away that may well work.
+                ('{"loggedIn": "true"}', "unknown"),
+                ('{"loggedIn": "false"}', "unknown"),
+                ('{"loggedIn": 0}', "unknown"),
+                ('{"loggedIn": null}', "unknown"),
+                ('{"email": "' + EMAIL + '"}', "unknown"),
+                ("[true]", "unknown"),
+                ("null", "unknown"),
+                ('{"loggedIn": fal', "unknown"),
+                ("Logged in", "unknown"),
+                ("", "unknown"),
+            ):
+                with self.subTest(code=code, answer=answer):
+                    self.cli("claude", f"print({answer!r})\nsys.exit({code})\n")
+                    self.assertEqual(self.state("claude"), state)
+
+    def test_an_exit_status_that_is_no_answer_is_unknown(self):
+        for kind in PROGRAMS:
+            for code in (2, 127):
+                with self.subTest(kind=kind, code=code):
+                    self.cli(kind, f"print('{{\"loggedIn\": false}}')\nsys.exit({code})\n")
+                    self.assertEqual(self.state(kind), "unknown")
+
+    def test_codex_with_an_api_key_is_an_unsupported_account(self):
+        for said, state in (
+            (f"Logged in using an API key - {TOKEN}", "unsupported_account"),
+            ("Logged in using ChatGPT", "ready"),
+            ("Logged in using ChatGPT (an API key is also set)", "ready"),
+            ("", "ready"),
         ):
-            with self.subTest(body=body):
-                self.cli("claude", body)
-                self.assertEqual(self.state("claude"), "signed_out")
+            # Codex answers on standard error.
+            for stream in ("stderr", "stdout"):
+                with self.subTest(said=said, stream=stream):
+                    self.cli("codex", f"print({said!r}, file=sys.{stream})\n")
+                    raw = self.says({"op": "provider_status", "kind": "codex"})
+                    self.assertEqual(raw, b'{"ok": true, "state": "' + state.encode() + b'"}\n')
+        self.cli("codex", "print('Not logged in: no API key', file=sys.stderr)\nsys.exit(1)\n")
+        self.assertEqual(self.state("codex"), "signed_out")
 
     def test_codex_and_gemini_answer_with_their_exit_status(self):
         for kind in ("codex", "gemini"):
@@ -217,6 +248,8 @@ class ProviderStatusTest(unittest.TestCase):
         self.cli("claude", "print('{\"loggedIn\": true}')\n" + flood)
         raw = self.says({"op": "provider_status", "kind": "claude"})
         self.assertEqual(raw, b'{"ok": true, "state": "unknown"}\n')
+        self.cli("codex", flood)
+        self.assertEqual(self.state("codex"), "unknown")
         self.cli("codex", flood + "sys.exit(1)\n")
         raw = self.says({"op": "provider_status", "kind": "codex"})
         self.assertEqual(raw, b'{"ok": true, "state": "signed_out"}\n')

@@ -20,6 +20,7 @@ import {
   createPairingCode,
   FULL_GRANT,
   PAIRING_CODE_TTL_MS,
+  PairingCodeLabelError,
   redeemPairingCode,
   type PairingGrant,
 } from "../src/auth/pairing.js";
@@ -27,11 +28,14 @@ import {
   liveSession,
   revokeAllSessions,
   revokeSession,
+  revokeSessionTree,
   SESSION_IDLE_MS,
   sessionSecretFromCookies,
   findSession,
   type SessionRow,
 } from "../src/auth/sessions.js";
+import { ChatModelRegistry } from "../src/chat/models.js";
+import { ChatService } from "../src/chat/service.js";
 import { runCli } from "../src/cli.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { registerDeviceRoutes } from "../src/devices/routes.js";
@@ -42,8 +46,12 @@ import { migrate } from "../src/migrate.js";
 import { OwnerShellChecks } from "../src/owner-shell/checks.js";
 import type { OwnerShellHub } from "../src/owner-shell/hub.js";
 import type { PublishContext, PublishService } from "../src/publish/service.js";
+import { ProviderReadinessService } from "../src/providers/readiness.js";
+import { loadProviders } from "../src/sessions/providers.js";
 import { registerSetupRoutes } from "../src/setup/routes.js";
+import { FakeChatLauncher } from "./chat-helpers.js";
 import { allowEveryone, createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
+import { FakeSink } from "./terminal-helpers.js";
 
 const ORIGIN = "https://holt.example.ts.net";
 const LOCAL_ORIGIN = "https://holt.internal:844";
@@ -419,6 +427,61 @@ describe("a code made in a browser", () => {
     });
   });
 
+  it("is refused for a usage device named like a pairing code, which is written nowhere", async () => {
+    await withRig(async (r) => {
+      const desk = await r.direct();
+      const live = createPairingCode(r.db, r.audit, "admin:test", {}, r.now()).code;
+      const everything = (): string =>
+        JSON.stringify([
+          r.db.prepare("SELECT * FROM audit").all(),
+          r.db.prepare("SELECT * FROM pairing_codes").all(),
+          r.db.prepare("SELECT * FROM sessions").all(),
+        ]);
+      const before = everything();
+      for (const label of [
+        // The shape of a code, which another server may have made.
+        "7K3M-Q9XD-4HTA",
+        "7k3m-q9xd-4hta",
+        "7K3M.Q9XD.4HTA",
+        "7K3MQ9XD4HTA",
+        // With look-alike letters.
+        "7K3M-Q9XD-OILA",
+        // A code of this one, in any spelling and inside a longer name.
+        live,
+        `laptop-${live}`,
+        `a_${live
+          .toLowerCase()
+          .match(/.{1,3}/g)
+          ?.join(".")}`,
+      ]) {
+        const refused = await r.send("POST", "/api/devices/pairing-codes", desk.cookie, {
+          scope: "usage:push",
+          label,
+        });
+        expect(refused.statusCode, label).toBe(400);
+        expect(refused.json(), label).toEqual({ error: "invalid_label" });
+        expect(
+          () =>
+            createPairingCode(r.db, r.audit, "admin:test", {}, r.now(), {
+              scope: "usage:push",
+              deviceLabel: label,
+            }),
+          label,
+        ).toThrow(PairingCodeLabelError);
+      }
+      expect(everything()).toBe(before);
+
+      // Ordinary names are not codes, also when they have twelve letters and digits.
+      for (const label of ["laptop", "macbook-pro-14", "work-mac-mini-2024"]) {
+        const grant: PairingGrant = { scope: "usage:push", deviceLabel: label };
+        expect(
+          createPairingCode(r.db, r.audit, "admin:test", {}, r.now(), grant).code,
+        ).toBeTruthy();
+        expect(make(r, desk, grant).ok, label).toBe(true);
+      }
+    });
+  });
+
   it("can be cancelled by its issuer alone", async () => {
     await withRig(async (r) => {
       const desk = await r.direct();
@@ -542,6 +605,62 @@ describe("the device routes", () => {
     });
   });
 
+  it("sign out every device added from the one that is signed out, and their codes", async () => {
+    await withRig(async (r) => {
+      const desk = await r.direct();
+      const other = await r.direct("other");
+      const phone = await r.viaBrowser(other);
+      const pushCode = async (issuer: Paired, label: string): Promise<string> => {
+        const made = await r.send("POST", "/api/devices/pairing-codes", issuer.cookie, {
+          scope: "usage:push",
+          label,
+        });
+        expect(made.statusCode).toBe(201);
+        return createdPairingCodeSchema.parse(made.json()).code;
+      };
+      expect((await r.redeem(await pushCode(phone, "laptop"))).statusCode).toBe(200);
+      const laptop = r.db.prepare("SELECT max(id) FROM sessions").pluck().get() as number;
+      const unused = await pushCode(phone, "second-laptop");
+      const kept = await r.viaBrowser(desk, "tablet");
+
+      const closed: string[] = [];
+      const connections = sessionConnectionsOf(r.app);
+      for (const [name, id] of [
+        ["desk", desk.session.id],
+        ["tablet", kept.session.id],
+        ["other", other.session.id],
+        ["phone", phone.session.id],
+        ["laptop", laptop],
+      ] as const) {
+        connections.track(id, { close: () => closed.push(name) });
+      }
+
+      const url = `/api/devices/${other.session.id}`;
+      expect((await r.send("DELETE", url, desk.cookie)).json()).toEqual({ ok: true });
+      expect(closed).toEqual(["other", "phone", "laptop"]);
+      for (const id of [other.session.id, phone.session.id, laptop]) {
+        expect(liveSession(r.db, id, r.now())).toBeUndefined();
+      }
+      expect((await r.send("GET", "/api/devices", phone.cookie)).statusCode).toBe(401);
+      expect(
+        r.db.prepare("SELECT count(*) FROM pairing_codes WHERE used_at IS NULL").pluck().get(),
+      ).toBe(0);
+      expect((await r.redeem(unused)).statusCode).toBe(401);
+      const [row, ...more] = r.rows("session.revoke");
+      expect(more).toEqual([]);
+      expect(JSON.parse(row?.detail ?? "")).toEqual({ session_id: other.session.id, count: 3 });
+
+      // The one that signed it out, and what was added from that, stay.
+      for (const { cookie } of [desk, kept]) {
+        expect((await r.send("GET", "/api/devices", cookie)).statusCode).toBe(200);
+      }
+      expect(revokeSessionTree(r.db, other.session.id, r.now())).toEqual([]);
+      // Signing out an added device leaves the one it was added from.
+      expect(revokeSessionTree(r.db, kept.session.id, r.now())).toEqual([kept.session.id]);
+      expect(liveSession(r.db, desk.session.id, r.now())).toBeDefined();
+    });
+  });
+
   const EVERY_ROUTE = [
     ["GET", "/api/devices"],
     ["POST", "/api/devices/pairing-codes"],
@@ -570,6 +689,14 @@ describe("the device routes", () => {
 });
 
 describe("the setup routes", () => {
+  function insertChat(db: Db): void {
+    db.prepare(
+      "INSERT INTO agent_sessions (id, mode, provider, tmux_name, status, dir, started_at, " +
+        "started_by, kind, title, start_request_id) " +
+        "VALUES (?, 'draft', 'claude', ?, 'running', '/tmp/x', ?, 'owner', 'chat', 'First', 'r1')",
+    ).run(CHAT, CHAT, iso(START));
+  }
+
   it("derive the state from the database and the config", async () => {
     await withRig(async (r) => {
       const desk = await r.direct();
@@ -593,21 +720,103 @@ describe("the setup routes", () => {
       revokeSession(r.db, phone.session.id, r.now());
       expect((await read()).has_paired_second_device).toBe(false);
 
-      r.db
-        .prepare(
-          "INSERT INTO agent_sessions (id, mode, provider, tmux_name, status, dir, started_at, " +
-            "started_by, kind, title, start_request_id) " +
-            "VALUES (?, 'draft', 'claude', ?, 'running', '/tmp/x', ?, 'owner', 'chat', 'First', 'r1')",
-        )
-        .run(CHAT, CHAT, iso(START));
+      insertChat(r.db);
       const event = r.db.prepare(
         "INSERT INTO chat_events (session_id, seq, ts, type, payload) VALUES (?, ?, ?, ?, '{}')",
       );
       event.run(CHAT, 1, iso(START), "user_message");
       event.run(CHAT, 2, iso(START), "error");
       expect((await read()).has_completed_chat).toBe(false);
+      // A turn that failed ends with a result too.
       event.run(CHAT, 3, iso(START), "result");
+      expect((await read()).has_completed_chat).toBe(false);
+      event.run(CHAT, 4, iso(START), "assistant_text");
+      event.run(CHAT, 5, iso(START), "result");
       expect((await read()).has_completed_chat).toBe(true);
+    });
+  });
+
+  it("do not count a turn that failed for its sign-in, which stays expired until one works", async () => {
+    await withRig(async (r) => {
+      const { cookie } = await r.direct();
+      insertChat(r.db);
+      const providers = loadProviders({
+        claude: { argv: ["claude"], prompt: "", supports_read_only: true, read_only_args: [] },
+      });
+      const models = new ChatModelRegistry(r.db, providers);
+      const readiness = new ProviderReadinessService({
+        providers,
+        models,
+        probe: async () => "ready",
+        now: r.now,
+      });
+      const launcher = new FakeChatLauncher();
+      const chat = new ChatService({
+        db: r.db,
+        launcher,
+        audit: r.audit,
+        models,
+        providerReadiness: readiness,
+        sessions: {
+          get: (id) => ({ id, kind: "chat", status: "running" }) as never,
+          attachViewer: async () => ({ ok: true, session: { id: CHAT } as never }),
+          detachViewer: () => undefined,
+        },
+      });
+      await chat.start({
+        id: CHAT,
+        dir: "/tmp/x",
+        mode: "draft",
+        permission: "edit",
+        command: "claude",
+        args: [],
+        env: {},
+      });
+      const opened = await chat.open({
+        sessionId: CHAT,
+        sink: new FakeSink(),
+        deviceLabel: "desk",
+        peer: "",
+      });
+      if (!opened.ok) throw new Error("not opened");
+      const proc = launcher.last;
+      /** One turn, ended the way the runners end one. */
+      const turn = (event: object): void => {
+        const before = proc.sent("user_message").length;
+        opened.viewer.message({ type: "user_message", text: "Hello" });
+        expect(proc.sent("user_message")).toHaveLength(before + 1);
+        proc.say(event);
+        proc.say({ type: "status", state: "idle" });
+        proc.say({ type: "result", duration: 1, turns: 1 });
+      };
+      const state = async () => ({
+        claude: (await readiness.list())[0]?.state,
+        completed: setupStatusSchema.parse((await r.send("GET", "/api/setup", cookie)).json())
+          .has_completed_chat,
+      });
+      const signedOut = {
+        type: "error",
+        message: "Claude is not signed in on this server. Sign in once as the agent user.",
+      };
+      const answer = { type: "assistant_text", text: "Hello." };
+
+      turn(signedOut);
+      expect(chat.events(CHAT).map((event) => event.type)).toEqual(
+        expect.arrayContaining(["error", "result"]),
+      );
+      expect(await state()).toEqual({ claude: "sign_in_expired", completed: false });
+      // Still so after a second one, and the turn after it is judged on its own.
+      turn(signedOut);
+      expect(await state()).toEqual({ claude: "sign_in_expired", completed: false });
+      turn(answer);
+      expect(await state()).toEqual({ claude: "ready", completed: true });
+
+      // A failure that no result followed does not weigh on the next turn.
+      proc.say(signedOut);
+      expect((await state()).claude).toBe("sign_in_expired");
+      turn(answer);
+      expect((await state()).claude).toBe("ready");
+      await chat.stop(CHAT);
     });
   });
 
@@ -680,6 +889,7 @@ describe("/pair.js with a scanned code", () => {
       device_label: label,
     };
     const location = {
+      origin: ORIGIN,
       pathname: "/pair",
       search: options.search ?? "",
       hash: options.hash ?? "",
@@ -702,6 +912,7 @@ describe("/pair.js with a scanned code", () => {
       },
       navigator: { userAgent: options.userAgent ?? "", maxTouchPoints: options.touch ?? 0 },
       document: { getElementById: (id: string) => elements[id] ?? null },
+      URL,
       URLSearchParams,
       FormData: class {
         get(name: string): string {
@@ -759,6 +970,49 @@ describe("/pair.js with a scanned code", () => {
     expect(page.location.assigned).toEqual([`/${kept}`]);
   });
 
+  it.each([
+    ["/work", "/work"],
+    ["/work?tab=files&q=a%20b", "/work?tab=files&q=a%20b"],
+    ["/work/../inbox", "/inbox"],
+    ["/sessions/holt-1#code=SECRET", "/sessions/holt-1"],
+    // A browser drops the tab, which makes this "//evil.example".
+    ["/\t/evil.example", "/"],
+    ["/%09/evil.example", "/"],
+    ["/\n/evil.example", "/"],
+    ["/%0d%0a/evil.example", "/"],
+    ["/%7f/evil.example", "/"],
+    ["/\u0000/evil.example", "/"],
+    ["//evil.example", "/"],
+    ["/\\evil.example", "/"],
+    // Ours as written, but its path alone is "//evil.example".
+    ["/.//evil.example", "/"],
+    ["/%2e//evil.example", "/"],
+    ["/x/..//evil.example", "/"],
+    ["https://evil.example/", "/"],
+    ["javascript:alert(1)", "/"],
+    ["work", "/"],
+    ["/%zz", "/"],
+    ["/pair", "/"],
+    ["/x/../pair?next=/work", "/"],
+    ["", "/"],
+  ])("goes from next=%j to %s", async (next, expected) => {
+    const page = open({
+      hash: `#code=${CODE}&tab=1`,
+      search: `?next=${encodeURIComponent(next)}`,
+    });
+    await page.fire("submit");
+    expect(page.location.assigned).toEqual([`${expected}#tab=1`]);
+    expect(new URL(page.location.assigned[0] ?? "", ORIGIN).origin).toBe(ORIGIN);
+  });
+
+  it("refuses a next that is written with a percent-encoded tab in the address", async () => {
+    for (const search of ["?next=/%09/evil.example", "?next=/%2509/evil.example"]) {
+      const page = open({ hash: `#code=${CODE}`, search });
+      await page.fire("submit");
+      expect(page.location.assigned).toEqual(["/"]);
+    }
+  });
+
   it("does nothing to an address without a code", async () => {
     for (const hash of ["", "#approval-ap_1", "#barcode=1", "#code"]) {
       const page = open({ hash, userAgent: "iPhone" });
@@ -806,7 +1060,7 @@ describe("/pair.js with a scanned code", () => {
 });
 
 describe("holt-admin pair --qr", () => {
-  function prepared(): NodeJS.ProcessEnv {
+  function prepared(origin: string): NodeJS.ProcessEnv {
     const root = makeTempDir();
     const db = openDatabase(root);
     migrate(db);
@@ -814,23 +1068,28 @@ describe("holt-admin pair --qr", () => {
     const config = join(root, "config.toml");
     writeFileSync(
       config,
-      `public_origin = "${ORIGIN}"\ndata_dir = "${root}"\n[listen]\n` +
+      `public_origin = "${origin}"\ndata_dir = "${root}"\n[listen]\n` +
         `web_socket = "${root}/web.sock"\nagent_socket = "${root}/agent.sock"\n` +
         `[owner]\ntailscale_login = "${LOGIN}"\n`,
     );
     return { HOLT_CONFIG: config };
   }
 
-  async function run(args: string[], isTTY?: boolean) {
+  async function run(args: string[], isTTY?: boolean, origin = ORIGIN) {
     const out = createLogCapture();
     const code = await runCli(args, {
-      env: prepared(),
+      env: prepared(origin),
       stdout: { ...out.stream, ...(isTTY === undefined ? {} : { isTTY }) },
       stderr: createLogCapture().stream,
     });
     const text = out.text();
     const printed = /^ {4}(\S{14})$/m.exec(text)?.[1] ?? "";
-    return { code, text, qr: qrTerminal(encodeQr(`${ORIGIN}/pair#code=${printed}`)) };
+    return {
+      code,
+      text,
+      printed,
+      qr: origin === ORIGIN ? qrTerminal(encodeQr(`${ORIGIN}/pair#code=${printed}`)) : "",
+    };
   }
 
   it("prints the QR code of the pairing link when asked, or on a terminal", async () => {
@@ -841,6 +1100,23 @@ describe("holt-admin pair --qr", () => {
     expect(terminal.text).toContain("\u001b[48;5;16;38;5;231m");
     // eslint-disable-next-line no-control-regex
     expect(terminal.text.replace(/\u001b\[[0-9;]*m/g, "").endsWith(terminal.qr)).toBe(true);
+  });
+
+  it("prints the code alone when the address is too long for a QR code", async () => {
+    const origin = `https://${`${"a".repeat(60)}.`.repeat(4)}ts.net`.padEnd(255, "x");
+    expect(new URL(origin).origin).toBe(origin);
+    expect(() => encodeQr(`${origin}/pair#code=7K3M-Q9XD-4HTA`)).toThrow(RangeError);
+    for (const [args, isTTY] of [
+      [["pair", "--qr"], undefined],
+      [["pair"], true],
+    ] as const) {
+      const result = await run([...args], isTTY, origin);
+      expect(result.code).toBe(0);
+      expect(result.printed).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+      expect(result.text).toContain(`Open ${origin}/pair on the device and enter the code.`);
+      expect(result.text).toContain("The address is too long for a QR code.");
+      expect(result.text).not.toMatch(/[█▀▄]/);
+    }
   });
 
   it("prints none in a pipe, with --no-qr, or for a usage device", async () => {

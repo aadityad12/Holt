@@ -186,6 +186,8 @@ describe("holt-admin pair", () => {
       ["pair", "--scope", "usage:push", "--label", "box"],
       ["pair", "--scope", "usage:push", "--label", "my laptop"],
       ["pair", "--scope", "usage:push", "--label", "x".repeat(41)],
+      ["pair", "--scope", "usage:push", "--label", "7K3M-Q9XD-4HTA"],
+      ["pair", "--scope", "usage:push", "--label", "7k3mq9xd4hta"],
       ["pair", "extra"],
     ]) {
       expect((await run(args, env)).code, args.join(" ")).toBe(64);
@@ -193,6 +195,13 @@ describe("holt-admin pair", () => {
     expect(
       withDb(root, (db) => db.prepare("SELECT count(*) FROM pairing_codes").pluck().get()),
     ).toBe(0);
+    expect(auditRows(root)).toEqual([]);
+    const { stderr } = await run(
+      ["pair", "--scope", "usage:push", "--label", "7K3M-Q9XD-4HTA"],
+      env,
+    );
+    expect(stderr).toContain("--label looks like a pairing code");
+    expect(stderr).not.toContain("7K3M");
   });
 
   it("still makes full codes by default", async () => {
@@ -342,6 +351,31 @@ describe("holt-admin sessions and revoke", () => {
       ["session:2", { session_id: 2, count: 1, sudo_user: "owner" }],
       ["all", { all: true, count: 2, sudo_user: "owner" }],
     ]);
+  });
+
+  it("revokes what was paired from a session with it, and says how many", async () => {
+    const { root, env } = prepared();
+    withDb(root, (db) => {
+      const now = Date.now();
+      const from = (addedBy: number) => ({ verifiedAt: new Date(now).toISOString(), addedBy });
+      const desk = insertSession(db, "desk", now).id;
+      const phone = insertSession(db, "phone", now, "full", from(desk)).id;
+      insertSession(db, "laptop", now, "usage:push", from(phone));
+      insertSession(db, "other", now);
+    });
+    expect(await run(["revoke", "1"], env)).toMatchObject({
+      code: 0,
+      stdout: "revoked session 1 and 2 session(s) that were paired from it\n",
+    });
+    const listed = (await run(["sessions"], env)).stdout.trimEnd().split("\n");
+    expect(listed).toHaveLength(2);
+    expect(listed[1]).toMatch(/^4 +other /);
+    const [row] = auditRows(root).filter((entry) => entry.action === "session.revoke");
+    expect(JSON.parse(row?.detail ?? "")).toEqual({
+      session_id: 1,
+      count: 3,
+      sudo_user: "owner",
+    });
   });
 
   it.each([

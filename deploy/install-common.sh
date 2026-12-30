@@ -230,10 +230,11 @@ tailscale_running() { [[ $(tailscale_field state) == Running ]]; }
 tailscale_has_certs() { [[ $(tailscale_field certs) == yes ]]; }
 
 # serve_state DNS: what port 443 of this machine's tailnet address does now.
-#   holt            it hands / to Holt's socket, on the tailnet only
+#   holt            it hands / to Holt's socket on the tailnet only, and does nothing else
 #   free            nothing uses it
 #   funnel          it is open to the whole internet
-#   other <what>    something else uses it
+#   other <what>    something else uses it, alone or next to Holt. Every path of one
+#                   address gets Holt's session cookie, so Holt must be alone there.
 #   unknown         Tailscale did not say, so nothing may be changed
 serve_state() {
   local config
@@ -260,18 +261,16 @@ def state(config):
     if any(on and name.endswith(":443")
            for part in configs for name, on in (part.get("AllowFunnel") or {}).items()):
         return "funnel"
-    if any(name == f"{dns}:443" and path == "/" and handler.get("Proxy") == target
-           for name, path, handler in web):
-        return "holt"
     for name, path, handler in web:
-        if path != "/" or handler.get("Proxy") != target:
+        if name != f"{dns}:443" or path != "/" or handler.get("Proxy") != target:
             what = handler.get("Proxy") or handler.get("Path") or "a fixed text"
             return "other https://" + name.removesuffix(":443") + path + " -> " + what
     for part in configs:
         tcp = (part.get("TCP") or {}).get("443")
         if tcp and not tcp.get("HTTPS"):
             return "other TCP port 443 -> " + (tcp.get("TCPForward") or "HTTP")
-    return "free"
+    # Whatever is left in web is exactly Holt.
+    return "holt" if web else "free"
 
 
 try:

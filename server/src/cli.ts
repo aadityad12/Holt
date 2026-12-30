@@ -34,6 +34,7 @@ import {
   FULL_GRANT,
   hasSignInTables,
   isPushDeviceLabel,
+  PairingCodeLabelError,
   PAIRING_CODE_TTL_MS,
   type PairingGrant,
 } from "./auth/pairing.js";
@@ -44,7 +45,7 @@ import { hasPendingTable, PendingStore, recordRun } from "./dispatch/pending.js"
 import {
   listLiveSessions,
   revokeAllSessions,
-  revokeSession,
+  revokeSessionTree,
   type SessionRow,
 } from "./auth/sessions.js";
 import { assertDataDirUsable, DB_FILE_NAME, openDatabase, resolveDataDir, type Db } from "./db.js";
@@ -825,10 +826,18 @@ function parsePairArgs(args: readonly string[]): PairArgs | undefined {
 /**
  * The QR code of `url` for stdout. On a terminal every line sets white on black
  * from the fixed part of the 256-color palette, so it scans on any theme; in a
- * file or a pipe it is plain text.
+ * file or a pipe it is plain text. Undefined when `url` is too long for a code.
  */
-function qrText(url: string, isTTY: boolean): string {
-  const text = qrTerminal(encodeQr(url));
+function qrText(url: string, isTTY: boolean): string | undefined {
+  let text: string;
+  try {
+    text = qrTerminal(encodeQr(url));
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+    return undefined;
+  }
   return isTTY ? text.replace(/^.+$/gm, "\u001b[48;5;16;38;5;231m$&\u001b[0m") : text;
 }
 
@@ -883,12 +892,22 @@ function runPair(io: CliIo, { grant, qr }: PairArgs): number {
     );
     const isTTY = io.stdout.isTTY === true;
     if (qr ?? isTTY) {
+      const drawn = qrText(`${config.public_origin}/pair#code=${code}`, isTTY);
       io.stdout.write(
-        "\nOr scan this with the camera of a phone that is on your tailnet:\n\n" +
-          qrText(`${config.public_origin}/pair#code=${code}`, isTTY),
+        drawn === undefined
+          ? "\nThe address is too long for a QR code. Enter the code by hand.\n"
+          : `\nOr scan this with the camera of a phone that is on your tailnet:\n\n${drawn}`,
       );
     }
     return 0;
+  } catch (error) {
+    if (error instanceof PairingCodeLabelError) {
+      io.stderr.write(
+        "holt-admin pair: --label looks like a pairing code. Give the device a name instead\n",
+      );
+      return EXIT_USAGE;
+    }
+    throw error;
   } finally {
     db.close();
   }
@@ -943,7 +962,7 @@ function runSessions(io: CliIo): number {
 const SESSION_ID = /^[1-9][0-9]{0,14}$/;
 
 /**
- * Revokes one session, or all of them. The server refuses the session's next
+ * Revokes one session with every session paired from it, or all of them. The server refuses the session's next
  * request and closes its WebSockets within a second. The revocation happens
  * even when the audit row cannot be written (a warning says so).
  */
@@ -974,17 +993,22 @@ function runRevoke(io: CliIo, target: string): number {
       return 0;
     }
     const id = Number(target);
-    if (!revokeSession(db, id, now)) {
+    const revokedIds = revokeSessionTree(db, id, now);
+    if (revokedIds.length === 0) {
       io.stderr.write(`holt-admin revoke: no active session with id ${id}\n`);
       return 1;
     }
-    io.stdout.write(`revoked session ${id}\n`);
+    const added = revokedIds.length - 1;
+    io.stdout.write(
+      `revoked session ${id}` +
+        (added === 0 ? "\n" : ` and ${added} session(s) that were paired from it\n`),
+    );
     audit({
       actor: adminActor(io),
       action: "session.revoke",
       result: "ok",
       target: `session:${id}`,
-      detail: { session_id: id, count: 1, ...sudoUser(io) },
+      detail: { session_id: id, count: revokedIds.length, ...sudoUser(io) },
     });
     return 0;
   } finally {

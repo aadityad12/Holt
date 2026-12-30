@@ -642,11 +642,12 @@ def provider_binary_problem(path):
     return None
 
 
-def run_provider_command(argv):
+def run_provider_command(argv, with_stderr=False):
     """(exit status, output) of a status command, or None when it did not end in time. The
-    output is None when it said more than PROVIDER_OUTPUT_BYTES. Standard error is never read."""
+    output is None when it said more than PROVIDER_OUTPUT_BYTES. Standard error is only
+    read, as part of the output, when asked for."""
     deadline = time.monotonic() + PROVIDER_TIMEOUT_SECONDS
-    proc = subprocess.Popen(argv, cwd='/', env=dict(PROVIDER_ENV), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    proc = subprocess.Popen(argv, cwd='/', env=dict(PROVIDER_ENV), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if with_stderr else subprocess.DEVNULL, start_new_session=True)
     try:
         output = b''
         too_much = False
@@ -683,30 +684,43 @@ def run_provider_command(argv):
 
 
 def provider_state(kind):
-    """One of 'ready', 'signed_out', 'not_installed' and 'unknown', and nothing else."""
+    """One of 'ready', 'signed_out', 'not_installed', 'unsupported_account' and 'unknown', and
+    nothing else. Only a clear answer of the CLI is more than 'unknown', as the others than
+    'ready' stop chats."""
     path, args = PROVIDER_BINARIES[kind]
     problem = provider_binary_problem(path)
     if problem is not None:
         return problem
     try:
-        result = run_provider_command([path, *args])
+        result = run_provider_command([path, *args], with_stderr=kind == 'codex')
     except (OSError, subprocess.SubprocessError):
         return 'unknown'
-    # A signal is not the CLI's answer.
-    if result is None or result[0] < 0:
+    # A signal, a crash or a usage error is not the CLI's answer.
+    if result is None or result[0] not in (0, 1):
         return 'unknown'
     status, output = result
-    if status != 0:
+    if kind == 'claude':
+        if output is None:
+            return 'unknown'
+        try:
+            answer = json.loads(output)
+        except (ValueError, RecursionError):
+            return 'unknown'
+        logged_in = answer.get('loggedIn') if isinstance(answer, dict) else None
+        if not isinstance(logged_in, bool):
+            return 'unknown'
+        return 'ready' if logged_in else 'signed_out'
+    if status == 1:
         return 'signed_out'
-    if kind != 'claude':
-        return 'ready'
-    if output is None:
-        return 'unknown'
-    try:
-        answer = json.loads(output)
-    except (ValueError, RecursionError):
-        return 'signed_out'
-    return 'ready' if isinstance(answer, dict) and answer.get('loggedIn') is True else 'signed_out'
+    if kind == 'codex':
+        if output is None:
+            return 'unknown'
+        # Codex says how it is signed in on standard error. Holt's chats need a ChatGPT
+        # account, and an API key is not one.
+        said = output.lower()
+        if b'api key' in said and b'chatgpt' not in said:
+            return 'unsupported_account'
+    return 'ready'
 
 
 def handle(conn):

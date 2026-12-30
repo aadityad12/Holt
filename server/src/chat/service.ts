@@ -245,6 +245,8 @@ interface Live {
     | undefined;
   /** The owner pressed Stop on this turn. */
   stopRequested: boolean;
+  /** The turn said the provider is not signed in: the `result` that ends it is no success. */
+  turnHadAuthError: boolean;
   /** When the turn that runs, or the last one, began. */
   turnStartedAt: number | undefined;
   /** When the last turn ended; undefined while one runs. */
@@ -408,6 +410,7 @@ export class ChatService implements ChatBackend {
                 : {}),
             },
       stopRequested: false,
+      turnHadAuthError: false,
       turnStartedAt: undefined,
       turnEndedAt: undefined,
       steps: new Set(),
@@ -1262,12 +1265,16 @@ export class ChatService implements ChatBackend {
       }
       case "error":
         if (event.message.includes("is not signed in on this server")) {
+          live.turnHadAuthError = true;
           this.options.providerReadiness?.markSignInExpired(live.choice.provider);
         }
         break;
       case "result":
         live.turns += 1;
-        this.options.providerReadiness?.clearSignInExpired(live.choice.provider);
+        // Before `advance`, which may begin the next turn.
+        if (!live.turnHadAuthError)
+          this.options.providerReadiness?.clearSignInExpired(live.choice.provider);
+        live.turnHadAuthError = false;
         this.setWorking(live, false);
         // The turn is over: a request still open belongs to it and can no longer be answered.
         this.options.approvals?.expireSession(live.id, "The turn ended");
@@ -1472,6 +1479,7 @@ export class ChatService implements ChatBackend {
     this.setWorking(live, true);
     live.state = "working";
     live.stopRequested = false;
+    live.turnHadAuthError = false;
     const body =
       attachments !== undefined && attachments.length > 0
         ? [formatAttachmentsForAgent(attachments), text].filter((part) => part !== "").join("\n\n")

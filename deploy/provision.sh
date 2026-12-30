@@ -711,24 +711,52 @@ tailnet_or_local() {
     $address =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+$ ]]
 }
 
+# ssh_connections: "LOCAL PEER" for each SSH connection to this machine now. Fails when
+# ss does not work.
+ssh_connections() {
+  local sockets
+  sockets=$(ss -Htnp 2>/dev/null) || return 1
+  # State Recv-Q Send-Q Local:Port Peer:Port users:(("sshd",...)). OpenSSH 9.8 and
+  # newer call the process of a session sshd-session.
+  awk '$1 == "ESTAB" && /\(\("sshd[^"]*"/ { print $4, $5 }' <<<"$sockets" |
+    sed -E 's/:[0-9]+( |$)/\1/g; s/[][]//g; s/%[^ ]*//g'
+}
+
+# The addresses of tailscale0, or nothing when they cannot be read.
+tailscale0_addresses() {
+  ip -o addr show dev tailscale0 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print tolower($4) }' || true
+}
+
+# through_tailscale LOCAL PEER OWN: true for a connection within this machine or over
+# Tailscale. A home network or a provider may use 100.64.0.0/10 as well, so the peer's
+# address alone proves nothing: this end must be one of OWN, tailscale0's addresses.
+through_tailscale() {
+  local here=${1,,}
+  here=${here#::ffff:}
+  tailnet_or_local "$2" || return 1
+  [[ -z $3 || $here =~ ^127\.[0-9.]+$ || $here == ::1 || $'\n'$3$'\n' == *$'\n'"$here"$'\n'* ]]
+}
+
 # Prints each address, once, that has an SSH connection to this machine from outside
 # the tailnet. It reads the live sockets, as sudo takes $SSH_CONNECTION out of the
 # environment; that variable is only the fallback for a machine where ss does not work.
+# Prints "unknown" when neither can tell.
 # Tailscale SSH has no socket of sshd, and needs none: it comes in over the tailnet.
 ssh_non_tailnet_peers() {
-  local sockets peers peer
-  if sockets=$(ss -Htnp 2>/dev/null); then
-    # State Recv-Q Send-Q Local:Port Peer:Port users:(("sshd",...)). OpenSSH 9.8 and
-    # newer call the process of a session sshd-session.
-    peers=$(awk '$1 == "ESTAB" && /\(\("sshd[^"]*"/ { print $5 }' <<<"$sockets" |
-      sed -E 's/:[0-9]+$//; s/^\[//; s/\]//; s/%.*$//')
-  else
-    peers=${SSH_CONNECTION:-}
-    peers=${peers%% *}
+  local connections own here peer
+  if ! connections=$(ssh_connections); then
+    # Nothing to judge by is no proof that nobody is connected.
+    if [[ -z ${SSH_CONNECTION:-} ]]; then
+      echo unknown
+      return
+    fi
+    read -r peer _ here _ <<<"$SSH_CONNECTION" || true
+    connections="$here $peer"
   fi
-  while IFS= read -r peer; do
-    [[ -z $peer ]] || tailnet_or_local "$peer" || printf '%s\n' "$peer"
-  done <<<"$peers" | sort -u
+  own=$(tailscale0_addresses)
+  while read -r here peer; do
+    [[ -z $peer ]] || through_tailscale "$here" "$peer" "$own" || printf '%s\n' "$peer"
+  done <<<"$connections" | sort -u
 }
 
 step_firewall() {
@@ -747,12 +775,14 @@ step_firewall() {
   if ! grep -q '^Status: active' <<<"$st" || ! grep -q 'Default: deny (incoming)' <<<"$st"; then
     peers=$(ssh_non_tailnet_peers | paste -sd ' ')
     if [[ -n $peers && ${HOLT_FIREWALL_CONFIRMED:-no} != yes ]]; then
-      local dns
+      local dns why="an SSH connection from $peers does not come through Tailscale, and it could not connect again"
+      [[ $peers != unknown ]] ||
+        why="it is unknown whether somebody is connected over SSH from outside Tailscale ('ss' does not work here), and they could not connect again"
       dns=$(tailscale_dns_name || true)
-      skipped "firewall not turned on: an SSH connection from $peers does not come through Tailscale, and it could not connect again. Connect with 'ssh ${OWNER:-<user>}@${dns:-<the Tailscale name of this machine>}' and check that it works, then run this again with 'sudo HOLT_FIREWALL_CONFIRMED=yes $0' (or use deploy/setup.sh)"
+      skipped "firewall not turned on: $why. Connect with 'ssh ${OWNER:-<user>}@${dns:-<the Tailscale name of this machine>}' and check that it works, then run this again with 'sudo HOLT_FIREWALL_CONFIRMED=yes $0' (or use deploy/setup.sh)"
       return
     fi
-    [[ -z $peers ]] ||
+    [[ -z $peers || $peers == unknown ]] ||
       WARNINGS+=("an SSH connection from $peers does not come through Tailscale: ufw now blocks new connections from there")
   fi
   if ! grep -q '^Status: active' <<<"$st" ||

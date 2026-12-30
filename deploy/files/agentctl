@@ -2993,7 +2993,7 @@ def cmd_chat_work_stop(args: list[str], runner, root: str) -> int:
 
 PROVIDER_KINDS = ("claude", "codex", "gemini")
 # All the chat broker may say of a provider. Nothing else it sends is passed on.
-PROVIDER_STATES = ("ready", "signed_out", "not_installed", "unknown")
+PROVIDER_STATES = ("ready", "signed_out", "not_installed", "unsupported_account", "unknown")
 
 
 def cmd_provider_status(args: list[str], runner, root: str) -> int:

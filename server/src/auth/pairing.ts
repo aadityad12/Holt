@@ -79,6 +79,27 @@ export function isPushDeviceLabel(label: string): boolean {
   return PUSH_LABEL.test(label) && !RESERVED_SOURCES.has(label.toLowerCase());
 }
 
+/** Three groups of four code characters, joined by nothing or by one separator throughout. */
+const CODE_SHAPE = /^[0-9A-TV-Z]{4}([-._]?)[0-9A-TV-Z]{4}\1[0-9A-TV-Z]{4}$/i;
+
+/**
+ * True when a usage device label is, or may be, a pairing code: it has the shape
+ * of one, or holds a stored one. Such a label is refused before it is written
+ * anywhere, because it goes into the tables and the audit log as it is. A code of
+ * another server is not in this database, so the shape alone is enough.
+ */
+export function looksLikePairingCode(db: Db, label: string): boolean {
+  return CODE_SHAPE.test(label) || holdsStoredCode(db, foldLabel(label));
+}
+
+/** Thrown by createPairingCode for a usage device label that looks like a pairing code. */
+export class PairingCodeLabelError extends Error {
+  constructor() {
+    super("a usage device label must not look like a pairing code");
+    this.name = "PairingCodeLabelError";
+  }
+}
+
 export interface CreatedCode {
   /** The code, unformatted. Print it once; it is stored nowhere. */
   code: string;
@@ -88,7 +109,8 @@ export interface CreatedCode {
 /**
  * Stores the digest of a new code and returns the code. The row and its
  * `pair.create` audit row commit together: when the audit write fails, no
- * code is created (the caller prints nothing) and this throws.
+ * code is created (the caller prints nothing) and this throws. It throws a
+ * PairingCodeLabelError, and writes nothing, for a label that looks like a code.
  */
 export function createPairingCode(
   db: Db,
@@ -104,6 +126,9 @@ export function createPairingCode(
   const label = grant.scope === "usage:push" ? grant.deviceLabel : null;
   return db
     .transaction((): CreatedCode => {
+      if (label !== null && looksLikePairingCode(db, label)) {
+        throw new PairingCodeLabelError();
+      }
       db.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").run(
         iso(nowMs - CODE_RETENTION_MS),
       );
@@ -183,6 +208,9 @@ export function createBrowserPairingCode(
       }
       if (grant.scope === "full" && issuer.added_by !== null) {
         return { ok: false, error: "only_direct_session_can_pair" };
+      }
+      if (label !== null && looksLikePairingCode(db, label)) {
+        return { ok: false, error: "invalid_label" };
       }
       const made = db
         .prepare(
@@ -278,6 +306,32 @@ export type RedeemResult =
 /** What a device label becomes when it would reveal a pairing code. */
 export const REDACTED_DEVICE_LABEL = "unnamed device";
 
+/** A label the way a code is read: upper case, only letters and digits, I and L as 1, O as 0. */
+function foldLabel(label: string): string {
+  return label
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, "")
+    .replace(/[IL]/g, "1")
+    .replace(/O/g, "0");
+}
+
+/** True when any PAIRING_CODE_LENGTH characters of a folded label are a stored code. */
+function holdsStoredCode(db: Db, folded: string): boolean {
+  const hashes = new Set<string>();
+  for (let start = 0; start + PAIRING_CODE_LENGTH <= folded.length; start += 1) {
+    hashes.add(sha256Hex(folded.slice(start, start + PAIRING_CODE_LENGTH)));
+  }
+  if (hashes.size === 0) {
+    return false;
+  }
+  const marks = Array.from(hashes, () => "?").join(", ");
+  return (
+    db
+      .prepare(`SELECT 1 FROM pairing_codes WHERE code_hash IN (${marks}) LIMIT 1`)
+      .get(...hashes) !== undefined
+  );
+}
+
 /**
  * The device label to store. A label that holds the pairing code being
  * redeemed or any other stored code (in any case, with or without separators,
@@ -288,27 +342,10 @@ export const REDACTED_DEVICE_LABEL = "unnamed device";
  * 12-character window of the label, read as a code, is hashed and looked up.
  */
 export function storableDeviceLabel(db: Db, label: string, normalizedCode: string): string {
-  // The label the way a code is read: upper case, only letters and digits, I and L as 1, O as 0.
-  const folded = label
-    .toUpperCase()
-    .replace(/[^0-9A-Z]/g, "")
-    .replace(/[IL]/g, "1")
-    .replace(/O/g, "0");
-  if (folded.includes(normalizedCode)) {
-    return REDACTED_DEVICE_LABEL;
-  }
-  const hashes = new Set<string>();
-  for (let start = 0; start + PAIRING_CODE_LENGTH <= folded.length; start += 1) {
-    hashes.add(sha256Hex(folded.slice(start, start + PAIRING_CODE_LENGTH)));
-  }
-  if (hashes.size === 0) {
-    return label;
-  }
-  const marks = Array.from(hashes, () => "?").join(", ");
-  const known = db
-    .prepare(`SELECT 1 FROM pairing_codes WHERE code_hash IN (${marks}) LIMIT 1`)
-    .get(...hashes);
-  return known === undefined ? label : REDACTED_DEVICE_LABEL;
+  const folded = foldLabel(label);
+  return folded.includes(normalizedCode) || holdsStoredCode(db, folded)
+    ? REDACTED_DEVICE_LABEL
+    : label;
 }
 
 /**

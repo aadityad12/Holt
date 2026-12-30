@@ -108,6 +108,22 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
     if (/Linux/.test(agent)) return "Linux";
     return "";
   }
+  // The path and query of ?next= when it names a page of ours, or "".
+  // Built from the parsed address, never from the text: a browser drops a tab in it, so
+  // "/<tab>/evil.example" is another site.
+  function ownPage(next) {
+    try {
+      if (!next || next.charAt(0) !== "/" || next.charAt(1) === "/" || next.charAt(1) === "\\\\") return "";
+      if (/[\\x00-\\x1f\\x7f]/.test(next) || /[\\x00-\\x1f\\x7f]/.test(decodeURIComponent(next))) return "";
+      var parsed = new URL(next, window.location.origin);
+      // "/.//evil.example" is ours until its path is read on its own.
+      if (parsed.origin !== window.location.origin || parsed.pathname.indexOf("//") === 0) return "";
+      if (parsed.pathname.indexOf("/pair") === 0) return "";
+      return parsed.pathname + parsed.search;
+    } catch (error) {
+      return "";
+    }
+  }
   var scanned = takeCode();
   var form = document.getElementById("pair");
   var status = document.getElementById("status");
@@ -138,8 +154,8 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
     }).then(function (response) {
       if (response.ok) {
         status.textContent = "Paired. This browser is signed in.";
-        var next = new URLSearchParams(window.location.search).get("next");
-        var dest = (next && next.charAt(0) === "/" && next.charAt(1) !== "/" && next.charAt(1) !== "\\\\" && !/[\\r\\n\\0]/.test(next) && next.indexOf("/pair") !== 0)
+        var next = ownPage(new URLSearchParams(window.location.search).get("next"));
+        var dest = next !== ""
           ? next
           : ${JSON.stringify(redirectTarget)};
         takeCode();

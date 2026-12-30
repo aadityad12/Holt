@@ -37,6 +37,9 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 LAN = 'ESTAB 0 0 192.168.1.10:22 192.168.1.20:51234 users:(("sshd",pid=1,fd=4))'
 TAILNET = 'ESTAB 0 0 100.64.0.1:22 100.64.0.2:51234 users:(("sshd-session",pid=2,fd=4))'
 LOOPBACK = 'ESTAB 0 0 127.0.0.1:22 127.0.0.1:51234 users:(("sshd",pid=3,fd=4))'
+# A home network or a provider that uses Tailscale's range too: the peer looks like the
+# tailnet, but this end is not an address of tailscale0.
+CGNAT = 'ESTAB 0 0 100.70.0.10:22 100.70.0.20:51234 users:(("sshd",pid=4,fd=4))'
 SECRET = "https://sign-in.example/secret-code-1234"
 OWNER = getpass.getuser()
 
@@ -69,18 +72,24 @@ SERVED = {
 
 # Each stand-in logs its name and arguments to $S/calls. $S holds the machine's state.
 STUBS = {
-    "ss": 'cat "$S/ss"',
+    "ss": '[[ ! -e $S/ss-fails ]] || exit 1; cat "$S/ss"',
+    "ip": 'cat "$S/ip"',
     "ufw": """
 case $1 in
 status)
   if [[ -e $S/ufw-on ]]; then
     printf 'Status: active\\nDefault: deny (incoming), allow (outgoing)\\nAnywhere on tailscale0     ALLOW IN    Anywhere\\n'
   else echo 'Status: inactive'; fi ;;
---force) [[ $2 != disable ]] || rm -f "$S/ufw-on" ;;
+--force) [[ ! -e $S/disable-fails ]] || exit 1; [[ $2 != disable ]] || rm -f "$S/ufw-on" ;;
+reload) [[ ! -e $S/reload-fails ]] ;;
 esac""",
     "systemctl": """
 case "$*" in
 *is-active*holt-fw-rollback.timer) [[ -e $S/timer ]] ;;
+*is-active*holt-fw-rollback.service)
+  # Running for as many questions as $S/service has lines.
+  [[ -s $S/service ]] || { echo inactive; exit 3; }
+  sed -i 1d "$S/service"; echo active ;;
 "stop holt-fw-rollback.timer") rm -f "$S/timer" ;;
 *is-active*holt) [[ -e $S/holt-active ]] ;;
 esac""",
@@ -123,6 +132,8 @@ class SetupCase(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         self.put("calls", "")
         self.put("ss", "")
+        self.put("ip", "4: tailscale0    inet 100.64.0.1/32 scope global tailscale0\\  valid_lft forever\n"
+                       "4: tailscale0    inet6 fd7a:115c:a1e0::1/128 scope global \\  valid_lft forever\n")
         self.put("serve", json.dumps({}))
         self.put("tailscale", json.dumps(tailscale_status()))
         self.put("tailscale-after-up", json.dumps(tailscale_status()))
@@ -180,7 +191,7 @@ class SetupCase(unittest.TestCase):
         )
 
     def env(self, **extra: str) -> dict[str, str]:
-        kept = {k: v for k, v in os.environ.items() if k not in ("SSH_CONNECTION", "HOLT_FIREWALL_CONFIRMED")}
+        kept = {k: v for k, v in os.environ.items() if k not in ("SSH_CONNECTION", "HOLT_FIREWALL_CONFIRMED", "HOLT_SKIP_FIREWALL")}
         return {**kept, "PATH": f"{self.bin}:/usr/bin:/bin", "S": str(self.state), "SECRET": SECRET,
                 "SUDO_USER": OWNER, "TERM": "xterm-test", **extra}
 
@@ -216,7 +227,8 @@ class CommandLineTest(unittest.TestCase):
                 self.assertIn(message, result.stderr)
 
     def test_shares_its_rules_with_the_scripts_it_runs(self) -> None:
-        for name in ("tailnet_or_local", "ssh_non_tailnet_peers"):
+        for name in ("tailnet_or_local", "ssh_connections", "tailscale0_addresses", "through_tailscale",
+                     "ssh_non_tailnet_peers"):
             self.assertEqual(function(SETUP, name), function(PROVISION, name))
         for name in ("valid_login", "valid_user"):
             self.assertEqual(function(SETUP, name), function(INSTALL, name))
@@ -251,7 +263,8 @@ class PreflightTest(SetupCase):
 
     def test_says_how_it_is_connected_and_changes_nothing(self) -> None:
         for sockets, message in [
-            (LAN, "from 192.168.1.20, which is not through Tailscale"),
+            (LAN, "from 192.168.1.20, not known to be through Tailscale"),
+            (CGNAT, "from 100.70.0.20, not known to be through Tailscale"),
             (TAILNET, "through Tailscale"),
             (LOOPBACK, "no SSH connection"),
             ("", "no SSH connection"),
@@ -261,7 +274,7 @@ class PreflightTest(SetupCase):
                 result = self.run_setup("stage_preflight")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(message, result.stdout)
-        changed = [c for c in self.calls() if not re.match(r"ss |tailscale (serve )?status --json$", c)]
+        changed = [c for c in self.calls() if not re.match(r"ss |ip -o addr show |tailscale (serve )?status --json$", c)]
         self.assertEqual(changed, [])
 
     def test_warns_about_little_memory(self) -> None:
@@ -288,7 +301,13 @@ class PreflightTest(SetupCase):
     def test_port_443_in_use_stops_a_first_install(self) -> None:
         other = json.loads(json.dumps(SERVED).replace("unix:/run/holt/web.sock", "http://127.0.0.1:3000"))
         funnel = {**SERVED, "AllowFunnel": {"holt.example.ts.net:443": True}}
-        for serve, message in [(other, "already in use by Tailscale"), (funnel, "Tailscale Funnel")]:
+        shared = json.loads(json.dumps(SERVED))
+        shared["Web"]["holt.example.ts.net:443"]["Handlers"]["/other/"] = {"Proxy": "http://127.0.0.1:3000"}
+        for serve, message in [
+            (other, "already in use by Tailscale"),
+            (shared, "holt.example.ts.net/other/ -> http://127.0.0.1:3000"),
+            (funnel, "Tailscale Funnel"),
+        ]:
             with self.subTest(message=message):
                 self.put("serve", json.dumps(serve))
                 result = self.run_setup("stage_preflight")
@@ -444,10 +463,141 @@ class FirewallTest(SetupCase):
         self.put("ss", LAN)
         body = 'write_rollback; echo after >"${UFW_FILES[0]}"; bash "$ROLLBACK_DIR/rollback.sh"; cat "${UFW_FILES[0]}"'
         self.assertEqual(self.run_setup("HAD_UFW=0; " + body).stdout, "before\n")
-        self.assertEqual(self.calls("ufw"), ["ufw --force disable"])
+        self.assertEqual(self.calls("ufw"), ["ufw --force disable", "ufw status"])
+        self.assertFalse((self.tmp / "rollback").exists())
         self.put("calls", "")
+        self.put("ufw-on", "")
         self.assertEqual(self.run_setup("HAD_UFW=1; " + body).stdout, "before\n")
-        self.assertEqual(self.calls("ufw"), ["ufw reload"])
+        self.assertEqual(self.calls("ufw"), ["ufw reload", "ufw status"])
+        self.assertFalse((self.tmp / "rollback").exists())
+
+    def test_a_rollback_that_fails_says_so_and_keeps_the_copies(self) -> None:
+        copies = self.tmp / "rollback"
+        for had, broken, body in [
+            (0, "disable-fails", ""),
+            (1, "reload-fails", ""),
+            # The commands work, but the firewall did not end up as it was.
+            (1, None, 'rm -f "$S/ufw-on"'),
+            # A copy that cannot be put back does not keep the rest from being tried.
+            (0, None, 'rm "$ROLLBACK_DIR/user.rules"'),
+        ]:
+            with self.subTest(had=had, broken=broken, body=body):
+                self.put("ufw-on", "")
+                self.put("timer", "")
+                self.put("calls", "")
+                if broken:
+                    self.put(broken, "")
+                result = self.run_setup(
+                    f"HAD_UFW={had}; write_rollback; echo after >\"${{UFW_FILES[0]}}\"\n{body}\n"
+                    'if roll_back_now; then echo restored; else echo failed; fi; cat "${UFW_FILES[0]}"'
+                )
+                missing = "user.rules" in body
+                self.assertEqual(result.stdout, "failed\n" + ("after\n" if missing else "before\n"), result.stderr)
+                self.assertIn("not fully put back", result.stderr)
+                self.assertTrue((copies / "rollback.sh").exists())
+                self.assertIs((copies / "user.rules").exists(), not missing)
+                self.assertTrue(self.has("timer"), "the timer tries it once more")
+                self.assertIn("ufw status", self.calls("ufw"))
+                if broken:
+                    (self.state / broken).unlink()
+
+    def test_a_failed_rollback_is_tried_again_by_the_next_run(self) -> None:
+        self.put("ufw-on", "")
+        self.put("disable-fails", "")
+        self.run_setup("HAD_UFW=0; write_rollback; roll_back_now || true")
+        stopped = self.run_setup(self.BODY)
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("could not be put back", stopped.stderr)
+        self.assertTrue((self.tmp / "rollback" / "user.rules").exists())
+        (self.state / "disable-fails").unlink()
+        again = self.run_setup(self.BODY, HOLT_SKIP_FIREWALL="yes")
+        self.assertIn("FIREWALL=skipped", again.stdout, again.stderr)
+        self.assertFalse(self.has("ufw-on"))
+        self.assertFalse((self.tmp / "rollback").exists())
+
+    def test_waits_for_a_rollback_that_the_timer_has_started(self) -> None:
+        for body in ("cancel_rollback", "roll_back_now"):
+            with self.subTest(body=body):
+                self.put("calls", "")
+                self.put("timer", "")
+                self.put("service", "x\nx\n")
+                result = self.run_setup(f"HAD_UFW=0; write_rollback; {body} && echo done")
+                self.assertEqual(result.stdout, "done\n", result.stderr)
+                self.order("systemctl stop holt-fw-rollback.timer", "systemctl is-active holt-fw-rollback.service")
+                self.assertEqual(len(self.calls("is-active holt-fw-rollback.service")), 3)
+
+    def test_the_firewall_is_not_kept_once_the_rollback_has_begun(self) -> None:
+        for begun in (': >"$ROLLBACK_DIR/started"', 'bash "$ROLLBACK_DIR/rollback.sh"'):
+            with self.subTest(begun=begun):
+                self.put("timer", "")
+                result = self.run_setup(f"HAD_UFW=0; write_rollback; {begun}; cancel_rollback || echo refused")
+                self.assertEqual(result.stdout, "refused\n", result.stderr)
+
+    def test_two_rollbacks_at_once_run_one_after_the_other(self) -> None:
+        result = self.run_setup(
+            'HAD_UFW=0; write_rollback; exec 7<"$ROLLBACK_DIR"; flock 7\n'
+            'bash "$ROLLBACK_DIR/rollback.sh" & sleep 0.5; cat "$S/calls"; echo waited\n'
+            'rm "$ROLLBACK_DIR/rollback.sh"; flock -u 7; wait $! && echo ended'
+        )
+        self.assertEqual(result.stdout, "waited\nended\n", result.stderr)
+        self.assertEqual(self.calls("ufw"), [])
+
+    def test_skip_firewall_leaves_the_step_out(self) -> None:
+        for sockets in ("", LAN):
+            for yes in ("YES=1; ", ""):
+                with self.subTest(sockets=sockets, yes=yes):
+                    self.put("ss", sockets)
+                    self.put("calls", "")
+                    result = self.run_setup(yes + self.BODY, HOLT_SKIP_FIREWALL="yes", HOLT_FIREWALL_CONFIRMED="yes")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("skipped (HOLT_SKIP_FIREWALL=yes was set)", result.stdout)
+                    self.assertIn("FIREWALL=skipped confirmed=0", result.stdout)
+                    self.assertEqual(self.calls("provision") + self.calls("ufw"), [])
+
+    def test_without_ss_it_does_not_take_silence_for_nobody(self) -> None:
+        self.put("ss-fails", "")
+        self.assertEqual(self.run_setup("ssh_non_tailnet_peers").stdout, "unknown\n")
+        self.assertEqual(self.run_setup("ssh_tailnet_peers").stdout, "")
+        lan = "192.168.1.20 51234 192.168.1.10 22"
+        self.assertEqual(self.run_setup("ssh_non_tailnet_peers", SSH_CONNECTION=lan).stdout, "192.168.1.20\n")
+        cgnat = "100.70.0.20 51234 100.70.0.10 22"
+        self.assertEqual(self.run_setup("ssh_non_tailnet_peers", SSH_CONNECTION=cgnat).stdout, "100.70.0.20\n")
+        tailnet = "100.64.0.2 51234 100.64.0.1 22"
+        self.assertEqual(self.run_setup("ssh_non_tailnet_peers", SSH_CONNECTION=tailnet).stdout, "")
+
+        unattended = self.run_setup("YES=1; " + self.BODY)
+        self.assertIn("FIREWALL=skipped", unattended.stdout, unattended.stderr)
+        self.assertIn("could not be read", unattended.stdout)
+        self.assertEqual(self.calls("provision"), [])
+        # With a person there it asks, and then arms the rollback as for a LAN connection.
+        self.assertEqual(self.run_setup(self.BODY).returncode, 1)
+        self.assertEqual(self.calls("provision"), [])
+        confirmed = self.run_setup(self.BODY, stdin="k\n\n")
+        self.assertIn("cannot tell whether you are connected over SSH", confirmed.stdout)
+        self.assertIn("FIREWALL=on confirmed=1", confirmed.stdout, confirmed.stderr)
+        self.order("systemd-run", "provision --only firewall")
+
+    def test_with_yes_and_without_ss_the_callers_word_is_enough(self) -> None:
+        self.put("ss-fails", "")
+        result = self.run_setup("YES=1; " + self.BODY, HOLT_FIREWALL_CONFIRMED="yes")
+        self.assertIn("FIREWALL=on confirmed=1", result.stdout, result.stderr)
+
+    def test_an_address_of_the_tailnets_range_on_another_interface_is_not_tailscale(self) -> None:
+        self.put("ss", CGNAT)
+        self.assertEqual(self.run_setup("ssh_non_tailnet_peers").stdout, "100.70.0.20\n")
+        self.assertEqual(self.run_setup("ssh_tailnet_peers").stdout, "")
+        self.assertIn("FIREWALL=skipped", self.run_setup("YES=1; " + self.BODY).stdout)
+        self.assertFalse(self.has("ufw-on"))
+        # Only connections to an address of tailscale0, in either family.
+        v6 = 'ESTAB 0 0 [fd7a:115c:a1e0::1]:22 [fd7a:115c:a1e0::9]:5 users:(("sshd-session",pid=5,fd=4))'
+        mapped = 'ESTAB 0 0 [::ffff:100.64.0.1]:22 [::ffff:100.64.0.7]:5 users:(("sshd",pid=6,fd=4))'
+        self.put("ss", "\n".join([CGNAT, TAILNET, v6, mapped, LOOPBACK]))
+        self.assertEqual(self.run_setup("ssh_non_tailnet_peers").stdout, "100.70.0.20\n")
+        self.assertEqual(sorted(self.run_setup("ssh_tailnet_peers").stdout.split()),
+                         sorted(["100.64.0.2", "fd7a:115c:a1e0::9", "::ffff:100.64.0.7"]))
+        # When tailscale0 cannot be read, the peer's address is all there is.
+        self.put("ip", "")
+        self.assertEqual(self.run_setup("ssh_non_tailnet_peers").stdout, "")
 
     def test_without_a_rollback_timer_the_firewall_stays_off(self) -> None:
         self.put("ss", LAN)
@@ -586,6 +736,12 @@ class ProviderTest(SetupCase):
         self.assertIn("✓ Codex (ChatGPT) is already signed in", result.stdout, result.stderr)
         self.assertIn("todo=0", result.stdout)
         self.assertEqual(self.calls("--pty"), [])
+
+    def test_an_api_key_is_not_a_login_that_holt_can_use(self) -> None:
+        self.put("codex", "unsupported_account")
+        result = self.run_setup('stage_provider; echo "todo=${#TODO[@]}"', stdin="3\n")
+        self.assertIn("Codex (ChatGPT) is signed in with an API key, and Holt needs a ChatGPT login", result.stdout)
+        self.assertIn("todo=1", result.stdout)
 
     def test_an_unreadable_state_is_unknown(self) -> None:
         for answer in ("", "not json", '{"ok": true, "state": "something else"}'):

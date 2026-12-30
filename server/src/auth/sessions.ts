@@ -202,24 +202,43 @@ export function listLiveSessions(db: Db, nowMs: number): SessionRow[] {
 }
 
 /**
- * Revokes one live session, and uses up the pairing codes its browser made.
- * Returns false when there is no live session with that id.
+ * Revokes one live session and every session paired from it, directly or through
+ * another one, and uses up the pairing codes any of their browsers made. Returns
+ * the ids it revoked, `id` first, or none when there is no live session with that id.
  */
-export function revokeSession(db: Db, id: number, nowMs: number): boolean {
+export function revokeSessionTree(db: Db, id: number, nowMs: number): number[] {
   return db
-    .transaction((): boolean => {
+    .transaction((): number[] => {
       if (liveSession(db, id, nowMs) === undefined) {
-        return false;
+        return [];
       }
+      const tree = db
+        .prepare(
+          "WITH RECURSIVE tree(id) AS (" +
+            "SELECT id FROM sessions WHERE id = ? AND revoked_at IS NULL " +
+            "UNION SELECT s.id FROM sessions AS s JOIN tree AS t ON s.added_by = t.id " +
+            "WHERE s.revoked_at IS NULL) SELECT id FROM tree ORDER BY id",
+        )
+        .pluck()
+        .all(id) as number[];
       const now = iso(nowMs);
-      db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, id);
+      const revoke = db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?");
       // Marked used, not deleted: it can never be redeemed, and still counts for the hourly limit.
-      db.prepare(
+      const useUp = db.prepare(
         "UPDATE pairing_codes SET used_at = ? WHERE created_by_session = ? AND used_at IS NULL",
-      ).run(now, id);
-      return true;
+      );
+      for (const revoked of tree) {
+        revoke.run(now, revoked);
+        useUp.run(now, revoked);
+      }
+      return tree;
     })
     .immediate();
+}
+
+/** `revokeSessionTree` for a caller that only asks whether there was such a session. */
+export function revokeSession(db: Db, id: number, nowMs: number): boolean {
+  return revokeSessionTree(db, id, nowMs).length > 0;
 }
 
 /** Revokes every session that is not revoked yet. Returns how many live ones it ended. */

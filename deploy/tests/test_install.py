@@ -171,7 +171,7 @@ class PreflightTest(unittest.TestCase):
     """install.sh's step_preflight, with what needs root stood in for."""
 
     def preflight(
-        self, folder: str, adopt: int, marker: bool, kept_schema: int = 0
+        self, folder: str, adopt: int, marker: bool, kept_schema: int = 0, serve: object = None
     ) -> subprocess.CompletedProcess[str]:
         release = Path(folder, "release")
         release.mkdir(exist_ok=True)
@@ -187,7 +187,32 @@ class PreflightTest(unittest.TestCase):
             f"take_lock() {{ :; }}\nneed_space() {{ echo need-space; }}\nneed_network() {{ echo need-network; }}\n"
             f"database_schema() {{ echo {kept_schema}; }}\nrelease_schema() {{ echo 27; }}\n"
         )
-        return bash(common(paths) + function(INSTALL, "step_preflight") + "step_preflight")
+        # Not signed in to Tailscale, unless the test says what port 443 does.
+        Path(folder, "status").write_text(json.dumps(tailscale_status() if serve is not None else {}))
+        Path(folder, "serve").write_text(json.dumps(serve))
+        paths += f'tailscale() {{ if [[ $1 == status ]]; then cat {folder}/status; else cat {folder}/serve; fi; }}\n'
+        return bash(common(paths) + function(INSTALL, "check_port_443") + function(INSTALL, "step_preflight") + "step_preflight")
+
+    def test_says_early_when_port_443_is_not_holts_alone(self) -> None:
+        host = "holt.example.ts.net:443"
+        holt = {"/": {"Proxy": "unix:/run/holt/web.sock"}}
+        shared = {"Web": {host: {"Handlers": {**holt, "/other/": {"Proxy": "http://127.0.0.1:3000"}}}}}
+        clean = {"Web": {host: {"Handlers": holt}}}
+        for serve, message in [
+            (shared, "holt.example.ts.net/other/ -> http://127.0.0.1:3000"),
+            ({**clean, "AllowFunnel": {host: True}}, "Tailscale Funnel"),
+            (clean, None),
+            ({}, None),
+        ]:
+            with self.subTest(serve=serve), tempfile.TemporaryDirectory() as folder:
+                result = self.preflight(folder, adopt=0, marker=True, serve=serve)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(result.stdout, r"preflight +ok")
+                if message is None:
+                    self.assertEqual(result.stderr, "")
+                else:
+                    self.assertRegex(result.stdout, r"port 443 +needs you")
+                    self.assertIn(message, result.stderr)
 
     def test_refuses_a_holt_it_did_not_set_up_and_changes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -1046,7 +1071,7 @@ tailscale() {{
 
     def test_serves_a_free_port_and_leaves_nothing_to_do(self) -> None:
         ntfy = {"TCP": {"8443": {"HTTPS": True}}, "Web": {"holt.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:2586"}}}}}
-        for serve in ({}, "null", ntfy, self.web(self.HOLT, host="old-name.example.ts.net")):
+        for serve in ({}, "null", ntfy):
             with self.subTest(serve=serve):
                 printed, todo, calls = self.step(serve)
                 self.assertRegex(printed, r"^tailscale-serve +changed\n$")
@@ -1057,6 +1082,53 @@ tailscale() {{
         printed, todo, calls = self.step(self.web(self.HOLT))
         self.assertRegex(printed, r"^tailscale-serve +unchanged\n$")
         self.assertEqual((todo, calls), ("", []))
+
+    def state(self, serve: object) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "serve").write_text(json.dumps(serve))
+            result = bash(common(f"tailscale() {{ cat {folder}/serve; }}") + "serve_state holt.example.ts.net")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+    def test_holt_has_port_443_only_when_it_is_alone_there(self) -> None:
+        """Every path of one origin gets Holt's session cookie, which has Path=/."""
+        host = "holt.example.ts.net:443"
+        app = {"Proxy": "http://127.0.0.1:3000"}
+        self.assertEqual(self.state(self.web(self.HOLT)), "holt")
+        for path, handler, shown in [
+            ("/other/", app, "http://127.0.0.1:3000"),
+            ("/files/", {"Path": "/srv/files"}, "/srv/files"),
+            ("/again", {"Proxy": self.HOLT}, self.HOLT),
+            ("/text", {"Text": "hello"}, "a fixed text"),
+        ]:
+            for holt_first in (True, False):
+                with self.subTest(path=path, holt_first=holt_first):
+                    entries = [("/", {"Proxy": self.HOLT}), (path, handler)]
+                    handlers = dict(entries if holt_first else entries[::-1])
+                    serve = {"TCP": {"443": {"HTTPS": True}}, "Web": {host: {"Handlers": handlers}}}
+                    self.assertEqual(self.state(serve), f"other https://holt.example.ts.net{path} -> {shown}")
+                    printed, todo, calls = self.step(serve)
+                    self.assertRegex(printed, r"^tailscale-serve +needs you\n")
+                    self.assertIn("session cookie", printed)
+                    self.assertIn("--https=443 off", todo)
+                    self.assertEqual(calls, [])
+        foreground = {**self.web(self.HOLT), "Foreground": {"x": self.web("http://127.0.0.1:4000", path="/dev")}}
+        self.assertEqual(self.state(foreground), "other https://holt.example.ts.net/dev -> http://127.0.0.1:4000")
+        # Another port is another origin only in name, but it is not what Holt is opened at.
+        ntfy = self.web(self.HOLT)
+        ntfy["Web"]["holt.example.ts.net:8443"] = {"Handlers": {"/": app}}  # type: ignore[index]
+        self.assertEqual(self.state(ntfy), "holt")
+
+    def test_a_former_name_of_the_machine_has_to_be_cleared(self) -> None:
+        old = self.web(self.HOLT, host="old-name.example.ts.net")
+        both = self.web(self.HOLT)
+        both["Web"].update(old["Web"])  # type: ignore[attr-defined]
+        for serve in (old, both):
+            self.assertEqual(self.state(serve), f"other https://old-name.example.ts.net/ -> {self.HOLT}")
+            printed, todo, calls = self.step(serve)
+            self.assertIn("needs you", printed)
+            self.assertIn("sudo tailscale serve reset", todo)
+            self.assertEqual(calls, [])
 
     def test_never_replaces_another_handler(self) -> None:
         for serve, shown in [
