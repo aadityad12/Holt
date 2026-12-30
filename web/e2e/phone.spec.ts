@@ -596,6 +596,7 @@ test("a window that becomes narrow and wide again keeps the draft and the open e
     }),
   );
   await page.goto(`/work/${ID}/chat`);
+  await page.getByRole("button", { name: "Show the files" }).click();
   await page.getByRole("button", { name: "README.md" }).click();
   const editor = page.locator(".cm-editor");
   await expect(editor).toBeVisible();

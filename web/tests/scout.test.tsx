@@ -222,6 +222,9 @@ describe("the workbench's helpers", () => {
       kind: "line" as const,
       by: "ann",
       who: "person" as const,
+      avatar: null,
+      role: null,
+      reactions: [],
       at: AT,
       body: "Why?\nIt is slow.",
       cut: false,
@@ -261,6 +264,9 @@ describe("Scout on a wide screen", () => {
       kind: "comment",
       by: "ann",
       who: "person",
+      avatar: null,
+      role: null,
+      reactions: [],
       at: AT,
       body: "Please add a test.",
       cut: false,
@@ -285,6 +291,7 @@ describe("Scout on a wide screen", () => {
       "/api/scout/pulls": { available: true, pulls: [pull({ chats: [chat.id] })] },
       "/api/scout/pulls/acme/widget/9": {
         pull: pull({ chats: [chat.id] }),
+        about: null,
         messages: [message],
         messages_cut: false,
         failing: [],
@@ -297,7 +304,10 @@ describe("Scout on a wide screen", () => {
         url: "https://github.com/acme/widget/issues/42",
         title: "Crash on an empty list",
         state: "open",
-        labels: ["bug"],
+        closed_as: null,
+        updated_at: AT,
+        labels: [{ name: "bug", color: "d73a4a" }],
+        assignees: [],
         messages: [{ ...message, body: "It crashes." }],
         messages_cut: false,
         read_at: AT,
@@ -434,6 +444,9 @@ describe("Scout on a wide screen", () => {
 
   it("opens files, and hides each pane but the last", async () => {
     open(`/work/${chat.id}/chat`);
+    // The list of files stays out of the way until it is asked for.
+    fireEvent.click(await screen.findByRole("button", { name: "Show the files" }));
+    expect(screen.getByRole("button", { name: "Files" }).ariaExpanded).toBe("true");
     fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
     const code = screen.getByRole("region", { name: "Code" });
     expect(await within(code).findByText(/Read only/)).toBeTruthy();

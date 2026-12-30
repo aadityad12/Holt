@@ -229,6 +229,7 @@ export class PullFollower {
     const pull = this.dto(row);
     return {
       pull,
+      about: reading?.about ?? null,
       messages: reading?.messages ?? [],
       messages_cut: reading?.messagesCut ?? false,
       files: files?.files ?? null,
