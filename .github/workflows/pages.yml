@@ -39,7 +39,7 @@ jobs:
           cp docs/index.html _site/
           cp -R docs/site docs/brand _site/
           cp docs/screenshots/tour.gif docs/screenshots/{picks,applier,usage}-light.png _site/screenshots/
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
       - id: publish
