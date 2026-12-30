@@ -169,6 +169,15 @@ export const GithubMarkdown = memo(function GithubMarkdown({
     () => [rehypeRaw, [rehypeGithub, { repo }], [rehypeSanitize, SCHEMA]],
     [repo],
   );
+  // Parsing thousands of nested blockquotes can stall the UI before the error
+  // boundary gets a chance to run. Keep the original text readable instead.
+  if (/^ {0,3}(?:>[ \t]*){128}/m.test(children)) {
+    return (
+      <div className="gh-md">
+        <p className="gh-md-raw">{children}</p>
+      </div>
+    );
+  }
   return (
     <div className="gh-md">
       <Fallback key={children} text={children}>

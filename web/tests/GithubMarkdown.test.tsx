@@ -251,10 +251,22 @@ describe("GithubMarkdown", () => {
     expect(view.container.textContent).toBe("two");
   });
 
-  it.each([
-    ["quotes", ">".repeat(20_000)],
-    ["elements", "<div>".repeat(4_000)],
-  ])("shows deeply nested %s without throwing", (_name, text) => {
+  it.each([">".repeat(20_000), "intro\n  " + "> ".repeat(200)])(
+    "preserves extremely deep quotes as plain text (%#)",
+    (prefix) => {
+      const text = prefix + "<b>quoted</b>";
+      expect(show(text).querySelector(".gh-md-raw")?.textContent).toBe(text);
+    },
+  );
+
+  it("still formats ordinary nested quotes", () => {
+    expect(show("> > reply").querySelector("blockquote blockquote")?.textContent).toContain(
+      "reply",
+    );
+  });
+
+  it("shows deeply nested elements without throwing", () => {
+    const text = "<div>".repeat(4_000);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect(() => show(text)).not.toThrow();
     vi.restoreAllMocks();
