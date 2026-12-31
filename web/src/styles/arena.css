@@ -1254,11 +1254,12 @@ a.arena-cell:hover {
 
 @media (max-width: 640px) {
   .arena-page :is(.btn-primary, .btn-secondary, .arena-back, .arena-segments button),
-  .arena-page :is(summary, .page-tab, .arena-filter > a, .arena-column-head > a) {
+  .arena-page
+    :is(summary, .page-tab, .arena-filter > a, .arena-column-head > a, .arena-notice > a) {
     min-height: 2.75rem;
   }
 
-  .arena-page :is(.page-tab, .arena-filter > a, .arena-column-head > a) {
+  .arena-page :is(.page-tab, .arena-filter > a, .arena-column-head > a, .arena-notice > a) {
     display: inline-flex;
     align-items: center;
   }

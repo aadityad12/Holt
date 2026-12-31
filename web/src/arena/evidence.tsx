@@ -30,7 +30,9 @@ export function splitDiff(diff: string): FileDiff[] {
         added: body.filter((line) => line.startsWith("+")).length,
         removed: body.filter((line) => line.startsWith("-")).length,
         // A file that was only renamed or is not text has no hunks: its head says so.
-        text: (start === -1 ? head.slice(1) : body).join("\n"),
+        text: (start === -1 ? head.filter((line) => !line.startsWith("diff --git ")) : body).join(
+          "\n",
+        ),
       };
     });
 }

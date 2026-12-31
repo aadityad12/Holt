@@ -7,7 +7,7 @@ import {
 } from "@holt/shared";
 import { useCallback, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { ApiResponseError, fetchArenaEvidence, fetchArenaMatch } from "../api.js";
+import { ApiResponseError, fetchArenaRunEvidence, fetchArenaMatch } from "../api.js";
 import { CheckIcon, CrossIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";
 import { contendersOf } from "./answer.js";
@@ -269,7 +269,7 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
   const loaded = useLoad(loadMatch, isRunning);
   const loadEvidence = useCallback(
     (signal: AbortSignal) =>
-      fetchArenaEvidence(runId, { signal, onUnauthorized }).catch((failure: unknown) => {
+      fetchArenaRunEvidence(runId, { signal, onUnauthorized }).catch((failure: unknown) => {
         // A run that left nothing behind is an answer, not a failure.
         if (failure instanceof ApiResponseError && failure.status === 404) return null;
         throw failure;

@@ -200,6 +200,10 @@ describe("a run in words", () => {
     expect(
       splitDiff("diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n"),
     ).toMatchObject([{ path: "x.png", added: 0, text: "Binary files a/x.png and b/x.png differ" }]);
+    // Text that is no diff is shown whole.
+    expect(splitDiff("not a diff\nat all")).toMatchObject([
+      { path: "", text: "not a diff\nat all" },
+    ]);
   });
 
   it("reads a time as people say it", () => {
