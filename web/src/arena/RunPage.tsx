@@ -1,282 +1,141 @@
 /** `/arena/:id/runs/:runId`: what one run did, wrote and used. */
-import {
-  arenaRunVerdict,
-  type ArenaLimitDeltaDto,
-  type ArenaRunDto,
-  type ArenaRunEvidenceDto,
-} from "@holt/shared";
-import { useCallback, type KeyboardEvent, type ReactNode } from "react";
-import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { ApiResponseError, fetchArenaRunEvidence } from "../api.js";
-import { CheckIcon, CrossIcon } from "../components/icons.js";
-import { LoadError } from "../components/LoadError.js";
+import { arenaRunVerdict, type ArenaLimitDeltaDto, type ArenaRunDto } from "@holt/shared";
+import type { KeyboardEvent, ReactNode } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { ApiResponseError } from "../api.js";
 import { contendersOf } from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
   BackLink,
   DOLLARS_NOTE,
+  Fold,
   isStopping,
-  Loading,
-  refusalText,
   Unloaded,
-  useLoad,
   useMatch,
+  useQuery,
 } from "./common.js";
-import { CodeView, PlainText } from "./evidence.js";
-import {
-  blankReason,
-  failureText,
-  formatCount,
-  formatDollars,
-  formatDuration,
-  formatPlan,
-  plainText,
-  plural,
-  runCost,
-  setupKey,
-  taskTitle,
-} from "./format.js";
+import { Evidence, runSentence, useEvidence } from "./evidence.js";
+import { blankReason, formatCount, formatDollars, formatPlan, taskTitle } from "./format.js";
 
 const TABS = [
   ["code", "Code"],
+  ["answer", "Answer"],
   ["tests", "Tests"],
   ["steps", "Steps"],
-  ["numbers", "Numbers"],
+  ["usage", "Usage"],
 ] as const;
 
-/** What happened, in one line. */
-export function runSentence(run: ArenaRunDto): string {
-  const time = run.duration_ms === null ? "" : ` in ${formatDuration(run.duration_ms)}`;
-  const cost = runCost(run);
-  const spent = `${time}${cost === null ? "" : ` for ${formatDollars(cost)}`}`;
-  const cases =
-    run.cases_passed === null || run.cases_total === null
-      ? undefined
-      : { passed: run.cases_passed, total: run.cases_total };
-  switch (arenaRunVerdict(run)) {
-    case "passed":
-      return cases === undefined
-        ? `Passed the check${spent}.`
-        : `Passed all ${plural(cases.total, "test case")}${spent}.`;
-    case "failed":
-      if (run.status === "timed_out") {
-        return `Ran out of time${time.replace(" in ", " after ")}. ${
-          cases === undefined
-            ? "What it left does not count as passed."
-            : `What it left passes ${cases.passed} of ${plural(cases.total, "test case")}.`
-        }`;
-      }
-      return cases === undefined
-        ? `Failed the check${spent}.`
-        : `Passed ${cases.passed} of ${plural(cases.total, "test case")}${spent}.`;
-    case "ungraded":
-      return run.status === "timed_out"
-        ? `Ran out of time${time.replace(" in ", " after ")}. No test checks this task.`
-        : `Finished${spent}. No test checks this task.`;
-    case "broken":
-      return `This run broke and does not count. ${failureText(run.failure)}`;
-    case "active":
-      return run.status === "queued" ? "This run has not started yet." : "This run is still going.";
-    case "stopped":
-      return `This run was ${run.status === "cancelled" ? "cancelled" : "cut off when Holt restarted"} and does not count.`;
-  }
-}
-
-function Tests({
-  evidence,
-  checkPassed,
-}: {
-  evidence: ArenaRunEvidenceDto;
-  /** Null when no check ran. */
-  checkPassed: boolean | null;
-}) {
-  const cases = [...evidence.cases].sort((a, b) => Number(a.passed) - Number(b.passed));
-  const output = evidence.check_output;
-  if (cases.length === 0 && output === "") {
-    return (
-      <p className="arena-quiet">
-        {checkPassed === null
-          ? "No test ran on this result."
-          : `The check ${checkPassed ? "passed" : "failed"}, and printed nothing.`}
-      </p>
-    );
-  }
+function Facts({ rows }: { rows: [string, ReactNode][] }) {
   return (
-    <>
-      {cases.length === 0 ? (
-        <p className="arena-quiet">The check does not name its test cases. Its output is below.</p>
-      ) : (
-        <ul className="arena-cases">
-          {cases.map((entry, index) => (
-            <li key={index}>
-              <span className="arena-state" data-verdict={entry.passed ? "passed" : "failed"}>
-                {entry.passed ? <CheckIcon /> : <CrossIcon />}
-                <span className="visually-hidden">{entry.passed ? "Passed" : "Failed"}</span>
-              </span>
-              {plainText(entry.name)}
-            </li>
-          ))}
-        </ul>
-      )}
-      <h2 className="arena-section-title">Output of the check</h2>
-      {output === "" ? (
-        <p className="arena-quiet">The check printed nothing.</p>
-      ) : (
-        <>
-          {evidence.check_output_cut ? (
-            <p className="arena-notice">Only a part is shown. The output was too long.</p>
-          ) : null}
-          <PlainText text={output} isCode />
-        </>
-      )}
-    </>
+    <dl className="arena-facts">
+      {rows.map(([name, value]) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
-const STEP_KINDS: Record<ArenaRunEvidenceDto["steps"][number]["kind"], string> = {
-  text: "Said",
-  tool: "Did",
-  refused: "Refused",
-  error: "Error",
-};
-
-const clock = (seconds: number): string =>
-  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-
-function Steps({ evidence }: { evidence: ArenaRunEvidenceDto }) {
-  if (evidence.steps.length === 0) return <p className="arena-quiet">No step was recorded.</p>;
-  return (
-    <>
-      {evidence.steps_cut ? (
-        <p className="arena-notice">Only a part of the steps is shown. There were too many.</p>
-      ) : null}
-      <ol className="arena-timeline">
-        {evidence.steps.map((step, index) => (
-          <li key={index} data-kind={step.kind}>
-            <span className="arena-quiet">{clock(step.at)}</span>
-            <span className="arena-step-kind">{STEP_KINDS[step.kind]}</span>
-            <PlainText text={step.text} isCode={step.kind !== "text"} />
-          </li>
-        ))}
-      </ol>
-      {evidence.answer === "" ? null : (
-        <>
-          <h2 className="arena-section-title">Its last message</h2>
-          <PlainText text={evidence.answer} />
-        </>
-      )}
-    </>
-  );
-}
-
-function Facts({ title, rows }: { title: string; rows: [string, ReactNode][] }) {
-  return (
-    <section aria-label={title}>
-      <h2 className="arena-section-title">{title}</h2>
-      <dl className="arena-facts">
-        {rows.map(([name, value]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
-}
-
-function limitText({
-  before_percent,
-  after_percent,
+const limitText = ({
+  before_percent: before,
+  after_percent: after,
   delta_percent,
   blank_reason,
-}: ArenaLimitDeltaDto) {
-  return delta_percent === null
+}: ArenaLimitDeltaDto): string =>
+  delta_percent === null
     ? `Unknown: ${blankReason(blank_reason)}`
-    : `${formatPlan(delta_percent)}${
-        before_percent === null || after_percent === null
-          ? ""
-          : ` (from ${formatPlan(before_percent)} to ${formatPlan(after_percent)})`
-      }`;
-}
+    : before === null || after === null
+      ? formatPlan(delta_percent)
+      : `From ${formatPlan(before)} to ${formatPlan(after)}`;
 
-function Numbers({ run }: { run: ArenaRunDto }) {
-  const { usage } = run;
+function Usage({ run }: { run: ArenaRunDto }) {
+  const { usage, limit_5h, limit_7d } = run;
   const isRecorded = usage.usage_events > 0;
-  const notRead = "Unknown: it could not be read";
-  const count = (value: number | null) => (value === null ? notRead : formatCount(value));
+  const share = ({ delta_percent }: ArenaLimitDeltaDto) =>
+    delta_percent === null ? "Unknown" : formatPlan(delta_percent);
+  const limits = [limitText(limit_5h), limitText(limit_7d)] as const;
+  const events: [string, number][] = [
+    ["Questions it asked", run.questions],
+    ["Commands it was refused", run.refusals],
+    ["Times it stopped early", run.stops],
+  ];
+  const counts = (isZero: boolean) =>
+    events
+      .filter(([, count]) => (count === 0) === isZero)
+      .map(([name, count]): [string, string] => [name, formatCount(count)]);
   return (
-    <div className="arena-numbers">
+    <div className="arena-usage">
       <Facts
-        title="Result"
         rows={[
           [
-            "Test cases passed",
-            run.cases_passed === null || run.cases_total === null
-              ? "The check does not say"
-              : `${run.cases_passed} of ${run.cases_total}`,
+            "Tokens",
+            !isRecorded
+              ? "Unknown: the tool reported none"
+              : usage.total_tokens === null
+                ? "Unknown"
+                : formatCount(usage.total_tokens),
           ],
-          ["Time", run.duration_ms === null ? "Unknown" : formatDuration(run.duration_ms)],
-          ["Files changed", count(run.files_changed)],
-          ["Lines added", count(run.lines_added)],
-          ["Lines removed", count(run.lines_removed)],
-          ["Questions it asked", formatCount(run.questions)],
-          ["Commands it was refused", formatCount(run.refusals)],
-          ["Times it stopped early", formatCount(run.stops)],
-        ]}
-      />
-      <Facts
-        title="Tokens and cost"
-        rows={
-          isRecorded
-            ? [
-                ["Read, new", formatCount(usage.input_tokens)],
-                ["Read again from cache", formatCount(usage.cache_read_tokens)],
-                [
-                  "Written to cache",
-                  formatCount(usage.cache_write_5m_tokens + usage.cache_write_1h_tokens),
-                ],
-                ["Written as an answer", formatCount(usage.output_tokens)],
-                ["Written while thinking", formatCount(usage.reasoning_tokens)],
-                [
-                  "All tokens",
-                  <strong key="all">
-                    {usage.total_tokens === null ? "Unknown" : formatCount(usage.total_tokens)}
-                  </strong>,
-                ],
-                ["Web searches", formatCount(usage.web_search_requests)],
-                [
-                  "Cost",
-                  usage.cost_usd === null
-                    ? "Unknown: Holt has no price for this model"
-                    : `${formatDollars(usage.cost_usd)}${usage.unpriced_events > 0 ? ", without parts that have no price" : ""}`,
-                ],
-              ]
-            : [["Usage", "Unknown: the tool reported none"]]
-        }
-      />
-      <Facts
-        title="Share of your plan"
-        rows={[
-          ["5-hour limit", limitText(run.limit_5h)],
-          ["Weekly limit", limitText(run.limit_7d)],
-        ]}
-      />
-      <Facts
-        title="For looking it up"
-        rows={[
           [
-            "Started",
-            run.started_at === null ? "Not yet" : new Date(run.started_at).toLocaleString(),
+            "API cost",
+            !isRecorded
+              ? "Unknown"
+              : usage.cost_usd === null
+                ? "Unknown: Holt has no price for this model"
+                : `${formatDollars(usage.cost_usd)}${usage.unpriced_events > 0 ? ", without parts that have no price" : ""}`,
           ],
-          ["Setup", `${run.recipe_id}, version ${run.recipe_version}`],
-          ["Task version", run.task_version.slice(0, 12)],
-          ["Session", run.session_id],
-          ["Exit code of the check", run.check_exit_code ?? "None"],
-          ...(run.failure === null ? [] : [["Failure", run.failure] as [string, ReactNode]]),
+          ["5-hour limit", share(limit_5h)],
+          ["Weekly limit", share(limit_7d)],
+          ...counts(false),
         ]}
       />
-      <p className="arena-note">{DOLLARS_NOTE}</p>
+      {isRecorded ? (
+        <Fold label="Token breakdown">
+          <Facts
+            rows={[
+              ["New input", formatCount(usage.input_tokens)],
+              ["Cached reads", formatCount(usage.cache_read_tokens)],
+              [
+                "Cache writes",
+                formatCount(usage.cache_write_5m_tokens + usage.cache_write_1h_tokens),
+              ],
+              ["Output", formatCount(usage.output_tokens)],
+              ["Reasoning", formatCount(usage.reasoning_tokens)],
+              ["Web searches", formatCount(usage.web_search_requests)],
+            ]}
+          />
+          <p className="arena-note">{DOLLARS_NOTE}</p>
+        </Fold>
+      ) : null}
+      <Fold label="Plan details">
+        <Facts
+          rows={
+            limits[0] === limits[1]
+              ? [["Both limits", limits[0]]]
+              : [
+                  ["5-hour limit", limits[0]],
+                  ["Weekly limit", limits[1]],
+                ]
+          }
+        />
+      </Fold>
+      <Fold label="Run details">
+        <Facts
+          rows={[
+            ...counts(true),
+            [
+              "Started",
+              run.started_at === null ? "Not yet" : new Date(run.started_at).toLocaleString(),
+            ],
+            ["Setup", `${run.recipe_id}, version ${run.recipe_version}`],
+            ["Task version", run.task_version.slice(0, 12)],
+            ["Session", run.session_id],
+            ["Exit code of the check", run.check_exit_code ?? "None"],
+            ...(run.failure === null ? [] : [["Failure", run.failure] as [string, ReactNode]]),
+          ]}
+        />
+      </Fold>
     </div>
   );
 }
@@ -284,29 +143,20 @@ function Numbers({ run }: { run: ArenaRunDto }) {
 export function RunPage({ catalog, onUnauthorized }: PageProps) {
   const { id = "", runId = "" } = useParams<{ id: string; runId: string }>();
   const { state } = useLocation();
-  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [query, change] = useQuery();
   const loaded = useMatch(id, onUnauthorized);
   const { data: match } = loaded;
-  // Turns true when the run ends, and only then is there something to ask for.
-  const hasEvidence = match?.runs.find((entry) => entry.id === runId)?.has_evidence === true;
-  const loadEvidence = useCallback(
-    async (signal: AbortSignal) => {
-      if (!hasEvidence) return null;
-      return fetchArenaRunEvidence(runId, { signal, onUnauthorized }).catch((failure: unknown) => {
-        // A run that left nothing behind is an answer, not a failure.
-        if (failure instanceof ApiResponseError && failure.status === 404) return null;
-        throw failure;
-      });
-    },
-    [runId, hasEvidence, onUnauthorized],
-  );
-  const evidence = useLoad(loadEvidence);
-  const back = { to: `/arena/${id}`, label: "Match" };
-  const contenders = match === undefined ? [] : contendersOf(match, catalog.recipes);
-  const runs = contenders.flatMap((entry) => entry.all);
-  const at = runs.findIndex((run) => run.id === runId);
+  const contender =
+    match === undefined
+      ? undefined
+      : contendersOf(match, catalog.recipes).find(({ all }) => all.some((run) => run.id === runId));
+  const runs = contender?.all ?? [];
+  const at = runs.findIndex((entry) => entry.id === runId);
   const run = runs[at];
-  if (match === undefined || run === undefined) {
+  const evidence = useEvidence(run, onUnauthorized);
+  const back = { to: `/arena/${id}`, label: "Match" };
+  if (match === undefined || contender === undefined || run === undefined) {
     return (
       <Unloaded
         what="run"
@@ -316,33 +166,36 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
     );
   }
 
-  const tab = TABS.find(([name]) => name === params.get("tab"))?.[0] ?? "code";
-  const show = (name: string) => setParams({ tab: name }, { replace: true, state });
+  const verdict = arenaRunVerdict(run);
+  const tabs = TABS.filter(([name]) => name !== "tests" || verdict !== "ungraded");
+  const tab = tabs.find(([name]) => name === query.get("tab"))?.[0] ?? "code";
   const moveTab = (event: KeyboardEvent) => {
-    const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-    if (by === 0) return;
+    const now = tabs.findIndex(([name]) => name === tab);
+    const to = { ArrowRight: now + 1, ArrowLeft: now - 1, Home: 0, End: -1 }[event.key];
+    if (to === undefined) return;
     event.preventDefault();
-    const now = TABS.findIndex(([name]) => name === tab);
-    const next = TABS[(now + by + TABS.length) % TABS.length]![0];
-    show(next);
+    const next = tabs.at(to % tabs.length)![0];
+    change({ tab: next });
     document.getElementById(`arena-tab-${next}`)?.focus();
   };
-  const name = contenders.find((entry) => entry.key === setupKey(run))!.name;
+  // Stays in place at the ends, so that the focus does too.
   const beside = (index: number, label: string) => {
-    const other = runs[index];
-    return other === undefined ? (
-      <span className="btn-secondary" aria-disabled="true">
-        {label}
-      </span>
-    ) : (
-      <Link
-        to={`/arena/${id}/runs/${other.id}?tab=${tab}`}
-        state={state}
-        replace
+    const other = index < 0 ? undefined : runs[index];
+    return (
+      <button
+        type="button"
         className="btn-secondary"
+        aria-disabled={other === undefined}
+        onClick={() => {
+          if (other !== undefined)
+            navigate(
+              { pathname: `/arena/${id}/runs/${other.id}`, search: query.toString() },
+              { replace: true, state },
+            );
+        }}
       >
         {label}
-      </Link>
+      </button>
     );
   };
   return (
@@ -351,73 +204,65 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
         <BackLink {...back} />
         <div className="arena-head">
           <h1 id="arena-run" className="page-title">
-            {name}, run {run.repeat_number}
+            {contender.name}
+            {runs.length === 1 ? "" : `, run ${run.repeat_number} of ${runs.length}`}
           </h1>
-          <nav className="arena-actions" aria-label="Runs of this match">
-            {beside(at - 1, "Previous run")}
-            {beside(at + 1, "Next run")}
-          </nav>
+          {runs.length === 1 ? null : (
+            <nav className="arena-actions" aria-label={`Runs of ${contender.name}`}>
+              {beside(at - 1, "Previous")}
+              {beside(at + 1, "Next")}
+            </nav>
+          )}
         </div>
         <p className="arena-meta">{taskTitle(run.task_id, catalog.tasks)}</p>
       </div>
-      <p className="arena-run-line" data-verdict={arenaRunVerdict(run)}>
-        {isStopping(match) && arenaRunVerdict(run) === "active"
+      <p className="arena-run-line" data-verdict={verdict}>
+        {isStopping(match) && verdict === "active"
           ? "This run is being stopped and will not count."
           : runSentence(run)}
       </p>
-      <div>
-        <div className="page-tabs" role="tablist" aria-label="This run" onKeyDown={moveTab}>
-          {TABS.map(([entry, label]) => (
-            <button
-              key={entry}
-              id={`arena-tab-${entry}`}
-              type="button"
-              role="tab"
-              className="page-tab"
-              aria-selected={entry === tab}
-              aria-controls="arena-run-panel"
-              tabIndex={entry === tab ? 0 : -1}
-              onClick={() => show(entry)}
-            >
-              {label}
-            </button>
-          ))}
+      {run.has_evidence ? (
+        <div>
+          <div className="page-tabs" role="tablist" aria-label="This run" onKeyDown={moveTab}>
+            {tabs.map(([entry, label]) => (
+              <button
+                key={entry}
+                id={`arena-tab-${entry}`}
+                type="button"
+                role="tab"
+                className="page-tab"
+                aria-selected={entry === tab}
+                aria-controls="arena-run-panel"
+                tabIndex={entry === tab ? 0 : -1}
+                onClick={() => change({ tab: entry })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div
+            id="arena-run-panel"
+            role="tabpanel"
+            aria-labelledby={`arena-tab-${tab}`}
+            tabIndex={0}
+          >
+            {tab === "usage" ? (
+              <Usage run={run} />
+            ) : (
+              <Evidence run={run} part={tab} loaded={evidence} />
+            )}
+          </div>
         </div>
-        <div id="arena-run-panel" role="tabpanel" aria-labelledby={`arena-tab-${tab}`}>
-          {tab === "numbers" ? (
-            <Numbers run={run} />
-          ) : evidence.failure !== undefined ? (
-            <LoadError
-              message={refusalText(evidence.failure, "Unable to load what this run left.")}
-              onRetry={evidence.reload}
-            />
-          ) : evidence.data === undefined ? (
-            <Loading>Loading what this run left…</Loading>
-          ) : evidence.data === null ? (
-            <p className="arena-quiet">
-              {arenaRunVerdict(run) === "active"
-                ? "This shows once the run has ended."
-                : "This run left no code, tests or steps. Runs from before this version of Arena did not keep them."}
-            </p>
-          ) : (
-            <>
-              {evidence.data.error === null ? null : (
-                <div className="arena-notice">
-                  <p>{run.failure === "not_ready" ? "What Holt found:" : "The tool said:"}</p>
-                  <PlainText text={evidence.data.error} isCode />
-                </div>
-              )}
-              {tab === "code" ? (
-                <CodeView diff={evidence.data.diff} isCut={evidence.data.diff_cut} />
-              ) : tab === "tests" ? (
-                <Tests evidence={evidence.data} checkPassed={run.check_passed} />
-              ) : (
-                <Steps evidence={evidence.data} />
-              )}
-            </>
+      ) : verdict === "active" ? (
+        <p className="arena-quiet">Code, answer and steps show when the run has ended.</p>
+      ) : (
+        <div className="arena-stack">
+          {verdict === "broken" || verdict === "stopped" ? null : (
+            <p className="arena-quiet">Code, answer and steps weren’t saved for this run.</p>
           )}
+          <Usage run={run} />
         </div>
-      </div>
+      )}
     </section>
   );
 }

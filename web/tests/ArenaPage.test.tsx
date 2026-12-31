@@ -102,16 +102,24 @@ afterEach(() => {
 });
 
 describe("Arena results", () => {
-  it("shows what runs, then the answer, the chart, the table and the matches", async () => {
+  const ENV = `s-env-template@${hash("a")}`;
+  const unfold = (label: string | RegExp) => {
+    fireEvent.click(screen.getByText(label));
+    // jsdom opens it, and tells of it a task later.
+    return waitFor(() => expect(screen.getByText(label).closest("details")!.open).toBe(true));
+  };
+
+  it("shows what runs, then the answer, the table, the folded chart and the matches", async () => {
     const server = serve({}, [RUNNING, ...IDLE]);
-    open("/arena");
-    const answer = await heading("Too few runs to compare yet.");
+    open(`/arena?show=${ENV}`);
+    const answer = await heading("Best score: Opus 5.6, 92% of tests at $1.40 a run.");
     const strip = await screen.findByText("Opus 5.6 working and GPT-6.3 Astra testing the result");
     const order = [
       strip,
       answer,
-      screen.getByRole("figure", { name: "Result against usage" }),
-      screen.getByRole("table", { name: /typical run/ }),
+      screen.getByText("Early result · 3 runs each"),
+      screen.getByRole("table", { name: /typical run, best/ }),
+      screen.getByText("Result vs. usage"),
       screen.getByRole("heading", { name: "Matches" }),
     ];
     for (const [index, element] of order.slice(1).entries()) {
@@ -119,63 +127,154 @@ describe("Arena results", () => {
         order[index]!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     }
-    expect(href("Watch the match")).toBe(`/arena/${RUNNING.id}`);
-    expect(screen.queryByRole("link", { name: "New match" })).toBeNull();
+    expect(screen.queryByRole("figure")).toBeNull();
+    expect(href("Watch")).toBe(`/arena/${RUNNING.id}`);
+    expect(href("New match")).toBe("/arena/new");
     // Only the match that runs is asked for by itself.
     expect(
       server.calls.filter(({ route }) => route.startsWith(`${MATCHES}/`)).map(({ route }) => route),
     ).toEqual([`${MATCHES}/${RUNNING.id}`]);
+    follow("Tasks");
+    expect(href("Match running")).toBe(`/arena/${RUNNING.id}`);
+    expect(screen.queryByRole("link", { name: "Watch" })).toBeNull();
   });
 
-  it("filters by one task, and names what does not count", async () => {
-    serve();
+  it("starts with the task of the last match that ended with a result", async () => {
+    const broke = { status: "failed", failure: "runner_error" } as const;
+    const failed = match("6", [unfinished("opus-high", 1, { ...broke, of: TASKS[2]! })]);
+    serve({}, [RUNNING, failed, BROKEN, FINISHED]);
     open("/arena");
-    const filter = await screen.findByLabelText("Show results for");
-    expect(screen.queryByText("3 runs each")).toBeNull();
-    fireEvent.change(filter, { target: { value: `s-env-template@${hash("a")}` } });
-    expect(screen.getByText("3 runs each")).toBeTruthy();
+    const filter = await screen.findByLabelText<HTMLSelectElement>("Results for");
+    expect(filter.value).toBe(`s-log-rollup@${hash("b")}`);
+    expect([...filter.querySelectorAll("optgroup")].map(({ label }) => label)).toEqual([
+      "Tasks",
+      "Task types",
+    ]);
+  });
+
+  it("shows the numbers of one task and its matches, or all", async () => {
+    serve();
+    open(`/arena?show=${ENV}`);
+    const filter = await screen.findByLabelText("Results for");
     expect(href("See the task")).toBe("/arena/tasks/s-env-template");
+    const columns = () =>
+      within(screen.getByRole("table", { name: /best result first/ }))
+        .getAllByRole("columnheader")
+        .map(({ textContent }) => textContent);
+    expect(columns()).toEqual(["Setup", "Tests passed", "Successful runs", "API cost", "Time"]);
+    expect(screen.getAllByRole("link", { name: /days? ago$/ })).toHaveLength(1);
+
     fireEvent.change(filter, { target: { value: `s-log-rollup@${hash("b")}` } });
-    expect(screen.getByText(/2 broken runs do not count/)).toBeTruthy();
-    // Nothing to draw where nothing is graded.
+    await screen.findByText("2 broken runs excluded.");
+    expect(screen.getByRole("row", { name: /ago/ }).textContent).toContain("2 broken runs");
+    expect(screen.queryByText("Finished")).toBeNull();
+    press("All matches (3)");
+    await heading("All matches");
+    expect(place).toContain("matches=all");
+    expect(href("Env file parser")).toBe(`/arena/${FINISHED.id}`);
+
+    // Nothing to draw where nothing is graded, and no other task's matches.
     fireEvent.change(filter, { target: { value: `own-settings-page@${hash("e")}` } });
-    expect(screen.queryByRole("figure")).toBeNull();
-    expect(screen.queryByRole("columnheader", { name: "Result" })).toBeNull();
+    await heading("No automated check. Compare the work in each match.");
+    expect(columns()).toEqual(["Setup", "Runs", "API cost", "Time"]);
+    expect(screen.queryByText("Result vs. usage")).toBeNull();
+    expect(place).not.toContain("matches=all");
+
+    fireEvent.change(filter, { target: { value: "bulk-implementation.S" } });
+    await screen.findByText("Early result · 10 runs each over 2 tasks");
+    expect(screen.getByRole("link", { name: "Request log summary" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Rewrite the settings page intro" })).toBeNull();
   });
 
-  it("draws each setup as a named point, by any usage, and lists those without a reading", async () => {
-    serve();
+  it("does not show another task's results for one that has none", async () => {
+    const late = unfinished("codex", 1, { of: TASKS[2]!, status: "cancelled" });
+    const stopped = { ...match("6", [late]), status: "cancelled" as const };
+    serve({}, [stopped, ...IDLE]);
+    open(`/arena?show=m-mini-kv@${hash("c")}`);
+    expect(await screen.findByText("No completed results for this task yet.")).toBeTruthy();
+    expect(screen.getByLabelText<HTMLSelectElement>("Results for").selectedOptions[0]!.text).toBe(
+      "Key-value store that survives a crash",
+    );
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+    expect(screen.getByRole("row", { name: /ago/ }).textContent).toContain("Cancelled");
+  });
+
+  it("says how many runs a number is from, where some have none", async () => {
+    const partly = match("6", [
+      run("opus-high", 1, { cost: 1 }),
+      run("opus-high", 2, { cost: null }),
+      run("codex", 1, { cost: null }),
+    ]);
+    serve({ "GET /api/arena/results": results([partly]) }, [partly]);
     open("/arena");
-    const chart = await screen.findByRole("figure", { name: "Result against usage" });
+    const table = await screen.findByRole("table", { name: /best result first/ });
+    expect(within(table).getByRole("row", { name: /^Opus/ }).textContent).toContain(
+      "$1.00 1 of 2 runs",
+    );
+    expect(within(table).getByRole("row", { name: /^GPT/ }).textContent).toContain("Unknown");
+  });
+
+  it("draws each setup as a named point once opened, by any usage it can compare", async () => {
+    serve();
+    open("/arena?show=bulk-implementation.S");
+    await screen.findByText("Result vs. usage");
+    await unfold("Result vs. usage");
+    const chart = await screen.findByRole("figure", { name: "Result vs. usage" });
     const points = () => within(chart).getAllByRole("img");
     expect(points()).toHaveLength(4);
     const codex = within(chart).getByRole("img", {
       name: "GPT-6.3 Astra: result 77%, $0.92 a run",
     });
-    expect(codex.getAttribute("data-beaten")).toBe("true");
-    expect(within(chart).getByText(/Another setup does at least as well/)).toBeTruthy();
     // By keyboard as with the mouse.
+    expect(chart.textContent).toContain("Higher scores are better. Lower usage is farther left.");
     fireEvent.focus(codex);
     expect(within(chart).getByText(/result 77%, \$0\.92 a run\./)).toBeTruthy();
-    expect(screen.getAllByRole("row", { name: /^GPT-6\.3 Astra 77%/ })[0]!.dataset["active"]).toBe(
-      "true",
-    );
 
     fireEvent.click(within(chart).getByRole("button", { name: /^5-hour/ }));
     expect(points()).toHaveLength(3);
-    expect(within(chart).getByText("Not drawn, no reading: Gemini 3.5 Flash")).toBeTruthy();
+    expect(within(chart).getByText("No reading: Gemini 3.5 Flash")).toBeTruthy();
+    cleanup();
+
+    // One point is no comparison: Gemini has no reading of a limit.
+    serve();
+    open(`/arena?show=s-log-rollup@${hash("b")}`);
+    await screen.findByText("Result vs. usage");
+    await unfold("Result vs. usage");
+    await screen.findByRole("figure");
+    expect(screen.queryByRole("button", { name: /^5-hour/ })).toBeNull();
   });
 
   it("draws the chart as wide as its place at once, without waiting for a resize", async () => {
     const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(300);
     try {
       serve();
-      open("/arena");
-      const plot = await screen.findByRole("group", { name: "Cost of a run, by result" });
+      open("/arena?show=bulk-implementation.S");
+      await screen.findByText("Result vs. usage");
+      await unfold("Result vs. usage");
+      const plot = await screen.findByRole("group", { name: "API cost of a run, by result" });
       expect(plot.getAttribute("width")).toBe("300");
     } finally {
       width.mockRestore();
     }
+  });
+
+  it("says when the results are from before, and offers another try", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const RESULT = "GET /api/arena/results";
+    const server = serve({}, [RUNNING, ...IDLE]);
+    open("/arena");
+    await screen.findByLabelText("Results for");
+    server.set(RESULT, refuse(500, {}));
+    server.set(MATCHES, {
+      matches: [{ ...summary(RUNNING), completed_runs: 3 }, ...IDLE.map(summary)],
+    });
+    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
+    const stale = "Couldn’t refresh the results. These are from before.";
+    expect(await screen.findByText(stale)).toBeTruthy();
+    expect(screen.getByLabelText("Results for")).toBeTruthy();
+    server.set(RESULT, RESULTS);
+    press("Try again");
+    await waitFor(() => expect(screen.queryByText(stale)).toBeNull());
   });
 
   it("starts with three steps and their state", async () => {
@@ -217,14 +316,20 @@ describe("Arena results", () => {
     const REMOVE = `DELETE /api/arena/waiting/${waiting.id}`;
     const server = serve({ [MATCHES]: list, [REMOVE]: refuse(500, {}) });
     open("/arena");
-    const section = await screen.findByRole("region", { name: "Waiting for left over quota" });
+    const section = await screen.findByRole("region", { name: "Waiting for spare quota" });
     expect(section.textContent).toContain("It may not fit in what is left.");
-    expect(href("Turn it on in Limits")).toBe("/usage/limits");
+    expect(section.textContent).toContain("Automatic starts are off.");
+    expect(href("Turn them on in Limits")).toBe("/usage/limits");
     press(/^Remove/);
     expect(await within(section).findByText("Unable to remove the match.")).toBeTruthy();
     server.set(REMOVE, { ...list, waiting: [] });
     press(/^Remove/);
     await waitFor(() => expect(section.isConnected).toBe(false));
+    cleanup();
+
+    server.set(MATCHES, { ...list, waiting: [waiting, { ...waiting, id: matchId("8") }] });
+    open("/arena");
+    expect((await screen.findByText("Waiting (2)")).closest("details")!.open).toBe(false);
   });
 });
 
@@ -606,55 +711,153 @@ describe("a new Arena match", () => {
 });
 
 describe("Arena match page", () => {
-  it("shows a column for each setup with its runs, and only claims what this match saw", async () => {
-    serve();
+  const pane = (name: string) => screen.getByRole("region", { name });
+  const pressed = (group: string) =>
+    within(screen.getByRole("group", { name: group }))
+      .getAllByRole("button", { pressed: true })
+      .map(({ textContent }) => textContent);
+
+  it("says what this match saw, then its numbers, and asks for no other results", async () => {
+    const server = serve();
     open(`/arena/${FINISHED.id}`);
-    await heading("Too few runs to compare yet.");
-    expect(screen.getByText(/^Best score in this match: Opus 5\.6, 92% of tests/)).toBeTruthy();
-    expect(screen.getByText(/This match alone, 3 runs each/)).toBeTruthy();
-    const codex = screen.getByRole("region", { name: "GPT-6.3 Astra" });
-    expect(codex.textContent).toContain("77%");
-    expect(codex.textContent).toContain("Runs passed1 of 3");
-    expect(codex.textContent).toContain("Cost per run$0.92");
-    expect(codex.textContent).toContain("Cost in total$2.81");
-    expect(within(codex).getByRole("link", { name: /Run 2.*Out of time, 9 of 16/ })).toBeTruthy();
+    await heading("Best score: Opus 5.6, 92% of tests at $1.40 a run.");
+    const codex = screen.getByRole("row", { name: /^GPT-6\.3 Astra 77%/ });
+    expect(codex.textContent).toBe("GPT-6.3 Astra77%1 of 3$0.924 min 12 s");
+    expect(href("All results")).toBe(`/arena?show=s-env-template@${hash("a")}`);
+    expect(server.count("GET /api/arena/results")).toBe(0);
     expect(href("Run again")).toBe(
       "/arena/new?task=s-env-template&setup=opus-high%401&setup=sonnet-team%402&setup=codex%401&repeats=3",
     );
+    expect(screen.getByText("Match details").closest("details")!.open).toBe(false);
+    expect(screen.getByText("Total API cost").nextSibling?.textContent).toBe("$8.54");
     expect(href("Add runs of GPT-6.3 Astra")).toBe(
       "/arena/new?task=s-env-template&setup=codex%401&repeats=3",
     );
   });
 
-  it("names a winner only by all runs of the task", async () => {
+  it("shows the same part of the same run of two setups by name, and keeps it in the address", async () => {
+    const server = serve();
+    open(`/arena/${FINISHED.id}`);
+    await waitFor(() => expect(screen.getAllByText("src/parse.mjs")).toHaveLength(2));
+    expect(pane("Opus 5.6").textContent).toContain("16 of 16$1.40 · 3 min 36 s");
+    expect(pane("Sonnet 5.6 with a reviewer").textContent).toContain("14 of 16$0.47");
+    expect(pressed("What to show")).toEqual(["Code"]);
+
+    press("Answer");
+    await waitFor(() => expect(screen.getAllByText(/^The parser reads names/)).toHaveLength(2));
+    press("Run 2: Opus 5.6 13 of 16, Sonnet 5.6 with a reviewer 13 of 16");
+    await waitFor(() => expect(pane("Opus 5.6").textContent).toContain("13 of 16$1.57"));
+    expect(pane("Sonnet 5.6 with a reviewer").textContent).toContain("13 of 16$0.53");
+    type("Second setup to compare", "codex@1");
+    await waitFor(() =>
+      expect(pane("GPT-6.3 Astra").textContent).toContain("Out of time, 9 of 16"),
+    );
+    expect(screen.getByText("Run 2 of 3")).toBeTruthy();
+    expect(place).toBe(`/arena/${FINISHED.id}?tab=answer&run=2&right=codex%401`);
+    // One setup is not compared with itself.
+    const first = screen.getByLabelText<HTMLSelectElement>("First setup to compare");
+    expect([...first.options].filter(({ disabled }) => disabled).map(({ text }) => text)).toEqual([
+      "GPT-6.3 Astra",
+    ]);
+
+    fireEvent.click(screen.getByRole("link", { name: "Steps and usage of GPT-6.3 Astra, run 2" }));
+    await heading("GPT-6.3 Astra, run 2 of 3");
+    follow("Match");
+    await waitFor(() => expect(pane("GPT-6.3 Astra").textContent).toContain("9 of 16"));
+    expect(pressed("What to show")).toEqual(["Answer"]);
+    // Each run was asked for by itself, and only those that were shown.
+    expect(server.calls.some(({ route }) => route.includes("codex-3"))).toBe(false);
+  });
+
+  it("keeps both of two quick changes", async () => {
+    serve();
+    open(`/arena/${FINISHED.id}`);
+    await screen.findByRole("region", { name: "Opus 5.6" });
+    act(() => {
+      press("Tests");
+      press(/^Run 3/);
+    });
+    await waitFor(() => expect(place).toBe(`/arena/${FINISHED.id}?tab=tests&run=3`));
+  });
+
+  it("switches one pane at a time by the names of the setups", async () => {
+    serve();
+    open(`/arena/${FINISHED.id}?right=codex@1`);
+    const sides = await screen.findByRole("group", { name: "Setup to show" });
+    fireEvent.click(within(sides).getByRole("button", { name: "GPT-6.3 Astra" }));
+    await waitFor(() => expect(pressed("Setup to show")).toEqual(["GPT-6.3 Astra"]));
+    expect(pane("GPT-6.3 Astra").parentElement!.dataset["side"]).toBe("right");
+  });
+
+  it("shows nothing in place of a run or a setup that is not there", async () => {
+    const [one, two, broken] = [
+      run("opus-high", 1),
+      { ...run("opus-high", 2), has_evidence: false },
+      unfinished("codex", 1, { status: "failed", failure: "runner_error" }),
+    ];
+    const uneven = match("6", [one, two, broken]);
+    serve({}, [uneven]);
+    open(`/arena/${uneven.id}`);
+    await screen.findByText("src/parse.mjs");
+    expect(pane("GPT-6.3 Astra").textContent).toContain(
+      "This run broke and does not count. Holt hit an error of its own.",
+    );
+    press(/^Run 2/);
+    expect(
+      await screen.findByText("Code, answer and steps weren’t saved for this run."),
+    ).toBeTruthy();
+    expect(pane("GPT-6.3 Astra").textContent).toContain("This setup has no run 2.");
+    act(() => void go(`/arena/${uneven.id}?right=gone@1`));
+    expect(await screen.findByText("This setup is not in this match.")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "GPT-6.3 Astra" })).toBeNull();
+    type("Second setup to compare", "codex@1");
+    await screen.findByRole("region", { name: "GPT-6.3 Astra" });
+  });
+
+  it("starts with the answer where no file changed", async () => {
+    const same = match("6", [run("opus-high", 1, { files_changed: 0 })]);
+    serve({}, [same]);
+    open(`/arena/${same.id}`);
+    await screen.findByText(/^The parser reads names/);
+    // One run of one setup has nothing to choose and nothing to add up.
+    expect(screen.queryByText(/^Run 1 of/)).toBeNull();
+    expect(screen.queryByRole("table", { name: /typical run in this match/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Setup to show" })).toBeNull();
+  });
+
+  it("claims no winner, whatever all runs of the task say", async () => {
     const wide = many(95, 60);
     serve(
       { [`GET /api/arena/results`]: results([wide], { score: [["opus-high", "sonnet-team"]] }) },
       [wide],
     );
     open(`/arena/${wide.id}`);
-    await heading("Opus 5.6 is better: 95% of tests passed at $1.40 a run.");
+    await heading(/^Opus 5\.6 passed 95% of tests at \$1\.40 a run\. Sonnet 5\.6/);
+    expect(screen.queryByText(/is better/)).toBeNull();
   });
 
-  it("shows a run out of time that no test judged without a cross or a score", async () => {
+  it("shows a run out of time that no test judged without a cross, a score or tests", async () => {
     const [one, ...others] = UNCHECKED.runs;
     const late = { ...UNCHECKED, runs: [{ ...one!, status: "timed_out" as const }, ...others] };
     serve({}, [late]);
-    open(`/arena/${late.id}`);
-    const cell = await screen.findByRole("link", { name: /Run 1.*Out of time/ });
-    expect(cell.querySelector("svg, [data-verdict=failed]")).toBeNull();
-    const column = screen.getByRole("region", { name: "Opus 5.6" });
-    expect(column.textContent).toContain("Not tested");
-    expect(column.textContent).not.toMatch(/\d%|Runs passed/);
+    open(`/arena/${late.id}?tab=tests`);
+    await heading("No automated check. Compare the work below.");
+    expect(pane("Opus 5.6").textContent).toContain("Out of time");
+    expect(pane("Opus 5.6").querySelector("[data-verdict=failed]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Tests" })).toBeNull();
+    expect(pressed("What to show")).toEqual(["Code"]);
+    expect(screen.getAllByRole("columnheader").map(({ textContent }) => textContent)).not.toContain(
+      "Tests passed",
+    );
   });
 
-  it("does not offer to repeat a deleted task, nor show its id", async () => {
+  it("does not offer to retry a deleted task, nor show its id", async () => {
     const gone = { "GET /api/arena/tasks": { tasks: [] } };
     serve(gone);
     open(`/arena/${BROKEN.id}`);
     await heading("Deleted task");
-    expect(await screen.findByText("GPT-6.3 Astra: 2 runs broke.")).toBeTruthy();
-    for (const name of [/Run again/, /Add runs/, /Repeat/, /See the task/])
+    expect(await screen.findByText("GPT-6.3 Astra couldn’t run. 2 runs excluded.")).toBeTruthy();
+    for (const name of [/Run again/, /Add runs/, /Retry/, /See the task/])
       expect(screen.queryByRole("link", { name })).toBeNull();
     cleanup();
 
@@ -666,38 +869,37 @@ describe("Arena match page", () => {
     expect(document.querySelector("main, body")!.textContent).not.toMatch(/s-log-rollup|own-/);
   });
 
-  it("sets broken runs apart, with what to do and a way to repeat them", async () => {
+  it("sets broken runs apart, with what to do and a way to retry them", async () => {
     serve();
     open(`/arena/${BROKEN.id}`);
-    expect(await screen.findByText("GPT-6.3 Astra: 2 runs broke.")).toBeTruthy();
-    expect(screen.getByText(/Sign in to the tool again, then repeat/)).toBeTruthy();
-    expect(href("Repeat 2 broken runs of GPT-6.3 Astra")).toBe(
+    expect(await screen.findByText("GPT-6.3 Astra couldn’t run. 2 runs excluded.")).toBeTruthy();
+    expect(screen.getAllByText(/Sign in to the tool again, then repeat/)).not.toHaveLength(0);
+    expect(href("Retry 2 runs of GPT-6.3 Astra")).toBe(
       "/arena/new?task=s-log-rollup&setup=codex%401&repeats=2",
     );
-    const codex = screen.getByRole("region", { name: "GPT-6.3 Astra" });
-    expect(codex.textContent).toContain("No result yet");
-    expect(codex.querySelectorAll("[data-verdict=broken]")).toHaveLength(2);
+    expect(screen.getByRole("row", { name: "GPT-6.3 Astra Couldn’t run" })).toBeTruthy();
+    const codex = pane("GPT-6.3 Astra");
+    expect(codex.querySelectorAll("[data-verdict=broken]")).toHaveLength(1);
     expect(codex.querySelector("[data-verdict=failed]")).toBeNull();
     cleanup();
 
     const broken = { status: "failed", failure: "runner_error" } as const;
-    const none = match("6", [unfinished("opus-high", 1, broken), unfinished("codex", 1, broken)]);
+    const none = match("6", [
+      unfinished("opus-high", 1, broken),
+      ...[1, 2].map((repeat) => unfinished("codex", repeat, broken)),
+    ]);
     serve({}, [none]);
     open(`/arena/${none.id}`);
-    await heading("No run worked.");
-    expect(href("Repeat these 2 setups, 1 run each (2 in total)")).toContain(
-      "setup=opus-high%401&setup=codex%401&repeats=1",
-    );
+    await heading("No results to compare.");
+    // As many runs as broke of each setup, and never more.
+    expect(href("Retry 1 run of Opus 5.6")).toContain("setup=opus-high%401&repeats=1");
+    expect(href("Retry 2 runs of GPT-6.3 Astra")).toContain("setup=codex%401&repeats=2");
     cleanup();
 
-    // A match gives each setup the same number of runs, so the real number is said.
-    const uneven = match("7", [
-      unfinished("opus-high", 1, broken),
-      ...[1, 2, 3, 4, 5].map((repeat) => unfinished("codex", repeat, broken)),
-    ]);
-    serve({}, [uneven]);
-    open(`/arena/${uneven.id}`);
-    await screen.findByRole("link", { name: "Repeat these 2 setups, 5 runs each (10 in total)" });
+    const partly = match("7", [run("codex", 1), unfinished("codex", 2, broken)]);
+    serve({}, [partly]);
+    open(`/arena/${partly.id}`);
+    await screen.findByText("GPT-6.3 Astra: 1 run broke and is excluded.");
   });
 
   it("says that a cancelled match still stops, and asks until it has ended", async () => {
@@ -707,7 +909,7 @@ describe("Arena match page", () => {
     const route = `${MATCHES}/${RUNNING.id}`;
     const server = serve({}, [stopping]);
     open(`/arena/${RUNNING.id}`);
-    await heading("Stopping 2 runs.");
+    await heading("Stopping remaining runs…");
     expect(screen.queryByRole("button", { name: /match/ })).toBeNull();
     expect(screen.queryByRole("link", { name: /Run again|Add runs/ })).toBeNull();
     const ended = match("2", [
@@ -729,28 +931,7 @@ describe("Arena match page", () => {
     expect(server.count(MATCHES)).toBeGreaterThan(asked);
     cleanup();
     open("/arena");
-    expect(await screen.findByText(/^Stopping\. Another match can start/)).toBeTruthy();
-  });
-
-  it("names no winner from results that are older than the end of the match", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const wide = many(95, 60);
-    const going = { ...wide, status: "running" as const, running_runs: 1, ended_at: null };
-    const RESULT = "GET /api/arena/results";
-    const before = results([wide], { score: [["sonnet-team", "opus-high"]] });
-    const server = serve({ [RESULT]: before }, [going]);
-    open(`/arena/${wide.id}`);
-    await heading("64 of 64 runs done.");
-    let answer: (response: Response) => void = () => undefined;
-    server.set(RESULT, () => new Promise<Response>((resolve) => (answer = resolve)));
-    server.set(`${MATCHES}/${wide.id}`, { match: wide });
-    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
-    await heading("Finished.");
-    expect(screen.queryByRole("heading", { name: /is better/ })).toBeNull();
-    await act(async () =>
-      answer(Response.json(results([wide], { score: [["opus-high", "sonnet-team"]] }))),
-    );
-    await heading(/^Opus 5\.6 is better/);
+    expect(await screen.findByText("Stopping remaining runs…")).toBeTruthy();
   });
 
   it("says at least where a cost is not known", async () => {
@@ -760,24 +941,8 @@ describe("Arena match page", () => {
     ]);
     serve({}, [entry]);
     open(`/arena/${entry.id}`);
-    const column = await screen.findByRole("region", { name: "Opus 5.6" });
-    expect(column.textContent).toContain("Cost in totalAt least $1.00");
-  });
-
-  it("says both where the two measures disagree", async () => {
-    const wide = many(90, 50);
-    serve(
-      {
-        "GET /api/arena/results": results([wide], {
-          score: [["opus-high", "sonnet-team"]],
-          pass_rate: [["sonnet-team", "opus-high"]],
-        }),
-      },
-      [wide],
-    );
-    open(`/arena/${wide.id}`);
-    await heading("No clear winner: it depends on what you count.");
-    expect(screen.getByText(/^Opus 5\.6 has the better score, 90% against 50%/)).toBeTruthy();
+    const total = await screen.findByText("Total API cost");
+    expect(total.nextSibling?.textContent).toBe("At least $1.00");
   });
 
   it("asks again while the match runs, and stops when it has ended", async () => {
@@ -786,12 +951,16 @@ describe("Arena match page", () => {
     const server = serve({}, [RUNNING]);
     open(`/arena/${RUNNING.id}`);
     await heading("2 of 6 runs done.");
-    const [opus, codex] = ["Opus 5.6", "GPT-6.3 Astra"].map((name) =>
-      screen.getByRole("region", { name }),
-    );
-    expect(opus!.textContent).toMatch(/Working2 min \d+ s of 5 min/);
+    const [opus, codex] = screen.getAllByRole("listitem");
+    expect(opus!.textContent).toMatch(/^Opus 5\.6, run 2 · Working · 2 min \d+ s of 5 min$/);
     // The limit is on the work, not on testing it.
-    expect(codex!.textContent).toMatch(/Testing the result4 min(?: \d+ s)?Run 3/);
+    expect(codex!.textContent).toMatch(/run 2 · Testing the result · 4 min(?: \d+ s)?$/);
+    // What has ended can be read already, and what has not says so.
+    await waitFor(() => expect(screen.getAllByText("src/parse.mjs")).toHaveLength(2));
+    press(/^Run 3/);
+    await waitFor(() =>
+      expect(screen.getAllByText("This run has not started yet.")).toHaveLength(2),
+    );
 
     // A failed poll keeps what is shown and is tried again.
     server.set(route, refuse(500, {}));
@@ -803,9 +972,19 @@ describe("Arena match page", () => {
     server.set(MATCHES, { matches: [] });
     await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
     expect(screen.queryByRole("button", { name: "Cancel match" })).toBeNull();
+    expect(screen.getByText("Run 3 of 3")).toBeTruthy();
     const asked = server.count(route);
     await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS * 5));
     expect(server.count(route)).toBe(asked);
+  });
+
+  it("compares nothing before the first run has ended", async () => {
+    const going = { ...RUNNING, runs: RUNNING.runs.slice(2), completed_runs: 0 };
+    serve({}, [going]);
+    open(`/arena/${going.id}`);
+    await heading("0 of 6 runs done.");
+    expect(screen.queryByRole("region", { name: "What they made" })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("cancels only after a second step", async () => {
@@ -826,6 +1005,7 @@ describe("Arena match page", () => {
     press("Yes, cancel it");
     expect(await screen.findByText(/^Cancelled /)).toBeTruthy();
     await heading(/^Opus 5\.6 passed 100% of tests/);
+    expect(screen.getByRole("row", { name: "GPT-6.3 Astra Cancelled" })).toBeTruthy();
     expect(server.count(CANCEL)).toBe(1);
   });
 
@@ -834,6 +1014,9 @@ describe("Arena match page", () => {
     const server = serve({ [DELETE]: refuse(500, {}) });
     open(`/arena/${FINISHED.id}`);
     fireEvent.click(await screen.findByRole("button", { name: "Delete match" }));
+    expect(
+      screen.getByText(/This deletes the runs and their saved work\. Usage records remain\./),
+    ).toBeTruthy();
     expect(server.count(DELETE)).toBe(0);
     press("Yes, delete it");
     expect((await screen.findByRole("alert")).textContent).toBe("Unable to delete the match.");
@@ -850,67 +1033,107 @@ describe("Arena match page", () => {
 });
 
 describe("Arena run page", () => {
-  const [first, second] = FINISHED.runs as [
-    (typeof FINISHED.runs)[number],
-    (typeof FINISHED.runs)[number],
-  ];
+  const second = FINISHED.runs[1]!;
   const path = `/arena/${FINISHED.id}/runs/${second.id}`;
   const EVIDENCE = `GET /api/arena/runs/${second.id}/evidence`;
 
-  it("shows the code, the tests with the failed ones first, the steps and every number", async () => {
+  const tab = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));
+  const value = (name: string) => screen.getByText(name).nextSibling?.textContent;
+
+  it("shows the code, the answer, the failed tests, the steps and what it used", async () => {
     serve();
     open(path);
     expect(
       await screen.findByText("Passed 14 of 16 test cases in 2 min 24 s for $0.47."),
     ).toBeTruthy();
     expect(await screen.findByText("src/parse.mjs")).toBeTruthy();
-    const tabs = screen.getByRole("tablist");
-    fireEvent.keyDown(tabs, { key: "ArrowRight" });
-    expect(document.activeElement?.textContent).toBe("Tests");
-    expect(
-      screen
-        .getAllByRole("listitem")
-        .map((item) => item.textContent)
-        .slice(0, 3),
-    ).toEqual([
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.textContent).toContain("3 files changed +159 −6");
+    expect(panel.tabIndex).toBe(0);
+    tab("Answer");
+    expect(panel.textContent).toMatch(/^The parser reads names and values/);
+
+    tab("Tests");
+    const cases = screen.getAllByRole("listitem").map((item) => item.textContent);
+    expect(cases.slice(0, 2)).toEqual([
       "Failedkeeps a # inside quotes",
       "Failedrefuses a name that starts with a digit",
-      "Passedreads a plain setting",
     ]);
-    const panel = screen.getByRole("tabpanel");
+    for (const label of ["Passed (4)", "Check output"])
+      expect(screen.getByText(label).closest("details")!.open).toBe(false);
     expect(panel.textContent).toContain("not ok 3");
     expect(panel.textContent).not.toContain("[31m");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Steps" }));
-    expect(screen.getAllByRole("listitem")[3]!.textContent).toBe("0:58Refusednpm install dotenv");
+    tab("Steps");
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "0:02MessageI will look at the starting files first.",
+      "0:05Read src/cli.mjs",
+      "0:21Write src/parse.mjs",
+      "0:58Refusednpm install dotenv",
+      "1:14node --test",
+      expect.stringMatching(/^2:11Message/),
+    ]);
 
-    fireEvent.click(screen.getByRole("tab", { name: "Numbers" }));
-    const value = (name: string) => screen.getByText(name).nextSibling?.textContent;
-    const parts = [
-      "Read, new",
-      "Read again from cache",
-      "Written to cache",
-      "Written as an answer",
-      "Written while thinking",
-    ].map((name) => Number(value(name)!.replaceAll(",", "")));
-    expect(parts.reduce((sum, part) => sum + part, 0).toLocaleString("en-US")).toBe(
-      value("All tokens"),
+    tab("Usage");
+    const parts = ["New input", "Cached reads", "Cache writes", "Output", "Reasoning"].map((name) =>
+      Number(value(name)!.replaceAll(",", "")),
     );
-    expect(value("5-hour limit")).toBe("1.5% (from 20% to 21.5%)");
-    follow("Previous run");
-    await heading("Opus 5.6, run 3");
-    expect(place).toContain("tab=numbers");
+    expect(parts.reduce((sum, part) => sum + part, 0).toLocaleString("en-US")).toBe(
+      value("Tokens"),
+    );
+    expect(value("API cost")).toBe("$0.47");
+    expect(
+      screen.getAllByText("5-hour limit").map((name) => name.nextSibling?.textContent),
+    ).toEqual(["1.5%", "From 20% to 21.5%"]);
+    for (const label of ["Token breakdown", "Plan details", "Run details"])
+      expect(screen.getByText(label).closest("details")!.open).toBe(false);
   });
 
-  it("goes from run to run in the order of the columns, and stops at the ends", async () => {
+  it("moves between the tabs by keyboard", async () => {
     serve();
-    open(`/arena/${FINISHED.id}/runs/${first.id}`);
-    await heading("Opus 5.6, run 1");
-    expect(screen.queryByRole("link", { name: "Previous run" })).toBeNull();
-    follow("Next run");
-    await heading("Opus 5.6, run 2");
+    open(path);
+    const tabs = await screen.findByRole("tablist");
+    const focused = (key: string) => {
+      fireEvent.keyDown(tabs, { key });
+      return document.activeElement?.textContent;
+    };
+    expect(focused("ArrowLeft")).toBe("Usage");
+    await waitFor(() => expect(place).toContain("tab=usage"));
+    expect(focused("ArrowRight")).toBe("Code");
+    await waitFor(() => expect(place).toContain("tab=code"));
+    expect(focused("End")).toBe("Usage");
+    expect(focused("Home")).toBe("Code");
+  });
+
+  it("goes through the runs of one setup, and keeps the tab and the focus", async () => {
+    serve();
+    open(`${path}?tab=usage`);
+    await heading("Sonnet 5.6 with a reviewer, run 1 of 3");
+    expect(button("Previous").getAttribute("aria-disabled")).toBe("true");
+    press("Previous");
+    expect(place).toBe(`${path}?tab=usage`);
+    button("Next").focus();
+    press("Next");
+    await heading("Sonnet 5.6 with a reviewer, run 2 of 3");
+    press("Next");
+    await heading("Sonnet 5.6 with a reviewer, run 3 of 3");
+    expect(place).toContain("tab=usage");
+    expect(document.activeElement).toBe(button("Next"));
+    expect(button("Next").getAttribute("aria-disabled")).toBe("true");
     follow("Match");
     expect(place).toBe(`/arena/${FINISHED.id}`);
+  });
+
+  it("has no tests for work that nothing checks", async () => {
+    serve();
+    open(`/arena/${UNCHECKED.id}/runs/${UNCHECKED.runs[0]!.id}`);
+    await screen.findByText(/^Finished in .*, without an automated check\.$/);
+    expect(screen.getAllByRole("tab").map(({ textContent }) => textContent)).toEqual([
+      "Code",
+      "Answer",
+      "Steps",
+      "Usage",
+    ]);
   });
 
   it("says when evidence was cut, is empty, is missing or could not be loaded", async () => {
@@ -937,17 +1160,31 @@ describe("Arena run page", () => {
       check_output: "",
     });
     open(path);
-    expect(await screen.findByText("No file was changed.")).toBeTruthy();
+    // Its counts say that files changed.
+    expect(await screen.findByText("No saved changes.")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Tests" }));
     // Silence is not absence: this run was tested.
     expect(screen.getByText("The check failed, and printed nothing.")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Steps" }));
     expect(screen.getByText("No step was recorded.")).toBeTruthy();
+    // The answer does not depend on the steps.
+    tab("Answer");
+    expect(screen.getByText(/^The parser reads names/)).toBeTruthy();
+    cleanup();
+
+    server.set(EVIDENCE, { ...evidence(second.id), cases: [], answer: "" });
+    open(`${path}?tab=tests`);
+    // Output that nothing sums up is not folded away.
+    expect((await screen.findByText(/not ok 3/)).closest("details")).toBeNull();
+    tab("Answer");
+    expect(screen.getByText("It ended without a message.")).toBeTruthy();
     cleanup();
 
     server.set(EVIDENCE, undefined);
     open(path);
-    expect(await screen.findByText(/This run left no code, tests or steps/)).toBeTruthy();
+    expect(
+      await screen.findByText("Code, answer and steps weren’t saved for this run."),
+    ).toBeTruthy();
     cleanup();
 
     server.set(EVIDENCE, refuse(500, {}));
@@ -961,7 +1198,9 @@ describe("Arena run page", () => {
     const LEFT = `GET /api/arena/runs/${going.id}/evidence`;
     const server = serve({}, [RUNNING]);
     open(`/arena/${RUNNING.id}/runs/${going.id}`);
-    expect(await screen.findByText("This shows once the run has ended.")).toBeTruthy();
+    expect(
+      await screen.findByText("Code, answer and steps show when the run has ended."),
+    ).toBeTruthy();
     expect(server.count(LEFT)).toBe(0);
     const done = { ...run("opus-high", 2, { of: TASKS[3]! }), id: going.id };
     server.set(LEFT, evidence(going.id));
@@ -983,16 +1222,39 @@ describe("Arena run page", () => {
         blank_reason: "window_reset",
       },
     });
-    const silent = unfinished("opus-high", 1, { status: "failed", failure: "start_failed" });
-    const entry = match("7", [blank, silent]);
+    const silent = { ...run("opus-high", 1), has_evidence: false };
+    silent.usage = { ...silent.usage, usage_events: 0 };
+    const broken = unfinished("codex", 1, { status: "failed", failure: "start_failed" });
+    const entry = match("7", [blank, silent, broken]);
     serve({}, [entry]);
-    open(`/arena/${entry.id}/runs/${entry.runs[0]!.id}?tab=numbers`);
+    const page = (index: number) => `/arena/${entry.id}/runs/${entry.runs[index]!.id}?tab=usage`;
+    open(page(0));
     expect(await screen.findByText("Unknown: Holt has no price for this model")).toBeTruthy();
     expect(screen.getByText("Unknown: Holt has no plan readings for this tool")).toBeTruthy();
     expect(screen.getByText("Unknown: the plan’s limit reset during the run")).toBeTruthy();
-    follow("Next run");
+    cleanup();
+
+    // Without anything saved there is only what it used.
+    open(page(1));
     expect(await screen.findByText("Unknown: the tool reported none")).toBeTruthy();
-    expect(screen.getAllByText("Unknown: it could not be read")).toHaveLength(3);
+    expect(screen.getByText("Code, answer and steps weren’t saved for this run.")).toBeTruthy();
+    expect(screen.queryByRole("tab")).toBeNull();
+    cleanup();
+    open(page(2));
+    expect(await screen.findByText(/^This run broke and does not count/)).toBeTruthy();
+    expect(screen.queryByText(/weren’t saved/)).toBeNull();
+    expect(value("Failure")).toBe("start_failed");
+  });
+
+  it("shows what is unusual, and says one reason once", async () => {
+    const odd = run("gemini", 1, { refusals: 2 });
+    const entry = match("7", [odd]);
+    serve({}, [entry]);
+    open(`/arena/${entry.id}/runs/${entry.runs[0]!.id}?tab=usage`);
+    await heading("Gemini 3.5 Flash");
+    expect(screen.getByText("Commands it was refused").closest("details")).toBeNull();
+    expect(screen.getByText("Questions it asked").closest("details")).not.toBeNull();
+    expect(value("Both limits")).toBe("Unknown: Holt has no plan readings for this tool");
   });
 
   it("says when the match has no such run", async () => {

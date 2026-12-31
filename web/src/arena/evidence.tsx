@@ -1,6 +1,69 @@
-/** What a run left behind, shown as plain text: an agent wrote or caused all of it. */
+/** What a run did and left behind, shown as plain text: an agent wrote or caused all of it. */
+import { arenaRunVerdict, type ArenaRunDto, type ArenaRunEvidenceDto } from "@holt/shared";
+import { useCallback } from "react";
+import { ApiResponseError, fetchArenaRunEvidence } from "../api.js";
 import { DiffView } from "../components/DiffView.js";
-import { plainText, plural } from "./format.js";
+import { CheckIcon, CrossIcon } from "../components/icons.js";
+import { LoadError } from "../components/LoadError.js";
+import { Fold, Loading, refusalText, useLoad, type Loaded } from "./common.js";
+import {
+  failureText,
+  formatDollars,
+  formatDuration,
+  plainText,
+  plural,
+  runCost,
+  runLabel,
+} from "./format.js";
+
+/** The result of a run as a mark and words, so that its colour is never the only sign. */
+export function RunState({ run }: { run: ArenaRunDto }) {
+  const verdict = arenaRunVerdict(run);
+  return (
+    <span className="arena-state" data-verdict={verdict}>
+      {verdict === "passed" ? <CheckIcon /> : verdict === "failed" ? <CrossIcon /> : null}
+      {runLabel(run)}
+    </span>
+  );
+}
+
+/** What happened, in one line. */
+export function runSentence(run: ArenaRunDto): string {
+  const time = run.duration_ms === null ? "" : ` in ${formatDuration(run.duration_ms)}`;
+  const cost = runCost(run);
+  const spent = `${time}${cost === null ? "" : ` for ${formatDollars(cost)}`}`;
+  const cases =
+    run.cases_passed === null || run.cases_total === null
+      ? undefined
+      : { passed: run.cases_passed, total: run.cases_total };
+  switch (arenaRunVerdict(run)) {
+    case "passed":
+      return cases === undefined
+        ? `Passed the check${spent}.`
+        : `Passed all ${plural(cases.total, "test case")}${spent}.`;
+    case "failed":
+      if (run.status === "timed_out") {
+        return `Ran out of time${time.replace(" in ", " after ")}. ${
+          cases === undefined
+            ? "What it left does not count as passed."
+            : `What it left passes ${cases.passed} of ${plural(cases.total, "test case")}.`
+        }`;
+      }
+      return cases === undefined
+        ? `Failed the check${spent}.`
+        : `Passed ${cases.passed} of ${plural(cases.total, "test case")}${spent}.`;
+    case "ungraded":
+      return run.status === "timed_out"
+        ? `Ran out of time${time.replace(" in ", " after ")}, without an automated check.`
+        : `Finished${spent}, without an automated check.`;
+    case "broken":
+      return `This run broke and does not count. ${failureText(run.failure)}`;
+    case "active":
+      return run.status === "queued" ? "This run has not started yet." : "This run is still going.";
+    case "stopped":
+      return `This run was ${run.status === "cancelled" ? "cancelled" : "cut off when Holt restarted"} and does not count.`;
+  }
+}
 
 export interface FileDiff {
   path: string;
@@ -38,25 +101,30 @@ export function splitDiff(diff: string): FileDiff[] {
 }
 
 /** The changes, a part for each file. */
-export function CodeView({ diff, isCut }: { diff: string; isCut: boolean }) {
-  const files = splitDiff(plainText(diff));
-  if (files.length === 0) return <p className="arena-quiet">No file was changed.</p>;
+function Code({ evidence, run }: { evidence: ArenaRunEvidenceDto; run: ArenaRunDto }) {
+  const files = splitDiff(plainText(evidence.diff));
+  if (files.length === 0)
+    return (
+      <p className="arena-quiet">
+        {run.files_changed === 0 ? "No files changed." : "No saved changes."}
+      </p>
+    );
   return (
     <div className="arena-code-view">
-      {isCut ? (
+      {evidence.diff_cut ? (
         <p className="arena-notice">Only the first part is shown. The rest was too long.</p>
       ) : null}
+      {files.length === 1 || run.files_changed === null ? null : (
+        <p className="arena-note">
+          {plural(run.files_changed, "file")} changed{" "}
+          <Lines added={run.lines_added ?? 0} removed={run.lines_removed ?? 0} />
+        </p>
+      )}
       {files.map((file, index) => (
         <details key={index} open>
           <summary>
             <span className="arena-code">{file.path === "" ? "Changes" : file.path}</span>
-            <span className="arena-lines">
-              <span data-kind="added">+{file.added}</span>{" "}
-              <span data-kind="removed">−{file.removed}</span>
-              <span className="visually-hidden">
-                {plural(file.added, "line")} added, {file.removed} removed
-              </span>
-            </span>
+            <Lines added={file.added} removed={file.removed} />
           </summary>
           <DiffView diff={file.text} label={`Changes in ${file.path}`} />
         </details>
@@ -65,7 +133,174 @@ export function CodeView({ diff, isCut }: { diff: string; isCut: boolean }) {
   );
 }
 
+function Lines({ added, removed }: { added: number; removed: number }) {
+  return (
+    <span className="arena-lines">
+      <span data-kind="added">+{added}</span> <span data-kind="removed">−{removed}</span>
+      <span className="visually-hidden">
+        {plural(added, "line")} added, {removed} removed
+      </span>
+    </span>
+  );
+}
+
+function Cases({ cases }: { cases: ArenaRunEvidenceDto["cases"] }) {
+  return (
+    <ul className="arena-cases">
+      {cases.map((entry, index) => (
+        <li key={index}>
+          <span className="arena-state" data-verdict={entry.passed ? "passed" : "failed"}>
+            {entry.passed ? <CheckIcon /> : <CrossIcon />}
+            <span className="visually-hidden">{entry.passed ? "Passed" : "Failed"}</span>
+          </span>
+          {plainText(entry.name)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Tests({ evidence, run }: { evidence: ArenaRunEvidenceDto; run: ArenaRunDto }) {
+  const { cases, check_output: text } = evidence;
+  const failed = cases.filter(({ passed }) => !passed);
+  const passed = cases.filter((entry) => entry.passed);
+  const output =
+    text === "" ? null : (
+      <>
+        {evidence.check_output_cut ? (
+          <p className="arena-notice">Only a part is shown. The output was too long.</p>
+        ) : null}
+        <PlainText text={text} isCode />
+      </>
+    );
+  if (cases.length === 0)
+    return (
+      output ?? (
+        <p className="arena-quiet">
+          {run.check_passed === null
+            ? "No test ran on this result."
+            : `The check ${run.check_passed ? "passed" : "failed"}, and printed nothing.`}
+        </p>
+      )
+    );
+  return (
+    <>
+      {failed.length === 0 ? (
+        <Cases cases={passed} />
+      ) : (
+        <>
+          <Cases cases={failed} />
+          {passed.length === 0 ? null : (
+            <Fold label={`Passed (${passed.length})`}>
+              <Cases cases={passed} />
+            </Fold>
+          )}
+        </>
+      )}
+      {output === null ? null : <Fold label="Check output">{output}</Fold>}
+    </>
+  );
+}
+
+const STEP_KINDS: Record<ArenaRunEvidenceDto["steps"][number]["kind"], string | null> = {
+  text: "Message",
+  tool: null,
+  refused: "Refused",
+  error: "Error",
+};
+
+const clock = (seconds: number): string =>
+  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+function Steps({ evidence }: { evidence: ArenaRunEvidenceDto }) {
+  if (evidence.steps.length === 0) return <p className="arena-quiet">No step was recorded.</p>;
+  return (
+    <>
+      {evidence.steps_cut ? (
+        <p className="arena-notice">Only a part of the steps is shown. There were too many.</p>
+      ) : null}
+      <ol className="arena-timeline">
+        {evidence.steps.map((step, index) => (
+          <li key={index} data-kind={step.kind}>
+            <span className="arena-quiet">{clock(step.at)}</span>
+            <div>
+              {STEP_KINDS[step.kind] === null ? null : (
+                <span className="arena-step-kind">{STEP_KINDS[step.kind]}</span>
+              )}
+              <PlainText text={step.text} isCode={step.kind !== "text"} />
+            </div>
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
 /** Text as it was written, with its own line breaks. */
 export function PlainText({ text, isCode = false }: { text: string; isCode?: boolean }) {
   return <pre className={isCode ? "arena-text arena-code" : "arena-text"}>{plainText(text)}</pre>;
+}
+
+export type Part = "code" | "answer" | "tests" | "steps";
+
+/** What a run left, once it has ended. Null when nothing was saved. */
+export function useEvidence(
+  run: ArenaRunDto | undefined,
+  onUnauthorized: () => void,
+): Loaded<ArenaRunEvidenceDto | null> {
+  const id = run?.has_evidence === true ? run.id : undefined;
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      if (id === undefined) return null;
+      return fetchArenaRunEvidence(id, { signal, onUnauthorized }).catch((failure: unknown) => {
+        // A run that left nothing behind is an answer, not a failure.
+        if (failure instanceof ApiResponseError && failure.status === 404) return null;
+        throw failure;
+      });
+    },
+    [id, onUnauthorized],
+  );
+  return useLoad(load);
+}
+
+export function Evidence({
+  run,
+  part,
+  loaded: { data: evidence, failure, reload },
+}: {
+  run: ArenaRunDto;
+  part: Part;
+  loaded: ReturnType<typeof useEvidence>;
+}) {
+  if (failure !== undefined)
+    return (
+      <LoadError
+        message={refusalText(failure, "Unable to load what this run left.")}
+        onRetry={reload}
+      />
+    );
+  if (evidence === undefined) return <Loading>Loading what this run left…</Loading>;
+  if (evidence === null)
+    return <p className="arena-quiet">Code, answer and steps weren’t saved for this run.</p>;
+  return (
+    <>
+      {evidence.error === null ? null : (
+        <div className="arena-notice">
+          <p>{run.failure === "not_ready" ? "What Holt found:" : "The tool said:"}</p>
+          <PlainText text={evidence.error} isCode />
+        </div>
+      )}
+      {part === "code" ? (
+        <Code evidence={evidence} run={run} />
+      ) : part === "tests" ? (
+        <Tests evidence={evidence} run={run} />
+      ) : part === "steps" ? (
+        <Steps evidence={evidence} />
+      ) : evidence.answer === "" ? (
+        <p className="arena-quiet">It ended without a message.</p>
+      ) : (
+        <PlainText text={evidence.answer} />
+      )}
+    </>
+  );
 }

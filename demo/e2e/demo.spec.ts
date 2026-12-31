@@ -49,7 +49,7 @@ const PAGES: [string, string][] = [
   ["/work", "Keep hot tiles in the cache"],
   ["/usage", "Cost per day"],
   ["/usage/limits", "Is the plan worth it?"],
-  ["/arena", "Task dependency scheduler"],
+  ["/arena", "Crash-safe key-value store"],
   ["/applier", "Backend Engineer, Payments"],
   ["/history", "Pull request #82 opened"],
 ];
@@ -61,7 +61,7 @@ test("every page of the navigation shows its made-up data", async ({ page }) => 
   await expect(page.getByRole("note", { name: /Demo/ })).toBeVisible();
   for (const [path, text] of PAGES) {
     await page.goto(`${demo.origin}${path}`);
-    // Arena's task filter holds the same name, in an option that never counts as visible.
+    // Arena's task filter can hold the same name, in an option that never counts as visible.
     await expect(page.getByText(text).filter({ visible: true }).first(), path).toBeVisible();
     await expect(page.getByRole("note", { name: /Demo/ })).toBeVisible();
   }

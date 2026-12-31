@@ -168,18 +168,22 @@ for (const theme of ["light", "dark"] as const) {
 
     await page.goto("/arena");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByText("Result vs. usage").click();
     await expect(page.getByRole("figure")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Waiting for left over quota" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Waiting for spare quota" })).toBeVisible();
     await expectSafe(page, ["task", "setup"]);
     const pages: [string, string[]][] = [
       ["/arena/tasks", ["task", "summary", "setup"]],
       [`/arena/tasks/${tasks[0]!.id}`, ["task", "instructions", "file", "setup"]],
       ["/arena/new?setup=opus-high&setup=sonnet-team", ["task", "summary", "setup", "reason"]],
-      [`/arena/${played.id}`, ["task", "setup"]],
+      [`/arena/${played.id}`, ["task", "setup", "error", "path", "diff"]],
+      [`/arena/${played.id}?tab=answer`, ["answer"]],
+      [`/arena/${played.id}?tab=tests`, ["case", "output"]],
       [`/arena/${played.id}/runs/${first.id}`, ["task", "setup", "error", "path", "diff"]],
       [`/arena/${played.id}/runs/${first.id}?tab=tests`, ["case", "output"]],
-      [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step", "answer"]],
-      [`/arena/${played.id}/runs/${played.runs[1]!.id}?tab=numbers`, ["failure"]],
+      [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step"]],
+      [`/arena/${played.id}/runs/${first.id}?tab=answer`, ["answer"]],
+      [`/arena/${played.id}/runs/${played.runs[1]!.id}`, ["failure"]],
       ["/arena/setups", ["setup", "reason"]],
       ["/arena/setups/opus-high", ["setup"]],
     ];
@@ -207,8 +211,12 @@ test("every Arena page fits a 360px phone", async ({ page }) => {
     ["/arena/tasks/new", "New task from your own work"],
     ["/arena/new?setup=opus-high&setup=codex", "For each setup"],
     [`/arena/${RUNNING.id}`, "2 of 6 runs done."],
-    [`/arena/${BROKEN.id}`, "GPT-6.3 Astra"],
-    [`/arena/${FINISHED.id}/runs/${FINISHED.runs[1]!.id}`, "Sonnet 5.6 with a reviewer, run 1"],
+    [`/arena/${BROKEN.id}`, "Request log summary"],
+    [`/arena/${FINISHED.id}?right=codex@1&run=2`, "Env file parser"],
+    [
+      `/arena/${FINISHED.id}/runs/${FINISHED.runs[1]!.id}`,
+      "Sonnet 5.6 with a reviewer, run 1 of 3",
+    ],
     ["/arena/setups", "Arena"],
     ["/arena/setups/sonnet-team", "Versions"],
   ] as const) {
@@ -235,4 +243,37 @@ test("a match starts from More, with the keyboard, after the estimate", async ({
   await page.getByRole("button", { name: "Start 6 runs" }).press("Enter");
   await expect(page).toHaveURL(new RegExp(`/arena/${RUNNING.id}$`));
   await expect(page.getByRole("progressbar", { name: "Runs finished" })).toBeVisible();
+});
+
+test("two setups stand beside each other, and one at a time where that is too narrow", async ({
+  page,
+}) => {
+  await serve(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/arena/${FINISHED.id}`);
+  const [opus, sonnet, codex] = ["Opus 5.6", "Sonnet 5.6 with a reviewer", "GPT-6.3 Astra"].map(
+    (name) => page.getByRole("region", { name, exact: true }),
+  );
+  await expect(opus!.getByText("src/parse.mjs")).toBeVisible();
+  await expect(sonnet!.getByText("src/parse.mjs")).toBeVisible();
+  const boxes = await Promise.all([opus!.boundingBox(), sonnet!.boundingBox()]);
+  expect(boxes[0]!.y).toBe(boxes[1]!.y);
+  expect(boxes[0]!.width).toBe(boxes[1]!.width);
+  const sides = page.getByRole("group", { name: "Setup to show" });
+  await expect(sides).toBeHidden();
+  await page.getByLabel("Second setup to compare").selectOption("GPT-6.3 Astra");
+  await expect(codex!).toBeVisible();
+
+  for (const width of [700, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await sides.getByRole("button", { name: "Opus 5.6" }).click();
+    await expect(codex!).toBeHidden();
+    await expect(opus!).toBeVisible();
+    await sides.getByRole("button", { name: "GPT-6.3 Astra" }).click();
+    await expect(codex!).toBeVisible();
+    await expect(opus!).toBeHidden();
+    await page.getByRole("button", { name: /^Run 2/ }).click();
+    await expect(codex!.getByText("Out of time, 9 of 16")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
 });

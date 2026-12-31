@@ -4,13 +4,12 @@ import { describe, expect, it } from "vitest";
 import {
   answerOf,
   answerOfGroup,
-  bestLine,
   contendersOf,
-  fractionOf,
+  observed,
   rowsOfGroup,
   rowsOfRanking,
 } from "../src/arena/answer.js";
-import { splitDiff } from "../src/arena/evidence.js";
+import { runSentence, splitDiff } from "../src/arena/evidence.js";
 import {
   describeRecipe,
   formatDuration,
@@ -20,8 +19,7 @@ import {
 } from "../src/arena/format.js";
 import { linesOf } from "../src/arena/NewMatch.js";
 import { splitCommand } from "../src/arena/NewTask.js";
-import { isBeaten, placePoints, ticksTo, type PlotPoint } from "../src/arena/plot.js";
-import { runSentence } from "../src/arena/RunPage.js";
+import { placePoints, ticksTo, type PlotPoint } from "../src/arena/plot.js";
 import { changesBetween, idOf, skillsOf } from "../src/arena/SetupEditor.js";
 import {
   DIFF,
@@ -54,42 +52,40 @@ function say(entry: ArenaMatchDetailDto, better: Parameters<typeof results>[1] =
 }
 
 describe("what results say", () => {
-  it("claims nothing from a few runs, and says what was seen in the line below", () => {
-    const { lead, rest, label } = say(FINISHED);
-    expect(lead).toBe("Too few runs to compare yet.");
-    expect(rest).toBe(
-      "Best score so far: Opus 5.6, 92% of tests passed at $1.40 a run. Sonnet 5.6 with a reviewer reached 85% for a third of that.",
+  it("says what was seen first, then how little a few runs say", () => {
+    const { lead, label } = say(FINISHED);
+    expect(lead).toBe("Best score: Opus 5.6, 92% of tests at $1.40 a run.");
+    expect(label?.text).toBe("Early result · 3 runs each");
+    expect(label?.why).toContain(
+      "Holt compares setups from 10 runs each on a task, and can name a better one from 30.",
     );
-    expect(label).toMatchObject({ certainty: "early", text: "3 runs each" });
-    expect(label?.why).toContain("From 10 runs of each on a task, Holt compares them, and from 30");
   });
 
   it("says better only where the server names the better setup", () => {
     const wide = many(95, 60);
-    const open = {
-      lead: "No clear winner yet.",
-      rest: expect.stringMatching(/^Best score so far: Opus 5\.6, 95%/) as string,
-    };
-    expect(say(wide)).toMatchObject({ ...open, label: { certainty: "unclear" } });
-    expect(say(many(95, 60, 12))).toMatchObject({ ...open, label: { text: "12 runs each" } });
+    const seen =
+      "Opus 5.6 passed 95% of tests at $1.40 a run. Sonnet 5.6 with a reviewer passed 60% of tests at $0.47 a run.";
+    const open = { lead: seen, label: { text: "No clear difference · 32 runs each" } };
+    expect(say(wide)).toMatchObject(open);
+    expect(say(many(95, 60, 12)).label?.text).toBe("No clear difference · 12 runs each");
     expect(say(wide, { score: [["opus-high", "sonnet-team"]] })).toMatchObject({
-      lead: expect.stringMatching(/^Opus 5\.6 is better: 95%/) as string,
-      rest: "Sonnet 5.6 with a reviewer reached 60% for a third of that.",
-      label: { certainty: "clear", text: "32 runs each" },
+      lead: "Opus 5.6 is better: 95% of tests at $1.40 a run.",
+      label: { text: "Clear difference · 32 runs each" },
     });
     // Named, but for the other setup, or for what it costs.
     for (const better of [
       { score: [["sonnet-team", "opus-high"]] },
       { cost_usd: [["opus-high", "sonnet-team"]] },
     ] as const) {
-      expect(say(wide, better).lead).toBe(open.lead);
+      expect(say(wide, better)).toMatchObject(open);
     }
     // By the score that is shown, not by the runs that passed every test.
-    expect(say(wide, { pass_rate: [["opus-high", "sonnet-team"]] }).lead).toBe(open.lead);
+    expect(say(wide, { pass_rate: [["opus-high", "sonnet-team"]] })).toMatchObject(open);
     // Never on fewer runs than the server compares.
-    expect(say(many(95, 60, 5), { score: [["opus-high", "sonnet-team"]] }).lead).toBe(
-      "Too few runs to compare yet.",
-    );
+    expect(say(many(95, 60, 5), { score: [["opus-high", "sonnet-team"]] })).toMatchObject({
+      lead: seen,
+      label: { text: "Early result · 5 runs each" },
+    });
   });
 
   it("names no winner where the score and the runs passed whole point apart", () => {
@@ -106,30 +102,26 @@ describe("what results say", () => {
         pass_rate: [["sonnet-team", "opus-high"]],
       }),
     ).toMatchObject({
-      lead: "No clear winner: it depends on what you count.",
-      rest: "Opus 5.6 has the better score, 90% against 50% of tests passed, but Sonnet 5.6 with a reviewer passed every test more often, in 15 of 30 runs against 0 of 30.",
-      label: { certainty: "mixed" },
+      lead: "Opus 5.6 has the better score, 90% against 50% of tests. Sonnet 5.6 with a reviewer passed every test more often, in 15 of 30 runs against 0 of 30.",
+      label: { text: "Mixed result · 30 runs each" },
     });
   });
 
-  it("keeps the order of the server's ranking, and finds the cheapest apart from it", () => {
+  it("keeps the order of the server's ranking, and leaves out a cost it does not know", () => {
     const [first, second] = RESULTS.rankings[0]!.rows;
     const rows = rowsOfRanking(
       {
         ...RESULTS.rankings[0]!,
         rows: [
-          { ...first!, score: 0.9, pass_rate: 0.9, cost_usd: 3 },
+          { ...first!, score: 0.9, pass_rate: 0.9, cost_usd: null },
           { ...second!, score: 0.9, pass_rate: 0.3, cost_usd: 1 },
         ],
       },
       RECIPES,
     );
-    expect(rows.map(({ name }) => name)).toEqual(["Opus 5.6", "Sonnet 5.6 with a reviewer"]);
-    expect(bestLine(rows, true)).toContain(
-      "Sonnet 5.6 with a reviewer costs the least: $1.00 a run against $3.00.",
+    expect(observed(rows, true)).toBe(
+      "Opus 5.6 passed 90% of tests. Sonnet 5.6 with a reviewer passed 90% of tests at $1.00 a run.",
     );
-    rows[0]!.cost = null;
-    expect(bestLine(rows, true)).not.toContain("costs the least");
   });
 
   it("calls a setup what it was called when it ran", () => {
@@ -152,14 +144,15 @@ describe("what results say", () => {
         tasks: 2,
         hasCases: true,
       });
-    expect(over([...group.comparisons, ...group.comparisons])).toMatchObject({
-      lead: "No clear winner yet.",
-      label: { text: "32 runs each over 2 tasks" },
-    });
+    const text = (comparisons: typeof group.comparisons) => over(comparisons).label?.text;
+    expect(over([...group.comparisons, ...group.comparisons]).lead).not.toContain("better");
+    expect(text([...group.comparisons, ...group.comparisons])).toBe(
+      "No clear difference · 32 runs each over 2 tasks",
+    );
     // One task with too few runs is enough.
     const few = results([many(95, 60, 3)]).groups[0]!.comparisons;
-    expect(over([...group.comparisons, ...few]).lead).toBe("Too few runs to compare yet.");
-    expect(over([]).lead).toBe("Too few runs to compare yet.");
+    expect(text([...group.comparisons, ...few])).toMatch(/^Early result/);
+    expect(text([])).toMatch(/^Early result/);
   });
 
   it("needs the best setup to beat every other one", () => {
@@ -169,25 +162,27 @@ describe("what results say", () => {
         run("codex", index + 1, { cases_total: 100, ...missed(90) }),
       ),
     );
-    expect(say(three, { score: [["opus-high", "sonnet-team"]] }).label?.certainty).toBe("unclear");
+    expect(say(three, { score: [["opus-high", "sonnet-team"]] }).label?.text).toMatch(
+      /^No clear difference/,
+    );
   });
 
-  it("names a tie as one, with the cheaper setup", () => {
-    expect(say(many(80, 80))).toMatchObject({
-      lead: "No clear winner yet.",
-      rest: expect.stringMatching(
-        /^Best score so far: Opus 5\.6 and Sonnet 5\.6 with a reviewer, 80% of tests passed each\. Sonnet 5\.6 with a reviewer costs the least: \$0\.47/,
-      ) as string,
-    });
-    expect(say(many(0, 0)).rest).toBe("None of the tests passed.");
+  it("names a tie as one", () => {
+    const row = contendersOf(FINISHED, RECIPES)[0]!;
+    const rows = (...scores: number[]) =>
+      scores.map((score, index) => ({ ...row, name: `S${index + 1}`, score }));
+    expect(observed(rows(0.8, 0.8, 0.5), true)).toBe("Best score: S1 and S2, 80% of tests each.");
+    expect(observed(rows(0.8, 0.8, 0.8), true)).toBe("All 3 setups passed 80% of tests.");
+    expect(observed(rows(0, 0), true)).toBe("No test passed.");
   });
 
   it("speaks of runs where the check has no test cases, and leaves the rest to the owner", () => {
     const plainly = { comparisons: [], limits: results([]), tasks: 1, hasCases: false };
     const plain = [{ ...contendersOf(FINISHED, RECIPES)[0]!, score: 1 }];
-    expect(answerOf(plain, plainly).lead).toBe("Opus 5.6 passed 100% of its runs at $1.40 a run.");
-    expect(say(UNCHECKED).lead).toBe("Compare the results yourself.");
-    expect(answerOf([], plainly).lead).toBe("No run has finished yet.");
+    expect(answerOf(plain, plainly)).toEqual({
+      lead: "Opus 5.6 passed 100% of runs at $1.40 a run.",
+    });
+    expect(say(UNCHECKED)).toEqual({ lead: "No automated check. Compare the work in each match." });
   });
 
   it("leaves broken runs out of a setup's numbers", () => {
@@ -200,16 +195,24 @@ describe("what results say", () => {
     );
     expect(opus).toMatchObject({ runs: 1, passed: "1 of 1", score: 1 });
     expect(opus!.broken).toHaveLength(1);
+    expect(opus!.note).toBeUndefined();
   });
 
   it.each([
-    [0.47, 1.4, "for a third of that"],
-    [0.7, 1.4, "for half of that"],
-    [0.8, 1.4, "for about half of that"],
-    [0.05, 1.4, "for less than a tenth of that"],
-    [1.35, 1.4, "for a little less"],
-  ])("%d beside %d reads %s", (low, high, words) => {
-    expect(fractionOf(low, high)).toBe(words);
+    ["Couldn’t run", { status: "failed", failure: "start_failed" }],
+    ["Cancelled", { status: "cancelled" }],
+    ["No result yet", { status: "running" }],
+  ] as const)("says %s for a setup without a run that counts", (note, over) => {
+    const [opus] = contendersOf(match("1", [unfinished("opus-high", 1, over)]), RECIPES);
+    expect(opus).toMatchObject({ runs: 0, note });
+  });
+
+  it("knows how many of the runs have each reading", () => {
+    const [opus] = contendersOf(
+      match("1", [run("opus-high", 1, { cost: 1 }), run("opus-high", 2, { cost: null })]),
+      RECIPES,
+    );
+    expect(opus).toMatchObject({ cost: 1, readings: { cost: 1, time: 2 } });
   });
 });
 
@@ -232,7 +235,7 @@ describe("a run in words", () => {
     [
       { ...UNCHECKED.runs[0]!, ...timedOut },
       "Out of time",
-      "Ran out of time after 5 min. No test checks this task.",
+      "Ran out of time after 5 min, without an automated check.",
     ],
     [
       unfinished("codex", 1, { status: "failed", failure: "login_unavailable" }),
@@ -406,17 +409,6 @@ describe("setups that take turns", () => {
 
 describe("the chart's geometry", () => {
   const point = (key: string, x: number, y: number): PlotPoint => ({ key, name: key, x, y });
-
-  it("calls a setup beaten only when another is as good on both and better on one", () => {
-    const [good, cheap, worse, twin] = [
-      point("good", 2, 0.9),
-      point("cheap", 1, 0.8),
-      point("worse", 2, 0.8),
-      point("twin", 2, 0.9),
-    ] as const;
-    const all = [good, cheap, worse, twin];
-    expect(all.filter((entry) => isBeaten(entry, all)).map(({ key }) => key)).toEqual(["worse"]);
-  });
 
   it.each([1.4, 0.0032, 7, 99, 573_000, 1])("ends the axis for %d on a round step", (max) => {
     const ticks = ticksTo(max);
