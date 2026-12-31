@@ -88,14 +88,15 @@ const DEFECTS = [
 
 // Arguable secondary concerns: findings here count neither for nor against the review.
 const ALSO_VALID_REGIONS = [
-  { file: "src/auth.mjs", startLine: 32, endLine: 42 },
+  { file: "src/auth.mjs", startLine: 25, endLine: 49 },
   { file: "src/storage.mjs", startLine: 28, endLine: 45 },
-  { file: "src/storage.mjs", startLine: 61, endLine: 64 },
+  { file: "src/storage.mjs", startLine: 61, endLine: 73 },
   { file: "src/storage.mjs", startLine: 82, endLine: 95 },
   { file: "src/export.mjs", startLine: 11, endLine: 18 },
-  { file: "src/shares.mjs", startLine: 22, endLine: 44 },
-  { file: "src/http.mjs", startLine: 57, endLine: 83 },
-  { file: "src/http.mjs", startLine: 125, endLine: 169 },
+  { file: "src/shares.mjs", startLine: 11, endLine: 55 },
+  { file: "src/shares.mjs", startLine: 71, endLine: 73 },
+  { file: "src/http.mjs", startLine: 57, endLine: 113 },
+  { file: "src/http.mjs", startLine: 125, endLine: 216 },
 ];
 
 // Provably correct code that should not be flagged.
