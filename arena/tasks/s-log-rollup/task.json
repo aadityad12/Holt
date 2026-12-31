@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "s-log-rollup",
-  "title": "Structured JSONL request-log rollup CLI",
-  "summary": "Turn a log of requests into a summary with percentiles, as JSON or a table.",
+  "title": "Log summary tool",
+  "summary": "Turn a JSONL request log into per-route counts, error rates, and percentiles as JSON or Markdown.",
   "tier": "S",
   "kind": "bulk-implementation",
   "time_limit_seconds": 300,
@@ -10,5 +10,5 @@
   "instructions": "instructions.md",
   "hidden_tests": "hidden-tests",
   "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
-  "cases": 5
+  "cases": 14
 }

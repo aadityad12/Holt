@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "s-tests-cron",
+  "title": "Cron expression test suite",
+  "summary": "Write a thorough Node test suite for a cron expression parser and next-run calculator.",
+  "tier": "S",
+  "kind": "test-writing",
+  "time_limit_seconds": 420,
+  "starting_point": "starting-point",
+  "instructions": "instructions.md",
+  "hidden_tests": "hidden-tests",
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 14
+}

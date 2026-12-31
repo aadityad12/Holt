@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "m-refactor-pipeline",
+  "title": "Modular document pipeline refactor",
+  "summary": "Split a monolithic markdown-and-template processor into composable stages with isolated state and pluggable transforms.",
+  "tier": "M",
+  "kind": "refactor",
+  "time_limit_seconds": 900,
+  "starting_point": "starting-point",
+  "instructions": "instructions.md",
+  "hidden_tests": "hidden-tests",
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 15
+}
