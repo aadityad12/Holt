@@ -274,6 +274,6 @@ test("two setups stand beside each other, and one at a time where that is too na
     await expect(opus!).toBeHidden();
     await page.getByRole("button", { name: /^Run 2/ }).click();
     await expect(codex!.getByText("Out of time, 9 of 16")).toBeVisible();
-    await expectFits(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
 });
