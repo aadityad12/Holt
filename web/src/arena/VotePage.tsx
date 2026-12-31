@@ -5,7 +5,14 @@
 import type { ArenaMatchDetailDto, ArenaVote, ArenaVoteResponse } from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { fetchArenaBallot, fetchArenaMatch, voteArenaBallot } from "../api.js";
+import {
+  ApiResponseError,
+  fetchArenaBallot,
+  fetchArenaMatch,
+  fetchArenaTask,
+  voteArenaBallot,
+} from "../api.js";
+import { SafeMarkdown } from "../components/SafeMarkdown.js";
 import { contendersOf } from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
@@ -16,10 +23,38 @@ import {
   Unloaded,
   useAction,
   useLoad,
+  type AuthProps,
 } from "./common.js";
 import { CodeView, PlainText } from "./evidence.js";
-import { formatDollars, orUnknown, plural, runCost, setupKey } from "./format.js";
+import { formatDollars, orUnknown, plural, runCost, setupKey, taskTitle } from "./format.js";
 import { RunState } from "./MatchPage.js";
+
+/** What both were asked to do: without it, nobody can say which did it better. */
+function Request({ taskId, onUnauthorized }: AuthProps & { taskId: string }) {
+  const load = useCallback(
+    (signal: AbortSignal) => fetchArenaTask(taskId, { signal, onUnauthorized }),
+    [taskId, onUnauthorized],
+  );
+  const { data, failure } = useLoad(load);
+  return (
+    <details className="arena-request">
+      <summary>What they were told to do</summary>
+      {data !== undefined ? (
+        <div className="arena-paper">
+          <SafeMarkdown showHtml>{data.instructions}</SafeMarkdown>
+        </div>
+      ) : (
+        <p className="arena-note">
+          {failure === undefined
+            ? "Loading…"
+            : failure instanceof ApiResponseError && failure.status === 404
+              ? "The task was deleted, and its text with it."
+              : "The text could not be loaded. Reload the page to try again."}
+        </p>
+      )}
+    </details>
+  );
+}
 
 const VOTES: readonly { vote: ArenaVote; label: string; key: string }[] = [
   { vote: "left", label: "Left is better", key: "L" },
@@ -51,6 +86,7 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
   const { busy, error, setError, run } = useAction();
   const ballot = data?.ballot ?? undefined;
   const reveal = told !== undefined && told.ballot === ballot?.id ? told : undefined;
+  const taskId = matches.data?.matches.find((match) => match.id === id)?.task_id;
   const isOpen = ballot !== undefined && reveal === undefined && !busy;
 
   const cast = (vote: ArenaVote) => {
@@ -128,9 +164,11 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
           </div>
         </div>
         <p className="arena-meta">
-          Two setups did the same task. You see who made which after your vote.{" "}
+          {taskId === undefined ? null : <strong>{taskTitle(taskId, catalog.tasks)}. </strong>}
+          Two setups did this task. You see who made which after your vote.{" "}
           {plural(reveal?.answer.remaining ?? data.remaining, "pair")} to go.
         </p>
+        {taskId === undefined ? null : <Request taskId={taskId} onUnauthorized={onUnauthorized} />}
       </div>
       <div className="arena-segments arena-phone-only" role="group" aria-label="Side">
         {SIDES.map((which) => (

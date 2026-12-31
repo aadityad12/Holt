@@ -297,6 +297,22 @@
   color: var(--muted);
 }
 
+.arena-request {
+  margin-top: 0.75rem;
+}
+
+.arena-request > summary {
+  width: fit-content;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.arena-request > :last-child {
+  max-width: 48rem;
+  margin-top: 0.5rem;
+}
+
 /* The chart. Its points are the only colour in it. */
 .arena-chart {
   padding: 1rem 1.25rem 0.875rem;
@@ -1264,7 +1280,7 @@ a.arena-cell:hover {
     align-items: center;
   }
 
-  .arena-certainty > summary {
+  :is(.arena-certainty, .arena-request) > summary {
     display: list-item;
     align-content: center;
   }
@@ -1359,6 +1375,10 @@ a.arena-cell:hover {
   .arena-table tbody th,
   .arena-table td:has(.arena-inline) {
     width: 100%;
+  }
+
+  .arena-table .arena-when {
+    min-width: 7rem;
   }
 
   .arena-table td[data-label]::before {

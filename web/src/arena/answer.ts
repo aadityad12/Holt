@@ -167,19 +167,18 @@ export type Certainty = "early" | "unclear" | "clear";
 
 export interface Answer {
   lead: string;
-  /** What the lead is weighed against; empty when there is nothing to add. */
+  /** What was seen so far; empty when there is nothing to add. */
   rest: string;
-  /** Absent while there is nothing to compare. */
+  /** How many runs this is based on, and what that means. Absent with nothing to compare. */
   label?: { certainty: Certainty; text: string; why: string };
 }
 
 export interface Evidence {
-  /** The server's comparisons, for one version of one task. */
-  comparisons?: ArenaTaskVersionResultsDto["comparisons"] | undefined;
-  /** How many tasks the rows are over. */
-  tasks?: number | undefined;
-  /** Runs of each setup before the server may name a better one. Without it nothing is weighed. */
-  needed?: number;
+  /** The server's comparisons on the tasks the rows are over. */
+  comparisons: ArenaTaskVersionResultsDto["comparisons"];
+  limits: Pick<ArenaResultsResponse, "min_comparison_samples" | "min_difference_samples">;
+  /** More than one where the rows are averages, which the server does not compare. */
+  tasks: number;
   /** False when a run is only known to have passed or not. */
   hasCases: boolean;
 }
@@ -190,108 +189,102 @@ function runsEach(rows: readonly Row[]): string {
   return least === most ? `${plural(least, "run")} each` : `${least} to ${most} runs each`;
 }
 
-function certaintyOf(rows: readonly Row[], best: Row, evidence: Evidence): Certainty {
-  const others = rows.filter((row) => row !== best);
-  const pairs = (evidence.comparisons ?? []).filter(({ left, right }) =>
-    [setupKey(left), setupKey(right)].includes(best.key),
-  );
-  const outcomes = others.map((other): Certainty => {
-    const metrics = pairs
-      .find(({ left, right }) => [setupKey(left), setupKey(right)].includes(other.key))
-      ?.metrics.filter(({ metric }) => metric === "score" || metric === "pass_rate");
-    if (metrics === undefined || metrics.every(({ status }) => status === "too_few_to_compare"))
-      return "early";
-    return metrics.some(
-      ({ better_setup: better }) => better !== null && setupKey(better) === best.key,
-    )
-      ? "clear"
-      : "unclear";
+/** What the server says of the best setup against each other one. The weakest answer counts. */
+function certaintyOf(rows: readonly Row[], { comparisons, tasks }: Evidence): Certainty {
+  const [best, ...others] = rows as [Row, ...Row[]];
+  const outcomes = others.flatMap((other): Certainty[] => {
+    const pairs = comparisons.filter(({ left, right }) =>
+      [best.key, other.key].every((key) => [setupKey(left), setupKey(right)].includes(key)),
+    );
+    if (pairs.length === 0) return ["early"];
+    return pairs.map(({ metrics: all }) => {
+      const metrics = all.filter(({ metric }) => metric === "score" || metric === "pass_rate");
+      if (metrics.every(({ status }) => status === "too_few_to_compare")) return "early";
+      return tasks === 1 &&
+        metrics.some(({ better_setup: is }) => is !== null && setupKey(is) === best.key)
+        ? "clear"
+        : "unclear";
+    });
   });
   return outcomes.includes("early") ? "early" : outcomes.includes("unclear") ? "unclear" : "clear";
 }
 
-function labelOf(rows: readonly Row[], certainty: Certainty, evidence: Evidence): Answer["label"] {
-  const { needed } = evidence;
-  if (needed === undefined) return undefined;
+function labelOf(
+  rows: readonly Row[],
+  certainty: Certainty,
+  { limits, tasks }: Evidence,
+): NonNullable<Answer["label"]> {
   const each = runsEach(rows);
-  if (evidence.tasks !== undefined) {
-    return {
-      certainty: "early",
-      text: `${plural(evidence.tasks, "task")}, ${each}`,
-      why: "Each task counts the same, however many runs it has. This shows a direction. Holt only calls a setup better on a single task, where it can work out the odds.",
-    };
-  }
-  switch (certainty) {
-    case "early":
-      return {
-        certainty,
-        text: `Early, ${each}`,
-        why: `The same setup does better on one run and worse on the next, so a few runs can mislead. From ${needed} runs of each, Holt can say whether one is better.`,
-      };
-    case "unclear":
-      return {
-        certainty,
-        text: "No clear difference",
-        why: `After ${each}, the gap is small enough to be chance. More runs may settle it. Until then, cost is the better reason to choose.`,
-      };
-    case "clear":
-      return {
-        certainty,
-        text: "Clear difference",
-        why: `After ${each}, the gap is wider than chance would explain. It holds for this task and these versions of the setups.`,
-      };
-  }
+  const text = tasks > 1 ? `${tasks} tasks, ${each}` : each;
+  const chance = "The same setup does better on one run and worse on the next.";
+  const why = {
+    early: `${chance} From ${plural(limits.min_comparison_samples, "run")} of each on a task, Holt compares them, and from ${limits.min_difference_samples} it can name a better one.`,
+    unclear: `${chance} Holt names a better setup from ${plural(limits.min_difference_samples, "run")} of each on one task, and only when the gap is wider than chance explains. Until then, cost is the better reason to choose.`,
+    clear:
+      "The gap is wider than chance explains. It holds for this task and these versions of the setups.",
+  }[certainty];
+  return { certainty, text, why };
 }
 
-/** Which setup to use and what it costs, leading with what was seen. Rows are best first. */
-export function answerOf(all: readonly Row[], evidence: Evidence): Answer {
-  const rows = all.filter((row) => row.score !== null);
-  const best = rows[0];
-  if (best === undefined) return voteAnswer(all);
-  const what = evidence.hasCases ? "of tests passed" : "of runs passed";
-  const rate = (row: Row) => formatRate(row.score!);
-  const at = (row: Row) => (row.cost === null ? "" : ` at ${formatDollars(row.cost)} a run`);
-  if (rows.length === 1) {
-    return {
-      lead: `${best.name}: ${rate(best)} ${what}${at(best)}.`,
-      rest: "Run a second setup to compare it.",
-    };
-  }
+const what = (hasCases: boolean) => (hasCases ? "of tests passed" : "of runs passed");
+const rate = (row: Row) => formatRate(row.score!);
+const at = (row: Row) => (row.cost === null ? "" : ` at ${formatDollars(row.cost)} a run`);
 
-  const certainty = certaintyOf(rows, best, evidence);
-  const weighed = labelOf(rows, certainty, evidence);
-  const label = weighed === undefined ? {} : { label: weighed };
-  const level = rows.filter((row) => rate(row) === rate(best));
-  if (level.length > 1) {
-    const names = listOf(level.map(({ name }) => name));
-    const both = level.length === 2 ? "both" : "all";
-    const lead =
-      best.score === 0
-        ? `None ${evidence.hasCases ? "of the tests" : "of the runs"} passed with ${names}.`
-        : `${names} ${both} reached ${rate(best)} ${what}.`;
-    const dearest = Math.max(...level.map(({ cost }) => cost ?? 0));
-    const saves = best.cost !== null && best.cost > 0 && best.cost < dearest * 0.95;
-    return {
-      lead,
-      rest: saves
-        ? `${best.name} costs the least: ${formatDollars(best.cost!)} a run against ${formatDollars(dearest)}.`
-        : "",
-      ...label,
-    };
-  }
-
-  const lead = `${best.name} is ${certainty === "clear" ? "better" : "ahead so far"}: ${rate(best)} ${what}${at(best)}.`;
-  // The next best that saves something; without one, simply the next best.
-  const others = rows.slice(1);
+/** The next best that saves something; without one, simply the next best. */
+function nextLine([best, ...others]: readonly Row[]): string {
   const cheaper = others.find(
-    ({ cost, score }) => score! > 0 && cost !== null && best.cost !== null && cost < best.cost,
+    ({ cost, score }) => score! > 0 && cost !== null && best!.cost !== null && cost < best!.cost,
   );
   const next = cheaper ?? others[0]!;
-  const rest =
-    cheaper !== undefined
-      ? `${next.name} reached ${rate(next)} ${fractionOf(next.cost!, best.cost!)}.`
-      : `${next.name} reached ${rate(next)}${at(next)}.`;
-  return { lead, rest, ...label };
+  return `${next.name} reached ${rate(next)}${cheaper === undefined ? at(next) : ` ${fractionOf(next.cost!, best!.cost!)}`}.`;
+}
+
+/** The best result so far beside the next one, which names no winner. Empty without a tested run. */
+export function bestLine(
+  all: readonly Row[],
+  hasCases: boolean,
+  start = "Best score so far",
+): string {
+  const rows = all.filter((row) => row.score !== null);
+  const [best] = rows;
+  if (best === undefined) return "";
+  if (rows.length === 1)
+    return `${best.name} passed ${rate(best)} ${hasCases ? "of tests" : "of its runs"}${at(best)}.`;
+  if (best.score === 0) return `None of the ${hasCases ? "tests" : "runs"} passed.`;
+  const level = rows.filter((row) => rate(row) === rate(best));
+  if (level.length === 1)
+    return `${start}: ${best.name}, ${rate(best)} ${what(hasCases)}${at(best)}. ${nextLine(rows)}`;
+  const dearest = Math.max(...level.map(({ cost }) => cost ?? 0));
+  const saves = best.cost !== null && best.cost > 0 && best.cost < dearest * 0.95;
+  return `${start}: ${listOf(level.map(({ name }) => name))}, ${rate(best)} ${what(hasCases)} each.${
+    saves
+      ? ` ${best.name} costs the least: ${formatDollars(best.cost!)} a run against ${formatDollars(dearest)}.`
+      : ""
+  }`;
+}
+
+/** Which setup to use and what it costs, as far as the server's comparison goes. Best row first. */
+export function answerOf(all: readonly Row[], evidence: Evidence): Answer {
+  const { hasCases } = evidence;
+  const rows = all.filter((row) => row.score !== null);
+  const [best] = rows;
+  if (best === undefined) return voteAnswer(all);
+  if (rows.length === 1)
+    return { lead: bestLine(rows, hasCases), rest: "Run a second setup to compare it." };
+  const certainty = certaintyOf(rows, evidence);
+  const label = labelOf(rows, certainty, evidence);
+  if (certainty === "clear") {
+    return {
+      lead: `${best.name} is better: ${rate(best)} ${what(hasCases)}${at(best)}.`,
+      rest: nextLine(rows),
+      label,
+    };
+  }
+  return {
+    lead: certainty === "early" ? "Too few runs to compare yet." : "No clear winner yet.",
+    rest: bestLine(rows, hasCases),
+    label,
+  };
 }
 
 /** For tasks that no test checks. */
@@ -330,7 +323,8 @@ export function answerOfGroup(
 ): Answer {
   return answerOf(rows, {
     comparisons: group.comparisons,
-    needed: results.min_difference_samples,
+    limits: results,
+    tasks: 1,
     hasCases: task === undefined || task.cases !== null,
   });
 }

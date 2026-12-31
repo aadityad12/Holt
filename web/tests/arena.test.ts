@@ -51,35 +51,60 @@ function say(entry: ArenaMatchDetailDto, better: Parameters<typeof results>[1] =
 }
 
 describe("what results say", () => {
-  it("leads with what was seen, and calls a few runs early", () => {
+  it("claims nothing from a few runs, and says what was seen in the line below", () => {
     const { lead, rest, label } = say(FINISHED);
-    expect(lead).toBe("Opus 5.6 is ahead so far: 92% of tests passed at $1.40 a run.");
-    expect(rest).toBe("Sonnet 5.6 with a reviewer reached 85% for a third of that.");
-    expect(label).toMatchObject({ certainty: "early", text: "Early, 3 runs each" });
-    expect(label?.why).toContain("From 30 runs of each");
+    expect(lead).toBe("Too few runs to compare yet.");
+    expect(rest).toBe(
+      "Best score so far: Opus 5.6, 92% of tests passed at $1.40 a run. Sonnet 5.6 with a reviewer reached 85% for a third of that.",
+    );
+    expect(label).toMatchObject({ certainty: "early", text: "3 runs each" });
+    expect(label?.why).toContain("From 10 runs of each on a task, Holt compares them, and from 30");
   });
 
   it("says better only where the server names the better setup", () => {
     const wide = many(95, 60);
-    expect(say(wide)).toMatchObject({
-      lead: expect.stringMatching(/^Opus 5\.6 is ahead so far: 95%/) as string,
-      label: { certainty: "unclear", text: "No clear difference" },
-    });
+    const open = {
+      lead: "No clear winner yet.",
+      rest: expect.stringMatching(/^Best score so far: Opus 5\.6, 95%/) as string,
+    };
+    expect(say(wide)).toMatchObject({ ...open, label: { certainty: "unclear" } });
+    expect(say(many(95, 60, 12))).toMatchObject({ ...open, label: { text: "12 runs each" } });
     expect(say(wide, { score: [["opus-high", "sonnet-team"]] })).toMatchObject({
       lead: expect.stringMatching(/^Opus 5\.6 is better: 95%/) as string,
-      label: { certainty: "clear", text: "Clear difference" },
+      rest: "Sonnet 5.6 with a reviewer reached 60% for a third of that.",
+      label: { certainty: "clear", text: "32 runs each" },
     });
     // Named, but for the other setup, or for what it costs.
     for (const better of [
       { score: [["sonnet-team", "opus-high"]] },
       { cost_usd: [["opus-high", "sonnet-team"]] },
     ] as const) {
-      expect(say(wide, better).lead).toContain("ahead so far");
+      expect(say(wide, better).lead).toBe(open.lead);
     }
     // Never on fewer runs than the server compares.
-    expect(say(many(95, 60, 5), { score: [["opus-high", "sonnet-team"]] }).label?.certainty).toBe(
-      "early",
+    expect(say(many(95, 60, 5), { score: [["opus-high", "sonnet-team"]] }).lead).toBe(
+      "Too few runs to compare yet.",
     );
+  });
+
+  it("names no winner over several tasks, where the server compares nothing", () => {
+    const answer = results([many(95, 60)], { score: [["opus-high", "sonnet-team"]] });
+    const group = answer.groups[0]!;
+    const over = (comparisons: typeof group.comparisons) =>
+      answerOf(rowsOfGroup(group, RECIPES), {
+        comparisons,
+        limits: answer,
+        tasks: 2,
+        hasCases: true,
+      });
+    expect(over([...group.comparisons, ...group.comparisons])).toMatchObject({
+      lead: "No clear winner yet.",
+      label: { text: "2 tasks, 32 runs each" },
+    });
+    // One task with too few runs is enough.
+    const few = results([many(95, 60, 3)]).groups[0]!.comparisons;
+    expect(over([...group.comparisons, ...few]).lead).toBe("Too few runs to compare yet.");
+    expect(over([]).lead).toBe("Too few runs to compare yet.");
   });
 
   it("needs the best setup to beat every other one", () => {
@@ -94,29 +119,28 @@ describe("what results say", () => {
 
   it("names a tie as one, with the cheaper setup", () => {
     expect(say(many(80, 80))).toMatchObject({
-      lead: "Sonnet 5.6 with a reviewer and Opus 5.6 both reached 80% of tests passed.",
+      lead: "No clear winner yet.",
       rest: expect.stringMatching(
-        /^Sonnet 5\.6 with a reviewer costs the least: \$0\.47/,
+        /^Best score so far: Sonnet 5\.6 with a reviewer and Opus 5\.6, 80% of tests passed each\. Sonnet 5\.6 with a reviewer costs the least: \$0\.47/,
       ) as string,
     });
-    expect(say(many(0, 0)).lead).toMatch(/^None of the tests passed with /);
+    expect(say(many(0, 0)).rest).toBe("None of the tests passed.");
   });
 
   it("speaks of runs where the check has no test cases, and of votes where there is no check", () => {
+    const votes = { comparisons: [], limits: results([]), tasks: 1, hasCases: false };
     const plain = [{ ...contendersOf(FINISHED, RECIPES)[0]!, score: 1 }];
-    expect(answerOf(plain, { hasCases: false }).lead).toBe(
-      "Opus 5.6: 100% of runs passed at $1.40 a run.",
-    );
+    expect(answerOf(plain, votes).lead).toBe("Opus 5.6 passed 100% of its runs at $1.40 a run.");
     expect(say(VOTED).lead).toBe("Your blind votes decide this one.");
     const rows = contendersOf(VOTED, RECIPES);
     rows[0]!.votes = { won: 1, lost: 3, tied: 0 };
     rows[1]!.votes = { won: 3, lost: 1, tied: 0 };
-    expect(answerOf(rows, { hasCases: false }).lead).toBe(
+    expect(answerOf(rows, votes).lead).toBe(
       "You preferred Sonnet 5.6 with a reviewer in 3 of 4 blind votes, at $0.50 a run.",
     );
     rows[0]!.votes = rows[1]!.votes = { won: 1, lost: 1, tied: 0 };
-    expect(answerOf(rows, { hasCases: false }).lead).toContain("Your votes are even");
-    expect(answerOf([], { hasCases: true }).lead).toBe("No run has finished yet.");
+    expect(answerOf(rows, votes).lead).toContain("Your votes are even");
+    expect(answerOf([], votes).lead).toBe("No run has finished yet.");
   });
 
   it("leaves broken runs out of a setup's numbers", () => {
@@ -158,6 +182,11 @@ describe("a run in words", () => {
       "Failed the check in ",
     ],
     [VOTED.runs[0]!, "Finished", "Finished in "],
+    [
+      { ...VOTED.runs[0]!, ...timedOut },
+      "Out of time",
+      "Ran out of time after 5 min. No test judged what it left, so your votes do.",
+    ],
     [
       unfinished("codex", 1, { status: "failed", failure: "login_unavailable" }),
       "Broken",

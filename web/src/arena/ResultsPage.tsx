@@ -3,6 +3,7 @@ import type {
   ArenaMatchesResponse,
   ArenaMatchSummaryDto,
   ArenaResultsResponse,
+  ArenaTaskVersionResultsDto,
   ArenaWaitingMatchDto,
 } from "@holt/shared";
 import { useState } from "react";
@@ -35,6 +36,7 @@ import {
   type AuthProps,
 } from "./common.js";
 import {
+  DELETED_TASK,
   formatRate,
   KINDS,
   listOf,
@@ -164,6 +166,13 @@ function viewsOf(
   results: ArenaResultsResponse,
   catalog: Catalog,
 ): { kinds: View[]; tasks: View[] } {
+  const taskOf = (group: ArenaTaskVersionResultsDto) =>
+    catalog.tasks?.find(({ id }) => id === group.task_id);
+  const isCurrent = (group: ArenaTaskVersionResultsDto) =>
+    taskOf(group)?.version === group.task_version;
+  const deleted = results.groups.filter(({ task_title }) => task_title === null);
+  const nameless = (group: ArenaTaskVersionResultsDto) =>
+    deleted.length === 1 ? DELETED_TASK : `${DELETED_TASK} ${deleted.indexOf(group) + 1}`;
   const kinds = results.rankings
     // Over one task it says less than the task itself, which has comparisons.
     .filter(({ task_ids, rows }) => task_ids.length > 1 && rows.length > 0)
@@ -175,8 +184,11 @@ function viewsOf(
         name: `${KINDS[ranking.kind]}, ${TIERS[ranking.tier].toLowerCase()} (${ranking.task_ids.length} tasks)`,
         rows,
         answer: answerOf(rows, {
+          comparisons: results.groups
+            .filter((group) => ranking.task_ids.includes(group.task_id) && isCurrent(group))
+            .flatMap(({ comparisons }) => comparisons),
+          limits: results,
           tasks: ranking.task_ids.length,
-          needed: results.min_difference_samples,
           hasCases: true,
         }),
         leftOut:
@@ -188,13 +200,13 @@ function viewsOf(
       };
     });
   const tasks = results.groups.map((group): View & { isOld: boolean } => {
-    const task = catalog.tasks?.find(({ id }) => id === group.task_id);
-    const isOld = task !== undefined && task.version !== group.task_version;
+    const task = taskOf(group);
+    const isOld = task !== undefined && !isCurrent(group);
     const rows = rowsOfGroup(group, catalog.recipes);
     const { broken } = group.excluded;
     return {
       id: groupKey(group),
-      name: `${group.task_title ?? group.task_id}${isOld ? ` (before it changed, ${group.task_version.slice(0, 6)})` : ""}`,
+      name: `${group.task_title ?? nameless(group)}${isOld ? ` (before it changed, ${group.task_version.slice(0, 6)})` : ""}`,
       rows,
       answer: answerOfGroup(group, rows, results, task),
       leftOut:
@@ -345,7 +357,7 @@ function MatchList({
                       ))}
                     </ul>
                   </td>
-                  <td className="arena-quiet">
+                  <td className="arena-quiet arena-when">
                     {relativeTime(match.ended_at ?? match.started_at)}
                   </td>
                   <td>

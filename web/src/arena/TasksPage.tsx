@@ -140,7 +140,7 @@ export function TaskPage({ catalog, reloadCatalog, onUnauthorized }: PageProps) 
   const back = { to: "/arena/tasks", label: "Tasks" };
   if (loaded.data === undefined) return <Unloaded what="task" back={back} loaded={loaded} />;
 
-  const { task, instructions, files } = loaded.data;
+  const { task, instructions, files, skipped = 0 } = loaded.data;
   const group = results?.groups.find((entry) => groupKey(entry) === `${task.id}@${task.version}`);
   const rows = group === undefined ? [] : rowsOfGroup(group, catalog.recipes);
   return (
@@ -214,6 +214,12 @@ export function TaskPage({ catalog, reloadCatalog, onUnauthorized }: PageProps) 
                 <li key={file}>{file}</li>
               ))}
             </ul>
+            {skipped === 0 ? null : (
+              <p className="arena-note">
+                Without {plural(skipped, "link or submodule", "links and submodules")} of the
+                commit, which Arena cannot copy.
+              </p>
+            )}
           </section>
           {task.source === "own" ? (
             <ConfirmAction

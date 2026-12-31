@@ -77,8 +77,10 @@ export const KINDS: Readonly<Record<ArenaTaskKind, string>> = {
   "code-review": "Review code",
 };
 
+export const DELETED_TASK = "Deleted task";
+
 export const taskTitle = (id: string, tasks: Catalog["tasks"]): string =>
-  tasks?.find((task) => task.id === id)?.title ?? id;
+  tasks === null ? "Task" : (tasks.find((task) => task.id === id)?.title ?? DELETED_TASK);
 
 export const setupKey = (setup: ArenaSetupKeyDto): string =>
   `${setup.recipe_id}@${setup.recipe_version}`;
@@ -200,7 +202,7 @@ export function runLabel(run: ArenaRunDto): string {
         ? `Out of time${cases === undefined ? "" : `, ${cases}`}`
         : (cases ?? "Failed");
     case "ungraded":
-      return "Finished";
+      return run.status === "timed_out" ? "Out of time" : "Finished";
     case "broken":
       return "Broken";
     case "active":

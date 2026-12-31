@@ -1,11 +1,24 @@
 /** `/arena/:id`: one match, a column for each setup and a cell for each run. */
-import { arenaRunVerdict, type ArenaMatchDetailDto, type ArenaRunDto } from "@holt/shared";
+import {
+  arenaRunVerdict,
+  type ArenaMatchDetailDto,
+  type ArenaResultsResponse,
+  type ArenaRunDto,
+  type ArenaTaskSummaryDto,
+} from "@holt/shared";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { cancelArenaMatch, deleteArenaMatch } from "../api.js";
 import { CheckIcon, CrossIcon } from "../components/icons.js";
 import { relativeTime } from "../relative-time.js";
-import { answerOf, contendersOf, type Contender } from "./answer.js";
+import {
+  answerOfGroup,
+  bestLine,
+  contendersOf,
+  groupKey,
+  rowsOfGroup,
+  type Contender,
+} from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
   ArenaLink,
@@ -16,6 +29,7 @@ import {
   StaleNotice,
   Unloaded,
   useMatch,
+  useResults,
 } from "./common.js";
 import {
   failureText,
@@ -27,6 +41,7 @@ import {
   runCost,
   runLabel,
   taskTitle,
+  type Catalog,
 } from "./format.js";
 
 /** The result of a run as a mark and words, so that its colour is never the only sign. */
@@ -92,7 +107,14 @@ const newMatch = (task: string, setups: readonly Contender[], repeats: number): 
   ]).toString()}`;
 
 /** Broken runs say nothing about a setup, so they are named apart, with what to do about them. */
-function BrokenRuns({ taskId, contenders }: { taskId: string; contenders: Contender[] }) {
+function BrokenRuns({
+  taskId,
+  contenders,
+}: {
+  /** Undefined for a deleted task, which cannot run again. */
+  taskId: string | undefined;
+  contenders: Contender[];
+}) {
   const broken = contenders.filter((entry) => entry.broken.length > 0);
   if (broken.length === 0) return null;
   const most = Math.max(...broken.map((entry) => entry.broken.length));
@@ -106,16 +128,18 @@ function BrokenRuns({ taskId, contenders }: { taskId: string; contenders: Conten
             </strong>{" "}
             {[...new Set(entry.broken.map((run) => failureText(run.failure)))].join(" ")}
           </p>
-          <ArenaLink
-            to={newMatch(taskId, [entry], entry.broken.length)}
-            className="btn-secondary"
-            aria-label={`Repeat ${plural(entry.broken.length, "broken run")} of ${entry.name}`}
-          >
-            Repeat {plural(entry.broken.length, "run")}
-          </ArenaLink>
+          {taskId === undefined ? null : (
+            <ArenaLink
+              to={newMatch(taskId, [entry], entry.broken.length)}
+              className="btn-secondary"
+              aria-label={`Repeat ${plural(entry.broken.length, "broken run")} of ${entry.name}`}
+            >
+              Repeat {plural(entry.broken.length, "run")}
+            </ArenaLink>
+          )}
         </div>
       ))}
-      {broken.length > 1 ? (
+      {broken.length > 1 && taskId !== undefined ? (
         <ArenaLink to={newMatch(taskId, broken, most)} className="btn-secondary">
           Repeat broken runs of all {broken.length} setups
         </ArenaLink>
@@ -127,12 +151,13 @@ function BrokenRuns({ taskId, contenders }: { taskId: string; contenders: Conten
 function SetupColumn({
   contender,
   match,
-  limitMs,
+  task,
 }: {
   contender: Contender;
   match: ArenaMatchDetailDto;
-  limitMs: number | undefined;
+  task: ArenaTaskSummaryDto | undefined;
 }) {
+  const limitMs = task === undefined ? undefined : task.time_limit_seconds * 1000;
   const { name, runs, score, passed, cost, totalCost, time, all } = contender;
   return (
     <section className="arena-column" aria-label={name}>
@@ -161,7 +186,7 @@ function SetupColumn({
             <dd>{orUnknown(time, formatDuration)}</dd>
           </div>
         </dl>
-        {match.status === "running" ? null : (
+        {isRunning(match) || task === undefined ? null : (
           <ArenaLink
             to={newMatch(match.task_id, [contender], match.repeats)}
             aria-label={`Add runs of ${name}`}
@@ -179,10 +204,12 @@ function SetupColumn({
   );
 }
 
-/** What this match alone showed, by the same words as the results of all matches. */
+/** What all runs of the task say of these setups, then what this match alone showed. */
 function headlineOf(
   match: ArenaMatchDetailDto,
   contenders: readonly Contender[],
+  results: ArenaResultsResponse | undefined,
+  catalog: Catalog,
 ): { lead: string; rest: string } {
   const rows = contenders
     .filter(({ runs }) => runs > 0)
@@ -190,11 +217,10 @@ function headlineOf(
       (a, b) => (b.score ?? -1) - (a.score ?? -1) || (a.cost ?? Infinity) - (b.cost ?? Infinity),
     );
   const hasCases = match.runs.some((run) => run.cases_total !== null);
-  const answer = answerOf(rows, { hasCases });
   if (match.status === "running") {
     return {
       lead: `${match.completed_runs} of ${plural(match.total_runs, "run")} done.`,
-      rest: rows.length === 0 ? "The first result is on its way." : `${answer.lead} ${answer.rest}`,
+      rest: bestLine(rows, hasCases) || "The first result is on its way.",
     };
   }
   if (rows.length === 0) {
@@ -204,20 +230,33 @@ function headlineOf(
       rest: isBroken ? "This says nothing about the setups." : "",
     };
   }
-  return answer;
+  const line = bestLine(rows, hasCases, "Best score in this match");
+  const group = results?.groups.find(
+    (entry) => groupKey(entry) === `${match.task_id}@${match.task_version}`,
+  );
+  if (results === undefined || group === undefined) return { lead: "Finished.", rest: line };
+  const { lead, rest } = answerOfGroup(
+    group,
+    rowsOfGroup(group, catalog.recipes).filter(({ key }) => rows.some((row) => row.key === key)),
+    results,
+    catalog.tasks?.find(({ id }) => id === match.task_id),
+  );
+  if (line === "") return { lead, rest };
+  return rows.length === 1 ? { lead: line, rest } : { lead, rest: line };
 }
 
 export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const loaded = useMatch(id, onUnauthorized);
+  const { data: results } = useResults(onUnauthorized);
   const { data: match, failure, setData } = loaded;
   const back = { to: "/arena", label: "Results" };
   if (match === undefined) return <Unloaded what="match" back={back} loaded={loaded} />;
 
   const running = isRunning(match);
   const contenders = contendersOf(match, catalog.recipes);
-  const { lead, rest } = headlineOf(match, contenders);
+  const { lead, rest } = headlineOf(match, contenders, results, catalog);
   const task = catalog.tasks?.find((entry) => entry.id === match.task_id);
   const took =
     match.ended_at === null ? 0 : Date.parse(match.ended_at) - Date.parse(match.started_at);
@@ -239,12 +278,14 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
                   Compare blind ({match.votes_open})
                 </ArenaLink>
               )}
-              <ArenaLink
-                to={newMatch(match.task_id, contenders, match.repeats)}
-                className={match.votes_open === 0 ? "btn-primary" : "btn-secondary"}
-              >
-                Run again
-              </ArenaLink>
+              {task === undefined ? null : (
+                <ArenaLink
+                  to={newMatch(match.task_id, contenders, match.repeats)}
+                  className={match.votes_open === 0 ? "btn-primary" : "btn-secondary"}
+                >
+                  Run again
+                </ArenaLink>
+              )}
             </div>
           )}
         </div>
@@ -277,15 +318,10 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
           </p>
         )}
       </div>
-      <BrokenRuns taskId={match.task_id} contenders={contenders} />
+      <BrokenRuns taskId={task?.id} contenders={contenders} />
       <div className="arena-grid">
         {contenders.map((contender) => (
-          <SetupColumn
-            key={contender.key}
-            contender={contender}
-            match={match}
-            limitMs={task === undefined ? undefined : task.time_limit_seconds * 1000}
-          />
+          <SetupColumn key={contender.key} contender={contender} match={match} task={task} />
         ))}
       </div>
       <p className="arena-note">

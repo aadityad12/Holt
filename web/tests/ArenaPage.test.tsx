@@ -14,10 +14,13 @@ import {
   evidence,
   FINISHED,
   hash,
+  many,
   match,
   matchId,
   MODELS,
   RECIPES,
+  results,
+  RESULTS,
   run,
   RUNNING,
   summary,
@@ -101,7 +104,7 @@ describe("Arena results", () => {
   it("shows what runs, then the answer, the chart, the table and the matches", async () => {
     const server = serve({}, [RUNNING, ...IDLE]);
     open("/arena");
-    const answer = await heading("Opus 5.6 is ahead so far: 92% of tests passed at $1.40 a run.");
+    const answer = await heading("Too few runs to compare yet.");
     const strip = await screen.findByText("Opus 5.6 working and GPT-6.3 Astra testing the result");
     const order = [
       strip,
@@ -127,9 +130,9 @@ describe("Arena results", () => {
     serve();
     open("/arena");
     const filter = await screen.findByLabelText("Show results for");
-    expect(screen.queryByText("Early, 3 runs each")).toBeNull();
+    expect(screen.queryByText("3 runs each")).toBeNull();
     fireEvent.change(filter, { target: { value: `s-env-template@${hash("a")}` } });
-    expect(screen.getByText("Early, 3 runs each")).toBeTruthy();
+    expect(screen.getByText("3 runs each")).toBeTruthy();
     expect(href("See the task")).toBe("/arena/tasks/s-env-template");
     fireEvent.change(filter, { target: { value: `s-log-rollup@${hash("b")}` } });
     expect(screen.getByText(/2 broken runs do not count/)).toBeTruthy();
@@ -374,7 +377,7 @@ describe("a new Arena match", () => {
     server.set(ESTIMATE, () => new Promise<Response>((resolve) => slow.push(resolve)));
     const repeats = (meaning: string) =>
       fireEvent.click(screen.getByRole("radio", { name: new RegExp(meaning) }));
-    for (const meaning of ["steadier", "real", "quick"]) repeats(meaning);
+    for (const meaning of ["steadier", "Enough", "quick"]) repeats(meaning);
     // Until the new one is in, the old one starts nothing.
     expect(button("Start 2 runs").disabled).toBe(true);
     await act(() => vi.advanceTimersByTimeAsync(ESTIMATE_DELAY_MS));
@@ -522,7 +525,8 @@ describe("Arena match page", () => {
   it("shows a column for each setup with its runs, and only claims what this match saw", async () => {
     serve();
     open(`/arena/${FINISHED.id}`);
-    await heading("Opus 5.6 is ahead so far: 92% of tests passed at $1.40 a run.");
+    await heading("Too few runs to compare yet.");
+    expect(screen.getByText(/^Best score in this match: Opus 5\.6, 92% of tests/)).toBeTruthy();
     expect(screen.getByText(/This match alone, 3 runs each/)).toBeTruthy();
     const codex = screen.getByRole("region", { name: "GPT-6.3 Astra" });
     expect(codex.textContent).toContain("77%");
@@ -537,6 +541,46 @@ describe("Arena match page", () => {
       "/arena/new?task=s-env-template&setup=codex%401&repeats=3",
     );
     expect(screen.queryByRole("link", { name: /Compare blind/ })).toBeNull();
+  });
+
+  it("names a winner only by all runs of the task", async () => {
+    const wide = many(95, 60);
+    serve(
+      { [`GET /api/arena/results`]: results([wide], { score: [["opus-high", "sonnet-team"]] }) },
+      [wide],
+    );
+    open(`/arena/${wide.id}`);
+    await heading("Opus 5.6 is better: 95% of tests passed at $1.40 a run.");
+  });
+
+  it("shows a run out of time that no test judged without a cross or a score", async () => {
+    const [one, ...others] = VOTED.runs;
+    const late = { ...VOTED, runs: [{ ...one!, status: "timed_out" as const }, ...others] };
+    serve({}, [late]);
+    open(`/arena/${late.id}`);
+    const cell = await screen.findByRole("link", { name: /Run 1.*Out of time/ });
+    expect(cell.querySelector("svg, [data-verdict=failed]")).toBeNull();
+    const column = screen.getByRole("region", { name: "Opus 5.6" });
+    expect(column.textContent).toContain("Not tested");
+    expect(column.textContent).not.toMatch(/\d%|Runs passed/);
+  });
+
+  it("does not offer to repeat a deleted task, nor show its id", async () => {
+    const gone = { "GET /api/arena/tasks": { tasks: [] } };
+    serve(gone);
+    open(`/arena/${BROKEN.id}`);
+    await heading("Deleted task");
+    expect(await screen.findByText("GPT-6.3 Astra: 2 runs broke.")).toBeTruthy();
+    for (const name of [/Run again/, /Add runs/, /Repeat/, /See the task/])
+      expect(screen.queryByRole("link", { name })).toBeNull();
+    cleanup();
+
+    const groups = RESULTS.groups.map((group) => ({ ...group, task_title: null }));
+    serve({ ...gone, "GET /api/arena/results": { ...RESULTS, groups } });
+    open("/arena");
+    expect(await screen.findByRole("option", { name: "Deleted task 1" })).toBeTruthy();
+    expect(screen.getAllByRole("option", { name: /^Deleted task \d$/ })).toHaveLength(4);
+    expect(document.querySelector("main, body")!.textContent).not.toMatch(/s-log-rollup|own-/);
   });
 
   it("sets broken runs apart, with what to do and a way to repeat them", async () => {
@@ -606,7 +650,7 @@ describe("Arena match page", () => {
     expect(document.activeElement?.textContent).toBe("Keep it running");
     press("Yes, cancel it");
     expect(await screen.findByText(/^Cancelled /)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /^Opus 5\.6: 100% of tests passed/ })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Opus 5\.6 passed 100% of tests/ })).toBeTruthy();
     expect(server.count(CANCEL)).toBe(1);
   });
 
@@ -775,6 +819,11 @@ describe("a blind vote", () => {
     await heading("Which result is better?");
     expect(document.body.innerHTML).not.toMatch(names);
     expect(document.title + place).not.toMatch(names);
+    // What was asked for is there, closed at first.
+    const told = (await screen.findByText("What they were told to do")).closest("details")!;
+    expect(told.open).toBe(false);
+    await waitFor(() => expect(told.textContent).toContain("prints its settings"));
+    expect(screen.getByText(/^Rewrite the settings page intro/)).toBeTruthy();
     press("Answer");
     expect(screen.getByText(/The tool now reads the file/)).toBeTruthy();
     expect(document.body.innerHTML).not.toMatch(names);

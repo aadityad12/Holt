@@ -58,7 +58,7 @@ const REPEATS: readonly (readonly [number, string])[] = [
   [1, "A quick look"],
   [3, "A first idea"],
   [5, "A steadier idea"],
-  [10, "A real comparison"],
+  [10, "Enough to start comparing"],
 ];
 
 /** "opus-high@2" or "opus-high", as a link names a setup. */
