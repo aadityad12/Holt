@@ -29,7 +29,10 @@ export function formatDuration(ms: number): string {
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds} s`;
   const minutes = Math.floor(seconds / 60);
-  if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  if (minutes >= 60) {
+    const hours = `${Math.floor(minutes / 60)} h`;
+    return minutes % 60 === 0 ? hours : `${hours} ${minutes % 60} min`;
+  }
   return seconds % 60 === 0 ? `${minutes} min` : `${minutes} min ${seconds % 60} s`;
 }
 
@@ -128,11 +131,16 @@ export const skillNames = ({
 
 /** What a setup is made of beside its name: "Opus 5.5", "High effort", "1 skill", "2 helpers". */
 export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string[] {
+  const model = formatModelLabel(recipe.model, providers) ?? recipe.model;
   const effort = formatEffortLabel(recipe.effort);
   const skills = skillNames(recipe).length;
   return [
-    formatModelLabel(recipe.model, providers) ?? recipe.model,
-    recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
+    ...(recipe.name === autoSetupName(model, recipe.effort)
+      ? []
+      : [
+          model,
+          recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
+        ]),
     ...(recipe.prompt === undefined ? [] : ["Extra instructions"]),
     ...(skills > 0 ? [plural(skills, "skill")] : []),
     ...(recipe.helper_agents.length > 0 ? [plural(recipe.helper_agents.length, "helper")] : []),

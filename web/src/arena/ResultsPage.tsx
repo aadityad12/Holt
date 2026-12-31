@@ -299,11 +299,14 @@ function Results({ results, catalog }: { results: ArenaResultsResponse; catalog:
   );
 }
 
-/** A setup's result in a match; empty where only votes judge it. */
-function contenderText(entry: ArenaMatchSummaryDto["contenders"][number]): string {
+/** A setup's result in a match; empty where only votes judge it or it may still come. */
+function contenderText(
+  entry: ArenaMatchSummaryDto["contenders"][number],
+  { status }: ArenaMatchSummaryDto,
+): string {
   if (entry.score !== null) return formatRate(entry.score);
   if (entry.counted_runs > 0) return `${entry.passed_runs} of ${entry.counted_runs} passed`;
-  return entry.ungraded_runs > 0 ? "" : "no result";
+  return entry.ungraded_runs > 0 || status === "running" ? "" : "no result";
 }
 
 const STATES: Record<ArenaMatchSummaryDto["status"], string> = {
@@ -352,7 +355,8 @@ function MatchList({
                     <ul className="arena-inline">
                       {match.contenders.map((entry) => (
                         <li key={setupKey(entry)}>
-                          {names.get(setupKey(entry))} <strong>{contenderText(entry)}</strong>
+                          {names.get(setupKey(entry))}{" "}
+                          <strong>{contenderText(entry, match)}</strong>
                         </li>
                       ))}
                     </ul>

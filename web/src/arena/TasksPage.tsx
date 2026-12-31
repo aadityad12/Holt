@@ -43,20 +43,22 @@ export function TasksPage({ catalog, onUnauthorized }: PageProps) {
         </ArenaLink>
       </div>
       {tasks.length > MANY && kinds.length > 1 ? (
-        <label className="arena-field">
-          <span>Kind</span>
-          <select
-            value={kind}
-            onChange={(event) => setKind(event.target.value as ArenaTaskKind | "")}
-          >
-            <option value="">All kinds</option>
-            {kinds.map((entry) => (
-              <option key={entry} value={entry}>
-                {KINDS[entry]}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="arena-filter">
+          <label className="arena-field">
+            <span>Kind</span>
+            <select
+              value={kind}
+              onChange={(event) => setKind(event.target.value as ArenaTaskKind | "")}
+            >
+              <option value="">All kinds</option>
+              {kinds.map((entry) => (
+                <option key={entry} value={entry}>
+                  {KINDS[entry]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       ) : null}
       {tasks.length === 0 ? (
         <p>
