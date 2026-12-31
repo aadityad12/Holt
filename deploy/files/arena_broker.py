@@ -47,32 +47,18 @@ SIGN_INS = {
     "codex": (".codex", ("auth.json", "auth.lock")),
     "gemini": (".gemini/antigravity-cli", ("antigravity-oauth-token", "antigravity-oauth-token-unified")),
 }
-# What else a later chat reads there and does what it says, or runs. The names are those that the
-# CLIs of provision.sh open or have in their code; "/" marks a folder. Codex's .env and
-# environments.toml are not here: a chat refuses to start when they exist (chat-codex.mjs).
+# What a later chat takes instructions from or runs, by the names that the CLIs of provision.sh
+# read; "/" marks a folder. Codex's .env and environments.toml are not here: a chat refuses to
+# start when they exist (chat-codex.mjs).
 STEERING = {
     "claude": """
-        agent-memory/ agents/ backups/ cache/ ccr/ chrome/ commands/ cowork_plugins/ daemon/ dev-mods/
-        file-history/ hooks/ ide/ jobs/ local/ mcp-discovery-cache/ mcp-skill-archives/ memory/
-        output-styles/ plans/ plugins/ projects/ remote/ remote-control/ routines/ rules/ seed-admin/
-        session-env/ sessions/ shell-snapshots/ skills/ state/ tasks/ teams/ workflows/
-        .config.json CLAUDE.md daemon.json keybindings.json launch.json loop.md policy-limits.json
-        policy-limits.json.stamp.json remote-settings-consent.json remote-settings-helper-consent
-        remote-settings.json scheduled_tasks.json settings.json settings.local.json
+        agents/ commands/ hooks/ output-styles/ plugins/ projects/ rules/ skills/ workflows/
+        CLAUDE.md remote-settings.json settings.json settings.local.json
     """.split(),
-    "codex": [
-        *"""
-        .claude-plugin/ .codex-plugin/ .cursor-plugin/ .tmp/ agents/ app-server-control/
-        app-server-daemon/ archived_sessions/ cache/ memories/ memories_extensions/ packages/ plugins/
-        rules/ sessions/ shell_snapshots/ skills/ tmp/
-        .credentials.json AGENTS.md AGENTS.override.md cloud-config-bundle-cache.json config.toml
-        hooks.json models_cache.json
-        """.split(),
-        # SQLite takes over what it finds in the two files beside a database.
-        *(f"{name}.sqlite{end}" for end in ("", "-journal", "-wal") for name in (
-            "goals_1", "memories_1", "memories_v2_1", "queue_1", "state_5", "thread_history_1"
-        )),
-    ],
+    "codex": """
+        agents/ memories/ packages/ plugins/ rules/ skills/
+        AGENTS.md AGENTS.override.md config.toml hooks.json
+    """.split(),
 }
 # Run in every sandbox by check_sandbox: nothing but itself in /proc, no tasks in sight, what
 # holds the tool in place, and a sign-in that the tool can renew.
@@ -236,11 +222,9 @@ def fill(tool):
                 if name != entry:
                     os.mkdir(name, 0o700, dir_fd=parent)
                     continue
-                # Claude Code passes over an empty .config.json only when nobody may write it.
-                mode = 0o400 if name == ".config.json" else 0o600
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=parent)
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
                 with os.fdopen(fd, "w") as handle:
-                    handle.write("{}" if name.endswith(".json") and mode == 0o600 else "")
+                    handle.write("{}" if name.endswith(".json") else "")
             if stat.S_ISLNK(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
                 raise ValueError(f"{name} of {tool} is a link, which a run could replace")
 
@@ -819,10 +803,17 @@ def sweep():
     for path in SCRATCH.glob("holt-arena-*"):
         if scratch_name(path) and path.is_dir() and not path.is_symlink():
             remove_tree(path)
+    prune_logs()
+
+
+def prune_logs():
+    """The usage of a run has long been collected after seven days."""
     now = time.time()
     for path in LOGS.glob("holt-*"):
-        if SESSION_ID.fullmatch(path.name) and path.is_dir() and not path.is_symlink() and now - path.stat().st_mtime > 7 * 86400:
-            remove_tree(path)
+        # Another run can be removing the same one.
+        with contextlib.suppress(FileNotFoundError):
+            if SESSION_ID.fullmatch(path.name) and path.is_dir() and not path.is_symlink() and now - path.stat().st_mtime > 7 * 86400:
+                remove_tree(path)
 
 
 def check_claude_guard():
@@ -920,6 +911,7 @@ def run_workspace(conn, session, folder, base, msg):
 
 def handle(conn, session):
     try:
+        prune_logs()
         conn.settimeout(40)
         msg = start_request(request(conn, MAX_REQUEST))
         with contextlib.ExitStack() as stack:

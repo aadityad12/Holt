@@ -228,7 +228,7 @@ export function NewTask({ catalog, updateCatalog, onUnauthorized }: PageProps) {
               <>
                 <TextField
                   label="Command"
-                  note="Runs offline after each setup finishes, with the programs on this machine. It must succeed."
+                  note="Runs after each setup finishes, with the programs on this machine. It can use the network and must succeed within a minute."
                   isCode
                   placeholder="node --test"
                   value={command}

@@ -707,7 +707,7 @@ for entry in sys.argv[2:]:
     def test_a_file_that_goes_while_a_run_starts_does_not_come_back_empty(self):
         def late(tool, original=broker.sign_in):
             args = original(tool)
-            (self.home / ".claude/loop.md").unlink(missing_ok=True)
+            (self.home / ".claude/CLAUDE.md").unlink(missing_ok=True)
             return [*args, "--ro-bind", "/dev/null", "/login/state.sqlite-wal"]
         folder = self.home / ".claude"
         for name, mode in (("kept", 0o444), ("empty", 0o600)):
@@ -724,7 +724,7 @@ for entry in sys.argv[2:]:
             self.assertEqual(self.event(session), {"type":"failed"})
             self.assertEqual(sorted(os.listdir(folder)), before)
             # What steers a chat stays, so that its cover does, and a chat can write it again.
-            self.assertEqual((folder / "loop.md").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((folder / "CLAUDE.md").stat().st_mode & 0o777, 0o600)
             self.assertTrue(broker.check_sandbox(("claude",)))
             self.assertEqual(sorted(os.listdir(folder)), before)
 
@@ -909,6 +909,19 @@ for entry in sys.argv[2:]:
         broker.sweep()
         self.assertTrue(self.home.is_dir())
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_a_run_removes_the_logs_of_runs_a_week_ago(self):
+        old, new, other = (self.logs / name for name in ("holt-0000000a", "holt-0000000b", "kept"))
+        for path in (old, new, other):
+            (path / "projects").mkdir(parents=True)
+        for path in (old, other):
+            os.utime(path, (0, 0))
+        server, client = socket.socketpair()
+        client.close()
+        with patch.object(broker.sys, "stderr"):
+            broker.handle(server, "holt-0000000c")
+        self.assertFalse(old.exists())
+        self.assertTrue(new.is_dir() and other.is_dir())
 
 
 if __name__ == "__main__":

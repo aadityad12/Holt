@@ -98,11 +98,10 @@ export function TasksPage({ catalog }: PageProps) {
   );
 }
 
-function howJudged({ has_check, cases }: ArenaTaskSummaryDto): string {
+function howJudged({ has_check, cases, source }: ArenaTaskSummaryDto): string {
   if (!has_check) return "You compare the code and answers.";
-  return cases === null
-    ? "A command checks the result. It runs offline."
-    : `${plural(cases, "hidden test")} check the result. They run offline.`;
+  const judge = cases === null ? "A command checks" : `${plural(cases, "hidden test")} check`;
+  return `${judge} the result, ${source === "own" ? "with network access" : "offline"}.`;
 }
 
 /** What has run of this task, and the way to it. */
