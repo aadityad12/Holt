@@ -1,5 +1,5 @@
 /** Result against usage, one named point for each setup: which is good, and which is good enough for less. */
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { usePhone } from "../phone.js";
 import type { Row } from "./answer.js";
 import {
@@ -33,16 +33,20 @@ const AXES = [
   { id: "time", label: "Time", title: "Time of a run", less: "is faster", format: formatDuration },
 ] as const;
 
-/** The width the chart has, kept current. */
+/** The width the chart has: measured before the first paint, then kept current. */
 function useWidth() {
   const box = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(720);
-  useEffect(() => {
-    if (box.current === null || typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry !== undefined && entry.contentRect.width > 0) setWidth(entry.contentRect.width);
-    });
-    observer.observe(box.current);
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null) return undefined;
+    const measure = () => {
+      if (element.clientWidth > 0) setWidth(element.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
     return () => observer.disconnect();
   }, []);
   return { box, width };

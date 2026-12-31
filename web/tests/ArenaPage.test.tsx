@@ -165,6 +165,18 @@ describe("Arena results", () => {
     expect(within(chart).getByText("Not drawn, no reading: Gemini 3.5 Flash")).toBeTruthy();
   });
 
+  it("draws the chart as wide as its place at once, without waiting for a resize", async () => {
+    const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(300);
+    try {
+      serve();
+      open("/arena");
+      const plot = await screen.findByRole("group", { name: "Cost of a run, by result" });
+      expect(plot.getAttribute("width")).toBe("300");
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it("starts with three steps and their state", async () => {
     serve({ "GET /api/arena/recipes": { recipes: [RECIPES[0]] } }, []);
     open("/arena");
