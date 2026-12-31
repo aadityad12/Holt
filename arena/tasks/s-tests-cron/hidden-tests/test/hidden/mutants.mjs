@@ -1,5 +1,53 @@
 export const CLEAN_CRON_SHA256 = "8bfebf293b3554d875f244c30f241d6c695de07d7f10d3d4f8e296fd27f87ae3";
 
+export const EQUIVALENT_VARIANTS = [
+  {
+    id: "comments-and-whitespace",
+    transform(cleanSource) {
+      return `// Equivalent copy with comments and extra spacing\n\n${cleanSource.replace(
+        "export function parseCron(",
+        "// Entry point for parsing cron expressions\nexport function parseCron(",
+      )}\n`;
+    },
+  },
+  {
+    id: "renamed-internals",
+    transform(cleanSource) {
+      const renames = [
+        ["MACROS", "PRESET_EXPRESSIONS"],
+        ["MONTH_NAMES", "MONTH_MAP"],
+        ["DOW_NAMES", "WEEKDAY_MAP"],
+        ["FIELDS", "FIELD_DEFS"],
+        ["parseAtom", "decodeAtom"],
+        ["normalizeValue", "wrapWeekday"],
+        ["parseField", "compileField"],
+        ["coerceSchedule", "resolveSchedule"],
+        ["coerceDate", "resolveDate"],
+        ["matchesDay", "dayMatches"],
+        ["daysInUtcMonth", "monthDaysUtc"],
+      ];
+      let out = cleanSource;
+      for (const [from, to] of renames) {
+        out = out.replace(new RegExp(`\\b${from}\\b`, "g"), to);
+      }
+      return out;
+    },
+  },
+  {
+    id: "reordered-declarations",
+    transform(cleanSource) {
+      const helperTarget =
+        "function daysInUtcMonth(year, month1Based) {\n  return new Date(Date.UTC(year, month1Based, 0)).getUTCDate();\n}\n";
+      const idx = cleanSource.indexOf(helperTarget);
+      if (idx === -1) {
+        throw new Error("daysInUtcMonth helper not found in clean source");
+      }
+      const without = cleanSource.slice(0, idx) + cleanSource.slice(idx + helperTarget.length);
+      return `${helperTarget}\n${without}`;
+    },
+  },
+];
+
 export const MUTANTS = [
   {
     id: "accepts-extra-fields",

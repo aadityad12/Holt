@@ -15,6 +15,9 @@ export function buildMetadataIndex(entries) {
 }
 
 export function listFiles(entries, options = {}) {
+  if (!Array.isArray(entries)) {
+    throw new TypeError("entries must be an array");
+  }
   const page = Number.isInteger(options.page) && options.page >= 1 ? options.page : 1;
   const pageSize =
     Number.isInteger(options.pageSize) && options.pageSize >= 1

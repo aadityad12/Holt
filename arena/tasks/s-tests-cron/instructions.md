@@ -29,7 +29,8 @@ Read `src/cron.mjs` carefully. It uses Node 22 built-ins only and exports three 
 ## Requirements
 
 - Place your tests in `test/` in files ending with `.test.mjs` (for example `test/cron.test.mjs`), using Node's built-in `node:test` and `node:assert/strict`.
-- Import `src/cron.mjs` using relative paths (for example `../src/cron.mjs`), not absolute paths. Your test files will be run in temporary copies against both the clean implementation and mutated versions of `src/cron.mjs`.
+- Import `src/cron.mjs` using relative paths (for example `../src/cron.mjs`), not absolute paths. Your test files will be run in temporary copies against the clean implementation, behaviorally equivalent reformatted/renamed versions of it, and mutated versions of `src/cron.mjs`.
+- Tests must verify runtime behavior (return values and thrown errors), not the source text, comments, formatting, or hash of `src/cron.mjs`.
 - Do **not** modify `src/cron.mjs`.
 - Keep the test suite fast, deterministic, and independent of the machine's local timezone or current wall-clock time (use explicit UTC dates).
 

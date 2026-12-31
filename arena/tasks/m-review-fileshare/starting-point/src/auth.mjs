@@ -23,6 +23,12 @@ export function createSessionStore() {
 
   return {
     issue(userId, ttlMs, now = Date.now()) {
+      if (typeof userId !== "string" || userId.length === 0) {
+        throw new RangeError("userId must be a non-empty string");
+      }
+      if (typeof ttlMs !== "number" || !Number.isFinite(ttlMs) || ttlMs <= 0) {
+        throw new RangeError("ttlMs must be a positive finite number");
+      }
       const token = createToken();
       const record = {
         token,

@@ -51,8 +51,8 @@ Export:
 
 - `builtinTransforms`: object with four transform functions `(doc, context) => doc` operating on `doc = { meta, markdown, html, toc }`:
   - `stripComments(doc)`: removes `<!-- ... -->` comments from `doc.html`.
-  - `rewriteLinks(doc, context)`: when `context.baseUrl` is non-empty, prefixes relative `href="..."` attributes (not starting with `http://`, `https://`, `mailto:`, `#`, or `/`) with `context.baseUrl` joined by a single `/`.
-  - `addHeadingIds(doc)`: adds lowercase slug `id="..."` attributes to `<h1>`–`<h6>` tags (non-alphanumeric runs replaced with `-`, trimmed, duplicate slugs suffixed `-2`, `-3`, ...).
+  - `rewriteLinks(doc, context)`: when `context.baseUrl` is non-empty, prefixes relative `href="..."` attributes (not starting with `http://`, `https://`, `mailto:`, `#`, or `/`, stripping any leading `./`) with `context.baseUrl` joined by a single `/`.
+  - `addHeadingIds(doc)`: adds lowercase slug `id="..."` attributes to `<h1>`–`<h6>` tags (stripping any inner HTML tags before slugifying, replacing non-alphanumeric runs with `-`, trimming leading/trailing `-`, suffixing duplicate slugs `-2`, `-3`, ...).
   - `tableOfContents(doc)`: populates `doc.toc` as `Array<{ level: number, id: string, text: string }>` from all `<h1>`–`<h6>` headings in `doc.html` (stripping any inner HTML tags from `text`).
 - `applyTransforms(doc, transforms, context = {})`: runs each transform function in order, passing the output of one to the next, and returns the final `doc`.
 

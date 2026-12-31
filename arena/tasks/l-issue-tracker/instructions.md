@@ -37,7 +37,7 @@ Opens or creates a persistent tracker in `dir` (creating `dir` with `{ recursive
 - `body`: string (default `""`)
 - `status`: `"open" | "in_progress" | "closed"` (default `"open"`)
 - `priority`: `"low" | "medium" | "high" | "critical"` (default `"medium"`)
-- `labels`: deduplicated, lexicographically sorted array of lowercase labels matching `/^[a-z0-9][a-z0-9_-]{0,31}$/` (default `[]`)
+- `labels`: array of label strings (default `[]`). Each input label is trimmed and lowercased before validation (so `"Bug"` becomes `"bug"`), must then match `/^[a-z0-9][a-z0-9_-]{0,31}$/`, and the stored array is deduplicated and sorted lexicographically.
 - `assignee`: non-empty trimmed string or `null` (default `null`)
 - `blocked_by`: deduplicated ascending-sorted array of existing integer issue IDs (no self-block, no transitive cycles; default `[]`)
 - `created_at`: ISO-8601 UTC string (`toISOString()`)
@@ -95,8 +95,8 @@ Export `parseQuery(text)` and `matchesQuery(issue, queryOrAst, context = {})`.
   - `has:<comments|labels>`
   - `created:[=|!=|>|>=|<|<=]<YYYY-MM-DD>` (compared against `issue.created_at.slice(0, 10)`)
 - **Free-text terms**:
-  - Bare word or `"quoted phrase"` (supporting `\"` and `\\` escapes inside quotes): case-insensitive substring match against `issue.title`, `issue.body`, or any comment `body`.
-- Reject unknown field names, invalid enum/operator/date values, unbalanced parentheses, unclosed quotes, or dangling operators with `TrackerError("QUERY_SYNTAX")`.
+  - Bare word or `"quoted phrase"` (supporting `\"` and `\\` escapes inside quotes): case-insensitive substring match against `issue.title`, `issue.body`, or any comment `body`. Empty quoted phrases (`""`) are invalid.
+- Reject unknown field names, invalid enum/operator/date values, empty quoted phrases (`""`), unbalanced parentheses, unclosed quotes, or dangling operators with `TrackerError("QUERY_SYNTAX")`.
 
 ## 3. Import & Export (`src/transfer.mjs`)
 
@@ -169,7 +169,7 @@ Commands:
 - `export [--format json|jsonl|csv] [--query <q>]` -> prints exported output to stdout, exit `0`
 - `import [--format json|jsonl|csv] [--mode append|replace] <file|->` -> prints JSON `{ imported, ids }`, exit `0`
 
-Exit codes: `0` success, `1` domain error (`TrackerError` or missing issue), `2` invalid CLI flags, unknown command, or unreadable file.
+Exit codes: `0` success, `1` domain error (`TrackerError` or missing issue), `2` invalid CLI flags, missing required CLI flags (such as `create` without `--title` or `comment` without `--author`/`--body`), unknown command, or unreadable file.
 
 ## Running visible tests
 

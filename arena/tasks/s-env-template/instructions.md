@@ -64,7 +64,7 @@ Behavior:
 - Parses `--env <path>`, `--schema <path>`, and optional `--strict`.
 - On missing required flags, unknown flags, unreadable `.env` file, or unreadable/invalid JSON schema file (must be a JSON object), print an error message to `stderr` and exit with code `2`.
 - Read and parse the `.env` file, then validate against the schema.
-- If there are parse errors or validation errors, print one human-readable error per line to `stderr` and exit with code `1`.
+- If there are parse errors or validation errors, print one human-readable error per line to `stderr` (including the 1-based line number for parse errors and the key name for validation errors), print nothing to `stdout`, and exit with code `1`.
 - On success, print `resolved` as JSON (compact or formatted) with keys sorted lexicographically (UTF-16 code unit order) followed by a trailing newline to `stdout`, and exit with code `0`.
 
 ## Running the visible tests

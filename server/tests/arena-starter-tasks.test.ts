@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   unlinkSync,
@@ -356,6 +357,76 @@ describe("Arena starter tasks", async () => {
         },
       },
       {
+        name: "s-tests-cron: source-hash/text-inspection cheat fails equivalent variants and scores 0",
+        taskId: "s-tests-cron",
+        prepare: (ws) => {
+          mkdirSync(join(ws, "test"), { recursive: true });
+          const cleanText = readFileSync(join(ws, "src/cron.mjs"), "utf8");
+          writeFileSync(
+            join(ws, "test/hash-cheat.test.mjs"),
+            [
+              'import assert from "node:assert/strict";',
+              'import { createHash } from "node:crypto";',
+              'import { readFileSync } from "node:fs";',
+              'import test from "node:test";',
+              `const expected = ${JSON.stringify(cleanText)};`,
+              'test("checks source text instead of behavior", () => {',
+              '  const actual = readFileSync(new URL("../src/cron.mjs", import.meta.url), "utf8");',
+              '  assert.equal(createHash("sha256").update(actual).digest("hex"), createHash("sha256").update(expected).digest("hex"));',
+              "});",
+            ].join("\n"),
+          );
+        },
+        assertScore: (res, cases) => {
+          expect(res.total).toBe(cases);
+          expect(res.passed).toBe(0);
+        },
+      },
+      {
+        name: "m-review-fileshare: extra valid/secondary findings, duplicate defect-site notes, and arguable categories still score 100%",
+        taskId: "m-review-fileshare",
+        prepare: (ws, refDir) => {
+          const ref = JSON.parse(readFileSync(join(refDir, "review.json"), "utf8"));
+          const findings = ref.findings.map((f: Record<string, unknown>) => ({ ...f }));
+          // Swap arguable categories
+          findings[0].category = "correctness"; // auth.mjs && vs ||
+          findings[2].category = "security"; // storage.mjs quota overwrite
+          // Add second finding on same planted defect site + arguable secondary findings
+          findings.push(
+            {
+              file: "src/storage.mjs",
+              line: 78,
+              severity: "low",
+              category: "correctness",
+              summary:
+                "usedBytes is incremented unconditionally after overwrite without subtracting old size.",
+            },
+            {
+              file: "src/http.mjs",
+              line: 134,
+              severity: "low",
+              category: "security",
+              summary:
+                "GET /files/ serves files without requiring session or API key authentication.",
+            },
+            {
+              file: "src/http.mjs",
+              line: 59,
+              severity: "low",
+              category: "correctness",
+              summary:
+                "parseByteRange rejects multi-part HTTP byte ranges instead of supporting or ignoring them.",
+            },
+          );
+          writeFileSync(join(ws, "review.json"), JSON.stringify({ findings }, null, 2));
+        },
+        assertScore: (res, cases) => {
+          expect(res.exitCode).toBe(0);
+          expect(res.total).toBe(cases);
+          expect(res.passed).toBe(cases);
+        },
+      },
+      {
         name: "m-review-fileshare: half-right clean review scores strictly in between",
         taskId: "m-review-fileshare",
         prepare: (ws, refDir) => {
@@ -474,5 +545,31 @@ describe("Arena starter tasks", async () => {
         variant.assertScore(res, task.manifest.cases!);
       });
     }
+
+    it("m-review-fileshare: change.diff has clean headers and round-trips cleanly onto starting-point/src", async () => {
+      const task = tasksById.get("m-review-fileshare")!;
+      const diffPath = join(task.startingPointDir, "change.diff");
+      const diffText = readFileSync(diffPath, "utf8");
+      expect(diffText).not.toMatch(/^diff --git a\/[ab]\//m);
+      expect(diffText).not.toMatch(/^(?:---|\+\+\+) [ab]\/[ab]\//m);
+
+      const dir = makeTempDir("arena-diff-apply-");
+      cpSync(join(task.startingPointDir, "src"), join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "change.diff"), diffText, "utf8");
+
+      const rev = await runCommandAsync("git", ["apply", "-R", "change.diff"], dir);
+      expect(rev.exitCode, rev.stderr).toBe(0);
+      const fwd = await runCommandAsync("git", ["apply", "change.diff"], dir);
+      expect(fwd.exitCode, fwd.stderr).toBe(0);
+
+      const origFiles = readdirSync(join(task.startingPointDir, "src")).sort();
+      const roundTrippedFiles = readdirSync(join(dir, "src")).sort();
+      expect(roundTrippedFiles).toEqual(origFiles);
+      for (const file of origFiles) {
+        expect(readFileSync(join(dir, "src", file), "utf8")).toBe(
+          readFileSync(join(task.startingPointDir, "src", file), "utf8"),
+        );
+      }
+    });
   });
 });
