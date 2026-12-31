@@ -21,6 +21,7 @@ import {
   HelperList,
   inputOf,
   ModelFields,
+  NoModels,
   PromptField,
   SkillList,
   type Draft,
@@ -68,14 +69,7 @@ function SetupForm({
     );
   };
 
-  if (source === undefined && groupsOf(providers).length === 0) {
-    return (
-      <p>
-        Holt found no models to use. Arena needs Claude, Codex or Gemini to be set up for chats
-        first.
-      </p>
-    );
-  }
+  if (source === undefined && groupsOf(providers).length === 0) return <NoModels />;
   return (
     <form ref={form} className="arena-form" onSubmit={save} noValidate>
       <fieldset>
@@ -112,7 +106,8 @@ function useSaved({ catalog, updateCatalog }: PageProps) {
   const navigate = useNavigate();
   const { to, state } = useOrigin({ to: "/arena/setups", label: "Setups" });
   // With the first setup, a comparison can begin.
-  const target = catalog.recipes?.length === 0 ? "/arena/new" : to;
+  const target =
+    catalog.recipes?.length === 0 && !/^\/arena\/new(?:\?|$)/.test(to) ? "/arena/new" : to;
   return (saved: ArenaRecipeDto) => {
     updateCatalog({ recipes: withSetup(catalog.recipes, saved) });
     const [path, search] = target.split("?");

@@ -52,9 +52,19 @@ const RESULT: readonly Column[] = [
   {
     label: "Tests passed",
     isShown: (rows, hasCases) => hasCases && isGraded(rows),
-    cell: ({ score }) => (score === null ? "–" : formatRate(score)),
+    cell: ({ score, cases }) =>
+      cases !== undefined
+        ? `${cases.passed} of ${cases.total}`
+        : score === null
+          ? "–"
+          : formatRate(score),
   },
-  { label: "Successful runs", isShown: isGraded, cell: (row) => row.passed ?? "–" },
+  {
+    label: "Successful runs",
+    // Of one run, the tests passed say it.
+    isShown: (rows) => isGraded(rows) && rows.every(({ cases }) => cases === undefined),
+    cell: (row) => row.passed ?? "–",
+  },
   { label: "Runs", isShown: (rows) => !isGraded(rows), cell: (row) => row.runs },
   { label: "API cost", cell: (row) => <Value row={row} usage="cost" format={formatDollars} /> },
   { label: "Time", cell: (row) => <Value row={row} usage="time" format={formatDuration} /> },
@@ -62,8 +72,16 @@ const RESULT: readonly Column[] = [
 
 export const USAGE: readonly Column[] = [
   { label: "Tokens", cell: (row) => <Value row={row} usage="tokens" format={formatTokens} /> },
-  { label: "5-hour limit", cell: (row) => <Value row={row} usage="limit5h" format={formatPlan} /> },
-  { label: "Weekly limit", cell: (row) => <Value row={row} usage="limit7d" format={formatPlan} /> },
+  {
+    label: "5-hour limit",
+    isShown: (rows) => rows.some(({ limit5h }) => limit5h !== null),
+    cell: (row) => <Value row={row} usage="limit5h" format={formatPlan} />,
+  },
+  {
+    label: "Weekly limit",
+    isShown: (rows) => rows.some(({ limit7d }) => limit7d !== null),
+    cell: (row) => <Value row={row} usage="limit7d" format={formatPlan} />,
+  },
 ];
 
 export function ResultTable({
@@ -96,7 +114,12 @@ export function ResultTable({
         <tbody>
           {rows.map((row) => (
             <tr key={row.key}>
-              <th scope="row">{row.name}</th>
+              <th scope="row">
+                {row.name}
+                {row.trouble === undefined || columns !== RESULT ? null : (
+                  <span className="arena-note">{row.trouble}</span>
+                )}
+              </th>
               {row.note !== undefined ? (
                 <td colSpan={shown.length} className="arena-quiet">
                   {row.note}

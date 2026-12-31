@@ -17,6 +17,7 @@ import {
   many,
   match,
   matchId,
+  missed,
   MODELS,
   RECIPES,
   results,
@@ -314,10 +315,43 @@ describe("Arena results", () => {
     );
     open("/arena");
     await heading("Choose a model to start your first comparison");
-    follow("Create a setup");
+    follow("New setup");
     fireEvent.click(await screen.findByRole("button", { name: "Save setup" }));
     const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: /^Opus 5\.6/ });
     expect(box.checked).toBe(true);
+    cleanup();
+
+    // From a link to a match, back to that match.
+    open("/arena/new?task=m-mini-kv&repeats=3");
+    await screen.findByRole("form", { name: "Add a model" });
+    follow("New setup");
+    fireEvent.click(await screen.findByRole("button", { name: "Save setup" }));
+    await screen.findByRole("checkbox", { name: /^Opus 5\.6/ });
+    await waitFor(() =>
+      expect(place).toBe("/arena/new?task=m-mini-kv&repeats=3&setup=opus-high%401"),
+    );
+  });
+
+  it("has nothing that starts a match without a setup, but the first step", async () => {
+    serve({ "GET /api/arena/recipes": { recipes: [] } });
+    const dead = () => screen.queryAllByRole("link", { name: /^(New match|Run\b)/ });
+    open("/arena");
+    await screen.findByLabelText("Results for");
+    expect(dead()).toEqual([]);
+    follow("Tasks");
+    await screen.findByRole("link", { name: "Env file parser" });
+    expect(dead()).toEqual([]);
+    follow("Env file parser");
+    await screen.findByText(/a tool that reads an env file/);
+    expect(dead()).toEqual([]);
+    cleanup();
+
+    serve({ "GET /api/arena/recipes": { recipes: [] } }, []);
+    open("/arena");
+    await heading("Choose a model to start your first comparison");
+    expect(dead()).toEqual([]);
+    follow("Choose a model");
+    expect(await screen.findByRole("form", { name: "Add a model" })).toBeTruthy();
   });
 
   it("says Arena is absent, or offers another try after a failure", async () => {
@@ -564,6 +598,7 @@ describe("a new Arena match", () => {
     expect(screen.getByText("About $5.61")).toBeTruthy();
     expect(screen.getByText("Shared account · runs take turns")).toBeTruthy();
     expect(screen.getByText(/^Differences: model, effort, extra instructions/)).toBeTruthy();
+    expect(screen.queryByText(/^From 1 earlier run/)).toBeNull();
     // 3 runs of 4% and 3 of 1.5%, which the estimate says itself.
     expect(screen.getByText("Claude 5-hour limit").nextSibling?.textContent).toBe("About 16.5%");
     expect(server.count("GET /api/arena/results")).toBe(0);
@@ -731,8 +766,38 @@ describe("a new Arena match", () => {
     expect(screen.getByText("Never run")).toBeTruthy();
     expect(screen.getByText("Not known yet")).toBeTruthy();
     cleanup();
+    open("/arena/new?task=m-mini-kv&setup=gemini");
+    expect(
+      await screen.findByText("First run of this task: cost not known. Up to 15 min each."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Estimate details")).toBeNull();
+    await ready("Start 1 run");
+    cleanup();
+
+    // It ran, but nothing says what that cost.
+    serve({
+      [ESTIMATE]: (body: never) => {
+        const known = estimate(body);
+        const setups = known.setups.map((setup) => ({ ...setup, sample_count: 1 }));
+        return Response.json({ ...known, setups });
+      },
+    });
     open("/arena/new?setup=gemini");
     expect(await screen.findByText("Cost not known yet")).toBeTruthy();
+  });
+
+  it("says when a cost rests on one earlier run", async () => {
+    serve({
+      [ESTIMATE]: (body: never) => {
+        const known = estimate(body);
+        const setups = known.setups.map((setup) => ({ ...setup, cost_sample_count: 1 }));
+        return Response.json({ ...known, setups });
+      },
+    });
+    open("/arena/new?setup=opus-high");
+    expect(await screen.findByText("From 1 earlier run.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: /^GPT/ }));
+    expect(await screen.findByText("From 1 earlier run each.")).toBeTruthy();
   });
 
   it("keeps the versions of a link", async () => {
@@ -798,6 +863,7 @@ describe("a new Arena match", () => {
     );
     expect(screen.getByText("Only difference: review skill.")).toBeTruthy();
     expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Compare a variation/ })).toBeNull();
     expect(server.bodies(CREATE)).toEqual([
       {
         id: "opus-5-6-review",
@@ -845,12 +911,80 @@ describe("a new Arena match", () => {
     press("Model");
     type("Model", "claude/sonnet");
     press("Add variation");
-    expect((await screen.findByRole("alert")).textContent).toBe("Unable to save the variation.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Unable to save the setup.");
     expect(chosen()).toEqual(["Opus 5.6"]);
     server.set(CREATE, save);
     press("Add variation");
     await waitFor(() => expect(chosen()).toEqual(["Opus 5.6", "Sonnet 5.6"]));
     expect(screen.getByText("Only difference: model.")).toBeTruthy();
+  });
+
+  it("starts nothing while a variation is being made", async () => {
+    serve();
+    open("/arena/new?setup=opus-high");
+    await ready("Start 1 run");
+    press(/^Compare a variation/);
+    const why = screen.getByText("Add or cancel the variation first.");
+    expect(button("Start 1 run").disabled).toBe(true);
+    expect(button("Start 1 run").getAttribute("aria-describedby")).toBe(why.id);
+    expect(button("Use spare quota").disabled).toBe(true);
+    // Another setup beside it does not throw away what was written.
+    type("SKILL.md", "Read the diff twice.");
+    fireEvent.click(screen.getByRole("checkbox", { name: /^GPT/ }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("SKILL.md").value).not.toBe("");
+    expect(button("Start 2 runs").disabled).toBe(true);
+    press(/^Cancel/);
+    expect(screen.queryByText("Add or cancel the variation first.")).toBeNull();
+    await ready("Start 2 runs");
+  });
+
+  it("adds a model in one row, once for each that is the same", async () => {
+    const server = serve({ [CREATE]: refuse(500, {}) });
+    open("/arena/new?setup=codex");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a model" }));
+    type("Model", "claude/sonnet");
+    press("Add");
+    expect((await screen.findByRole("alert")).textContent).toBe("Unable to save the setup.");
+    server.set(CREATE, save);
+    press("Add");
+    await waitFor(() => expect(chosen()).toEqual(["GPT-6.3 Astra", "Sonnet 5.6, default effort"]));
+    expect(server.bodies(CREATE)[1]).toEqual({
+      id: "sonnet-5-6-default-effort",
+      name: "Sonnet 5.6, default effort",
+      tool: "claude",
+      provider_account: "claude",
+      model: "sonnet",
+      skill_files: [],
+      helper_agents: [],
+    });
+    expect(screen.getByText("Different tools and models. Also different: effort.")).toBeTruthy();
+
+    // The row stays for the next one, and a setup that is there already is only chosen.
+    type("Model", "claude/opus");
+    type("Effort", "high");
+    press("Add");
+    await waitFor(() => expect(chosen()).toHaveLength(3));
+    expect(chosen()).toContain("Opus 5.6");
+    expect(server.count(CREATE)).toBe(2);
+    press("Done");
+    expect(screen.queryByRole("form", { name: "Add a model" })).toBeNull();
+  });
+
+  it("starts with a model where there is no setup, and says when there is none of either", async () => {
+    const none = { "GET /api/arena/recipes": { recipes: [] } };
+    serve({ ...none, [CREATE]: save });
+    open("/arena/new?task=m-mini-kv");
+    await screen.findByRole("form", { name: "Add a model" });
+    expect(screen.queryByRole("button", { name: "Add a model" })).toBeNull();
+    press("Add");
+    await waitFor(() => expect(chosen()).toEqual(["Opus 5.6, default effort"]));
+    await ready("Start 1 run");
+    cleanup();
+
+    serve({ ...none, "GET /api/chat/models": { last_choice: null, providers: [] } });
+    open("/arena/new");
+    expect(await screen.findByText(/^Holt found no models to use/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
   });
 
   it("adds a setup and comes back with it chosen", async () => {
@@ -906,18 +1040,84 @@ describe("Arena match page", () => {
     const server = serve();
     open(`/arena/${FINISHED.id}`);
     await heading("Best score: Opus 5.6, 92% of tests at $1.40 a run.");
-    const codex = screen.getByRole("row", { name: /^GPT-6\.3 Astra 77%/ });
-    expect(codex.textContent).toBe("GPT-6.3 Astra77%1 of 3$0.924 min 12 s");
-    expect(href("All results")).toBe(`/arena?show=s-env-template@${hash("a")}`);
+    expect(screen.getByText("Early result · 3 runs each").closest("details")!.open).toBe(false);
+    const codex = screen.getByRole("row", { name: /^GPT-6\.3 Astra.*77%/ });
+    expect(codex.textContent).toBe(
+      "GPT-6.3 AstraRan out of time in 1 of 3 runs77%1 of 3$0.924 min 12 s",
+    );
     expect(server.count("GET /api/arena/results")).toBe(0);
     expect(href("Run again")).toBe(
       "/arena/new?task=s-env-template&setup=opus-high%401&setup=sonnet-team%402&setup=codex%401&repeats=3",
     );
     expect(screen.getByText("Match details").closest("details")!.open).toBe(false);
     expect(screen.getByText("Total API cost").nextSibling?.textContent).toBe("$8.54");
-    expect(href("Add runs of GPT-6.3 Astra")).toBe(
-      "/arena/new?task=s-env-template&setup=codex%401&repeats=3",
-    );
+    // Of the best setup.
+    follow("Compare a variation");
+    expect(await screen.findByRole("form", { name: "A variation of Opus 5.6" })).toBeTruthy();
+    expect(place).toContain("/arena/new?task=s-env-template&setup=opus-high%401&vary=");
+  });
+
+  it("says of a single run how many tests passed and what went against it", async () => {
+    const single = match("6", [
+      run("opus-high", 1),
+      run("codex", 1, { refusals: 1, files_changed: 0, ...missed(1) }),
+      run("gemini", 1, { status: "timed_out", files_changed: 0, ...missed(9) }),
+    ]);
+    const server = serve({}, [single]);
+    open(`/arena/${single.id}`);
+    await heading("Best score: Opus 5.6, all 16 tests at $1.40 a run.");
+    expect(
+      screen.getByText(
+        "GPT-6.3 Astra was refused a command and changed no files, so this may not show what it can do.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Early result · 1 run each")).toBeTruthy();
+    const table = screen.getByRole("table", { name: /typical run in this match/ });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map(({ textContent }) => textContent),
+    ).toEqual(["Setup", "Tests passed", "API cost", "Time"]);
+    expect(
+      within(table)
+        .getAllByRole("rowheader")
+        .map(({ textContent }) => textContent),
+    ).toEqual([
+      "Opus 5.6",
+      "GPT-6.3 AstraRefused 1 command · changed no files",
+      "Gemini 3.5 FlashRan out of time · changed no files",
+    ]);
+    expect(within(table).getByRole("row", { name: /^Opus/ }).textContent).toContain("16 of 16");
+    // Three setups, and one control for whichever is shown where there is room for one.
+    const shown = screen.getByLabelText<HTMLSelectElement>("Setup to show");
+    expect([...shown.options].map(({ text }) => text)).toEqual([
+      "Opus 5.6",
+      "GPT-6.3 Astra",
+      "Gemini 3.5 Flash",
+    ]);
+    cleanup();
+
+    // The setup is gone, so there is nothing to vary.
+    server.set("GET /api/arena/recipes", { recipes: RECIPES.slice(1) });
+    open(`/arena/${single.id}`);
+    await screen.findByRole("link", { name: "Run again" });
+    expect(screen.queryByRole("link", { name: "Compare a variation" })).toBeNull();
+  });
+
+  it("has a column for a limit only with a reading of it", async () => {
+    const blank = match("6", [run("gemini", 1), run("gemini", 2)]);
+    const columns = () =>
+      [...screen.getByText("Tokens").closest("tr")!.children].map((cell) => cell.textContent);
+    serve({}, [blank, FINISHED]);
+    open(`/arena/${blank.id}`);
+    await screen.findByText("Match details");
+    expect(columns()).toEqual(["Setup", "Tokens"]);
+    // One setup is no comparison.
+    expect(screen.queryByText(/^Early result/)).toBeNull();
+    cleanup();
+    open(`/arena/${FINISHED.id}`);
+    await screen.findByText("Match details");
+    expect(columns()).toEqual(["Setup", "Tokens", "5-hour limit", "Weekly limit"]);
   });
 
   it("shows the same part of the same run of two setups by name, and keeps it in the address", async () => {
@@ -968,10 +1168,18 @@ describe("Arena match page", () => {
   it("switches one pane at a time by the names of the setups", async () => {
     serve();
     open(`/arena/${FINISHED.id}?right=codex@1`);
-    const sides = await screen.findByRole("group", { name: "Setup to show" });
-    fireEvent.click(within(sides).getByRole("button", { name: "GPT-6.3 Astra" }));
-    await waitFor(() => expect(pressed("Setup to show")).toEqual(["GPT-6.3 Astra"]));
+    const shown = await screen.findByLabelText<HTMLSelectElement>("Setup to show");
+    expect(shown.selectedOptions[0]!.text).toBe("Opus 5.6");
+    type("Setup to show", "codex@1");
+    await waitFor(() => expect(shown.selectedOptions[0]!.text).toBe("GPT-6.3 Astra"));
     expect(pane("GPT-6.3 Astra").parentElement!.dataset["side"]).toBe("right");
+    // One that is on neither side takes the place of the one that is shown.
+    type("Setup to show", "sonnet-team@2");
+    await waitFor(() =>
+      expect(pane("Sonnet 5.6 with a reviewer").parentElement!.dataset["side"]).toBe("right"),
+    );
+    expect(pane("Opus 5.6")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "GPT-6.3 Astra" })).toBeNull();
   });
 
   it("shows nothing in place of a run or a setup that is not there", async () => {
@@ -999,15 +1207,23 @@ describe("Arena match page", () => {
     await screen.findByRole("region", { name: "GPT-6.3 Astra" });
   });
 
-  it("starts with the answer where no file changed", async () => {
+  it("shows the last message with the code where no file changed", async () => {
     const same = match("6", [run("opus-high", 1, { files_changed: 0 })]);
-    serve({}, [same]);
+    const LEFT = `GET /api/arena/runs/${same.runs[0]!.id}/evidence`;
+    const server = serve({ [LEFT]: { ...evidence(same.runs[0]!.id), diff: "" } }, [same]);
     open(`/arena/${same.id}`);
     await screen.findByText(/^The parser reads names/);
+    expect(screen.getByText("No files changed. Its last message:")).toBeTruthy();
+    expect(pressed("What to show")).toEqual(["Code"]);
     // One run of one setup has nothing to choose and nothing to add up.
     expect(screen.queryByText(/^Run 1 of/)).toBeNull();
     expect(screen.queryByRole("table", { name: /typical run in this match/ })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Setup to show" })).toBeNull();
+    expect(screen.queryByLabelText("Setup to show")).toBeNull();
+    cleanup();
+
+    server.set(LEFT, { ...evidence(same.runs[0]!.id), diff: "", answer: "" });
+    open(`/arena/${same.id}`);
+    expect(await screen.findByText("No files changed.")).toBeTruthy();
   });
 
   it("claims no winner, whatever all runs of the task say", async () => {
@@ -1042,7 +1258,7 @@ describe("Arena match page", () => {
     open(`/arena/${BROKEN.id}`);
     await heading("Deleted task");
     expect(await screen.findByText("GPT-6.3 Astra couldn’t run. 2 runs excluded.")).toBeTruthy();
-    for (const name of [/Run again/, /Add runs/, /Retry/, /See the task/])
+    for (const name of [/Run again/, /variation/, /Retry/, /See the task/])
       expect(screen.queryByRole("link", { name })).toBeNull();
     cleanup();
 
@@ -1096,7 +1312,7 @@ describe("Arena match page", () => {
     open(`/arena/${RUNNING.id}`);
     await heading("Stopping remaining runs…");
     expect(screen.queryByRole("button", { name: /match/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: /Run again|Add runs/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Run again|variation/ })).toBeNull();
     const ended = match("2", [
       RUNNING.runs[0]!,
       unfinished("codex", 1, { of: TASKS[3]!, status: "cancelled" }),
@@ -1136,6 +1352,8 @@ describe("Arena match page", () => {
     const server = serve({}, [RUNNING]);
     open(`/arena/${RUNNING.id}`);
     await heading("2 of 6 runs done.");
+    // What it says of the result waits for all of it.
+    expect(screen.queryByText(/^Early result/)).toBeNull();
     // The list of matches is for the pages that show it.
     expect(server.count(MATCHES)).toBe(0);
     const [opus, codex] = screen.getAllByRole("listitem");
@@ -1164,8 +1382,23 @@ describe("Arena match page", () => {
     await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS * 5));
     expect(server.count(route)).toBe(asked);
     expect(server.count(MATCHES)).toBe(0);
-    follow("All results");
+    follow("Results");
     await waitFor(() => expect(server.count(MATCHES)).toBe(1));
+  });
+
+  it("keeps the part that is shown when a run ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const none = run("codex", 1, { files_changed: 0 });
+    const [first, ...others] = RUNNING.runs;
+    const early = { ...RUNNING, runs: [{ ...none, id: first!.id }, ...others.slice(2)] };
+    const server = serve({}, [early]);
+    open(`/arena/${RUNNING.id}`);
+    await screen.findByRole("region", { name: "What they made" });
+    expect(pressed("What to show")).toEqual(["Code"]);
+    server.set(`${MATCHES}/${RUNNING.id}`, { match: RUNNING });
+    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
+    await heading("2 of 6 runs done.");
+    expect(pressed("What to show")).toEqual(["Code"]);
   });
 
   it("compares nothing before the first run has ended", async () => {
@@ -1194,7 +1427,7 @@ describe("Arena match page", () => {
     expect(document.activeElement?.textContent).toBe("Keep it running");
     press("Yes, cancel it");
     expect(await screen.findByText(/^Cancelled /)).toBeTruthy();
-    await heading(/^Opus 5\.6 passed 100% of tests/);
+    await heading(/^Opus 5\.6 passed all 16 tests/);
     expect(screen.getByRole("row", { name: "GPT-6.3 Astra Cancelled" })).toBeTruthy();
     expect(server.count(CANCEL)).toBe(1);
   });
@@ -1241,7 +1474,7 @@ describe("Arena run page", () => {
     expect(panel.textContent).toContain("3 files changed +159 −6");
     expect(panel.tabIndex).toBe(0);
     tab("Answer");
-    expect(panel.textContent).toMatch(/^The parser reads names and values/);
+    await waitFor(() => expect(panel.textContent).toMatch(/^The parser reads names and values/));
 
     tab("Tests");
     const cases = screen.getAllByRole("listitem").map((item) => item.textContent);
@@ -1274,8 +1507,8 @@ describe("Arena run page", () => {
     expect(value("API cost")).toBe("$0.47");
     expect(
       screen.getAllByText("5-hour limit").map((name) => name.nextSibling?.textContent),
-    ).toEqual(["1.5%", "From 20% to 21.5%"]);
-    for (const label of ["Token breakdown", "Plan details", "Run details"])
+    ).toEqual(["1.5%, from 20% to 21.5%"]);
+    for (const label of ["Token breakdown", "Run details"])
       expect(screen.getByText(label).closest("details")!.open).toBe(false);
   });
 
@@ -1382,7 +1615,51 @@ describe("Arena run page", () => {
     expect(await screen.findByText("Unable to load what this run left.")).toBeTruthy();
   });
 
-  it("starts a long diff as a list of its files", async () => {
+  it("reads an answer as Markdown, without its HTML, its images or a link that runs", async () => {
+    const answer =
+      "**Done.** See [the docs](https://example.com/a) and [this](javascript:alert(1)).\n\n" +
+      "![a chart](https://example.com/spy.png)\n\n<img src=x onerror=alert(1)><b>raw</b>";
+    serve({ [EVIDENCE]: { ...evidence(second.id), answer } });
+    open(`${path}?tab=answer`);
+    expect((await screen.findByText("Done.")).tagName).toBe("STRONG");
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.querySelector("img, b")).toBeNull();
+    expect(panel.textContent).toContain("<b>raw</b>");
+    const [link, ...others] = within(panel).getAllByRole("link");
+    expect(others).toEqual([]);
+    expect(link!.getAttribute("href")).toBe("https://example.com/a");
+    expect(link!.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("says why a step was refused, with the command on request", async () => {
+    const steps = [
+      { at: 1, kind: "refused", text: "Rule 4 blocks installs.\nnpm install dotenv\nnpm test" },
+      { at: 2, kind: "tool", text: "one\ntwo\nthree\nfour\nfive\nsix" },
+      { at: 3, kind: "tool", text: "one\ntwo\nthree\nfour\nfive\nsix\nseven" },
+      { at: 4, kind: "text", text: "x".repeat(601) },
+    ];
+    serve({ [EVIDENCE]: { ...evidence(second.id), steps } });
+    open(`${path}?tab=steps`);
+    const [refused, short, long, wide] = await screen.findAllByRole("listitem");
+    const own = (item: HTMLElement) =>
+      [...item.querySelectorAll("pre")].filter((text) => text.closest("details") === null);
+    expect(own(refused!).map(({ textContent }) => textContent)).toEqual([
+      "Rule 4 blocks installs.",
+    ]);
+    const call = within(refused!).getByText("Show command");
+    expect(call.closest("details")!.open).toBe(false);
+    expect(call.closest("details")!.textContent).toContain("npm install dotenv\nnpm test");
+
+    expect(within(short!).queryByText("Show all")).toBeNull();
+    expect(own(long!)[0]!.textContent).toBe("one\ntwo\nthree\nfour\nfive\nsix…");
+    expect(own(wide!)[0]!.textContent).toBe(`${"x".repeat(600)}…`);
+    fireEvent.click(within(long!).getByText("Show all"));
+    // All of it takes the place of its start.
+    await waitFor(() => expect(own(long!)).toEqual([]));
+    expect(long!.textContent).toContain("seven");
+  });
+
+  it("opens the first of the files, and none of a long diff", async () => {
     const changes = (file: string) => screen.queryByLabelText(`Changes in ${file}`);
     const long = (lines: number) => ({
       ...evidence(second.id),
@@ -1391,7 +1668,8 @@ describe("Arena run page", () => {
     const server = serve({ [EVIDENCE]: long(500) });
     open(path);
     await screen.findByText("src/cli.mjs");
-    expect(changes("src/cli.mjs")).toBeTruthy();
+    expect(changes("src/parse.mjs")).toBeTruthy();
+    expect(changes("src/cli.mjs")).toBeNull();
     cleanup();
 
     server.set(EVIDENCE, long(501));
@@ -1439,8 +1717,10 @@ describe("Arena run page", () => {
     const page = (index: number) => `/arena/${entry.id}/runs/${entry.runs[index]!.id}?tab=usage`;
     open(page(0));
     expect(await screen.findByText("Unknown: Holt has no price for this model")).toBeTruthy();
-    expect(screen.getByText("Unknown: Holt has no plan readings for this tool")).toBeTruthy();
-    expect(screen.getByText("Unknown: the plan’s limit reset during the run")).toBeTruthy();
+    expect(
+      screen.getByText("Share of the plan not known: Holt has no plan readings for this tool."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/limit$/)).toBeNull();
     cleanup();
 
     // Without anything saved there is only what it used.
@@ -1455,7 +1735,7 @@ describe("Arena run page", () => {
     expect(value("Failure")).toBe("start_failed");
   });
 
-  it("shows what is unusual, and says one reason once", async () => {
+  it("shows what is unusual", async () => {
     const odd = run("gemini", 1, { refusals: 2 });
     const entry = match("7", [odd]);
     serve({}, [entry]);
@@ -1463,7 +1743,6 @@ describe("Arena run page", () => {
     await heading("Gemini 3.5 Flash");
     expect(screen.getByText("Commands it was refused").closest("details")).toBeNull();
     expect(screen.getByText("Questions it asked").closest("details")).not.toBeNull();
-    expect(value("Both limits")).toBe("Unknown: Holt has no plan readings for this tool");
   });
 
   it("says when the match has no such run", async () => {

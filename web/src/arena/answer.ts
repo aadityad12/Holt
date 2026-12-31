@@ -41,6 +41,10 @@ export interface Row extends Record<Usage, number | null> {
   passed: string | null;
   /** The same, 0 to 1. */
   passRate: number | null;
+  /** The test cases, where there was one run only and it says how many passed. */
+  cases?: { passed: number; total: number };
+  /** What went against it in the runs that count, in a line. */
+  trouble?: string;
   /** How many of the runs have each usage, where that is known. The usage is their median. */
   readings?: Record<Usage, number>;
   /** Why there is no result, for a setup without a run that counts. */
@@ -120,6 +124,27 @@ const byUsage = <T>(make: (used: (typeof USED)[Usage]) => T): Record<Usage, T> =
 export interface Contender extends Row {
   all: ArenaRunDto[];
   broken: ArenaRunDto[];
+  /** It was refused something and left no work, which need not be its own doing. */
+  isHeldBack: boolean;
+}
+
+/** "Ran out of time · changed no files", with how many of the runs where there were several. */
+function troubleOf(counted: readonly ArenaRunDto[]): string {
+  const refused = counted.reduce((sum, run) => sum + run.refusals, 0);
+  const text = (
+    [
+      ["ran out of time", (run) => run.status === "timed_out"],
+      [`refused ${plural(refused, "command")}`, (run) => run.refusals > 0],
+      ["changed no files", (run) => run.files_changed === 0],
+    ] satisfies [string, (run: ArenaRunDto) => boolean][]
+  )
+    .map(([what, isSo]) => ({ what, runs: counted.filter(isSo).length }))
+    .filter(({ runs }) => runs > 0)
+    .map(({ what, runs }) =>
+      counted.length === 1 ? what : `${what} in ${runs} of ${counted.length} runs`,
+    )
+    .join(" · ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** In the order of the schedule, so that a setup keeps its place while the match runs. */
@@ -137,6 +162,8 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
     const graded = of("passed", "failed");
     const passed = of("passed").length;
     const broken = of("broken");
+    const trouble = troubleOf(counted);
+    const { cases_passed = null, cases_total = null } = graded[0] ?? {};
     return {
       key,
       name: names.get(key)!,
@@ -148,6 +175,10 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
             passed / graded.length),
       passed: graded.length === 0 ? null : `${passed} of ${graded.length}`,
       passRate: graded.length === 0 ? null : passed / graded.length,
+      ...(match.repeats === 1 && cases_passed !== null && cases_total !== null
+        ? { cases: { passed: cases_passed, total: cases_total } }
+        : {}),
+      ...(trouble === "" ? {} : { trouble }),
       ...byUsage((used) => median(counted.map(used))),
       readings: byUsage((used) => counted.filter((run) => used(run) !== null).length),
       ...(counted.length > 0
@@ -162,6 +193,8 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
           }),
       all,
       broken,
+      isHeldBack:
+        counted.some((run) => run.refusals > 0) && counted.every((run) => run.files_changed === 0),
     };
   });
 }
@@ -235,7 +268,7 @@ const LABELS: Record<Certainty, string> = {
 function labelOf(
   rows: readonly Row[],
   certainty: Certainty,
-  { limits, tasks }: Evidence,
+  { limits, tasks }: Pick<Evidence, "limits" | "tasks">,
 ): NonNullable<Answer["label"]> {
   const chance = "The same setup does better on one run and worse on the next.";
   const why = {
@@ -249,8 +282,34 @@ function labelOf(
   return { text: `${LABELS[certainty]} · ${runsEach(rows)}${over}`, why };
 }
 
+/** The server's, which a match does not carry. */
+const LIMITS = { min_comparison_samples: 10, min_difference_samples: 30 };
+
+/** That one match has few runs. Undefined with enough, or without two results to compare. */
+export function earlyLabel(all: readonly Row[]): Answer["label"] {
+  const rows = all.filter((row) => row.score !== null);
+  return rows.length > 1 && rows.some(({ runs }) => runs < LIMITS.min_comparison_samples)
+    ? labelOf(rows, "early", { limits: LIMITS, tasks: 1 })
+    : undefined;
+}
+
+/** A sentence for the setups that were held back. Empty without one. */
+export function heldBackText(contenders: readonly Contender[]): string {
+  const names = contenders.filter(({ isHeldBack }) => isHeldBack).map(({ name }) => name);
+  if (names.length === 0) return "";
+  return names.length === 1
+    ? `${names[0]!} was refused a command and changed no files, so this may not show what it can do.`
+    : `${listOf(names)} were refused a command and changed no files, so this may not show what they can do.`;
+}
+
 const rate = (row: Row) => formatRate(row.score!);
 const of = (hasCases: boolean) => (hasCases ? "of tests" : "of runs");
+/** "92% of tests", or "all 16 tests" and "1 of 16 tests" of a single run. */
+const share = (row: Row, hasCases: boolean): string => {
+  if (row.cases === undefined) return `${rate(row)} ${of(hasCases)}`;
+  const { passed, total } = row.cases;
+  return `${passed === total ? "all" : `${passed} of`} ${plural(total, "test")}`;
+};
 const at = (row: Row) => (row.cost === null ? "" : ` at ${formatDollars(row.cost)} a run`);
 
 /** What was seen, best row first, without calling a setup better. Empty without a tested run. */
@@ -260,13 +319,11 @@ export function observed(all: readonly Row[], hasCases: boolean): string {
   if (best === undefined) return "";
   if (best.score === 0) return `No ${hasCases ? "test" : "run"} passed.`;
   if (rows.length < 3)
-    return rows
-      .map((row) => `${row.name} passed ${rate(row)} ${of(hasCases)}${at(row)}.`)
-      .join(" ");
-  const level = rows.filter((row) => rate(row) === rate(best));
-  if (level.length === rows.length)
-    return `All ${rows.length} setups passed ${rate(best)} ${of(hasCases)}.`;
-  return `Best score: ${listOf(level.map(({ name }) => name))}, ${rate(best)} ${of(hasCases)}${
+    return rows.map((row) => `${row.name} passed ${share(row, hasCases)}${at(row)}.`).join(" ");
+  const most = share(best, hasCases);
+  const level = rows.filter((row) => share(row, hasCases) === most);
+  if (level.length === rows.length) return `All ${rows.length} setups passed ${most}.`;
+  return `Best score: ${listOf(level.map(({ name }) => name))}, ${most}${
     level.length === 1 ? at(best) : " each"
   }.`;
 }

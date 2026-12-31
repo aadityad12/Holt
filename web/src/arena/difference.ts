@@ -3,7 +3,14 @@ import type { ArenaRecipeDto } from "@holt/shared";
 import type { ArenaRecipeInput } from "../api.js";
 import { formatEffortLabel } from "../components/ModelPicker.js";
 import type { FileDraft } from "./fields.js";
-import { autoSetupName, listOf, modelLabel, skillNames, type Catalog } from "./format.js";
+import {
+  autoSetupName,
+  effortWords,
+  listOf,
+  modelLabel,
+  skillNames,
+  type Catalog,
+} from "./format.js";
 
 export interface SkillDraft {
   name: string;
@@ -75,15 +82,15 @@ const isSameEffort = (a: ArenaRecipeInput, b: ArenaRecipeInput) =>
   (a.effort ?? null) === (b.effort ?? null);
 
 /**
- * "Only difference: review skill.", or every difference where there are more. Null when a run of
- * one is a run of the other: their names do not count.
+ * "Only difference: review skill.", or every difference where there are more. Another tool has
+ * other commands and permissions too, so there the model is never the only one. Null when a run
+ * of one is a run of the other: their names do not count.
  */
 export function differenceOf(a: ArenaRecipeInput, b: ArenaRecipeInput): string | null {
-  const isOtherModel = a.tool !== b.tool || a.model !== b.model;
+  const isSameTool = a.tool === b.tool;
   const differences = [
-    ...(isOtherModel ? ["model"] : []),
-    // Another tool has another account in any case.
-    ...(a.tool === b.tool && a.provider_account !== b.provider_account ? ["account"] : []),
+    ...(isSameTool && a.model !== b.model ? ["model"] : []),
+    ...(isSameTool && a.provider_account !== b.provider_account ? ["account"] : []),
     ...(isSameEffort(a, b) ? [] : ["effort"]),
     ...partsBetween(a, b).map(({ kind, name, now }) =>
       kind === "instructions"
@@ -91,6 +98,8 @@ export function differenceOf(a: ArenaRecipeInput, b: ArenaRecipeInput): string |
         : `${now === "changed" ? "contents of the " : ""}${name} ${kind}`,
     ),
   ];
+  if (!isSameTool)
+    return `Different tools and models.${differences.length === 0 ? "" : ` Also different: ${listOf(differences)}.`}`;
   return differences.length === 0
     ? null
     : `${differences.length === 1 ? "Only difference" : "Differences"}: ${listOf(differences)}.`;
@@ -130,10 +139,7 @@ export function variationName(
   if (base.includes(oldAuto)) base = base.split(oldAuto).join(nowAuto);
   else {
     if (old !== now) base = base.includes(old) ? base.split(old).join(now) : `${base}, on ${now}`;
-    if (!isSameEffort(source, next))
-      base += `, ${formatEffortLabel(next.effort)
-        .toLowerCase()
-        .replace(/ effort$/, "")} effort`;
+    if (!isSameEffort(source, next)) base += `, ${effortWords(next.effort).toLowerCase()}`;
   }
   return partsBetween(source, next).reduce((name, part) => {
     const added = ` + ${part.name}`;

@@ -56,7 +56,7 @@ import {
   TIERS,
   withSetup,
 } from "./format.js";
-import { VariationForm, WithoutButtons } from "./Variation.js";
+import { AddModel, VariationForm, WithoutButtons } from "./Variation.js";
 
 export const ESTIMATE_DELAY_MS = 350;
 const REPEATS = [1, 3, 5, 10];
@@ -143,11 +143,18 @@ function planShares({ setups, repeats }: ArenaEstimateResponse) {
 function Estimate({
   estimate,
   isCurrent,
+  limit,
 }: {
   estimate: ArenaEstimateResponse;
   isCurrent: boolean;
+  /** The most that a run may take. */
+  limit: string;
 }) {
   const { setups } = estimate;
+  if (setups.every((setup) => setup.sample_count === 0))
+    return (
+      <p aria-busy={!isCurrent}>First run of this task: cost not known. Up to {limit} each.</p>
+    );
   const names = setupNames(setups, null);
   const nameOf = (setup: ArenaSetupEstimateDto) => names.get(setupKey(setup))!;
   const priced = setups.filter((setup) => setup.estimated_cost_usd !== null);
@@ -172,6 +179,9 @@ function Estimate({
             ? `At least ${formatDollars(atLeast)}`
             : "Cost not known yet"}
       </p>
+      {priced.length > 0 && priced.every((setup) => setup.cost_sample_count === 1) ? (
+        <p className="arena-note">From 1 earlier run{priced.length === 1 ? "" : " each"}.</p>
+      ) : null}
       {unpriced.length === 0 ? null : (
         <p className="arena-note">
           No earlier cost of this task for {listOf(unpriced.map(nameOf))}.
@@ -359,12 +369,13 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
         ...(setups.includes(open) ? [["vary", open]] : []),
       ]).toString();
     });
-  /** The setup just made, whose box takes the focus from the form that is gone. */
+  const [isAdding, setIsAdding] = useState(recipes.length === 0);
+  /** The setup just made, whose box takes the focus. */
   const added = useRef("");
-  const addVariation = (recipe: ArenaRecipeDto) => {
+  const addSetup = (recipe: ArenaRecipeDto) => {
     updateCatalog({ recipes: withSetup(recipes, recipe) });
     added.current = `${recipe.id}@${recipe.version}`;
-    choose({ add: added.current, vary: "" });
+    choose({ add: added.current });
   };
 
   const isTooMany = chosen.size > ARENA_MAX_SETUPS_PER_MATCH;
@@ -385,8 +396,15 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
   const blocked = isCurrent
     ? (estimate?.setups.filter((setup) => setup.unavailable_reason !== null) ?? [])
     : [];
+  const varied = chosen.get(vary);
+  const isVarying = varied !== undefined && recipeOf(varied) !== undefined;
   const canStart =
-    request !== undefined && estimate !== undefined && isCurrent && blocked.length === 0 && !busy;
+    request !== undefined &&
+    estimate !== undefined &&
+    isCurrent &&
+    blocked.length === 0 &&
+    !isVarying &&
+    !busy;
 
   /** Sends the match the owner has seen the estimate of, and opens the page it shows on. */
   const confirm = (
@@ -420,7 +438,7 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
           New match
         </h1>
       </div>
-      {tasks.length === 0 || recipes.length === 0 ? (
+      {tasks.length === 0 || catalog.recipes === null ? (
         <FirstSteps catalog={catalog} />
       ) : (
         <>
@@ -443,70 +461,88 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
                     A setup of this link is no longer available. Choose another.
                   </p>
                 )}
-                <div className="arena-choices">
-                  {rows.map((entry) => {
-                    const key = setupKey(entry);
-                    const recipe = recipeOf(entry);
-                    const isChosen = chosen.has(key);
-                    const variation = recipe !== undefined &&
-                      isChosen && {
-                        source: recipe,
-                        catalog,
-                        onUnauthorized,
-                        onReady: addVariation,
-                      };
-                    return (
-                      <div key={key} className="arena-choice">
-                        <label className="arena-option">
-                          <input
-                            ref={(box) => {
-                              if (box === null || added.current !== key) return;
-                              added.current = "";
-                              box.focus();
-                            }}
-                            type="checkbox"
-                            checked={isChosen}
-                            onChange={(event) =>
-                              choose(event.target.checked ? { add: key } : { remove: key })
-                            }
-                          />
-                          <span>
-                            <strong>{names.get(key)}</strong>
-                            <span className="arena-note">
-                              {recipe === undefined
-                                ? `Version ${entry.recipe_version}, before the setup was changed`
-                                : describeRecipe(recipe, catalog.providers).join(" · ")}
+                {rows.length === 0 ? null : (
+                  <div className="arena-choices">
+                    {rows.map((entry) => {
+                      const key = setupKey(entry);
+                      const recipe = recipeOf(entry);
+                      const isChosen = chosen.has(key);
+                      const variation = recipe !== undefined &&
+                        isChosen && {
+                          source: recipe,
+                          catalog,
+                          onUnauthorized,
+                          onReady: (made: ArenaRecipeDto) => {
+                            addSetup(made);
+                            choose({ vary: "" });
+                          },
+                        };
+                      return (
+                        <div key={key} className="arena-choice">
+                          <label className="arena-option">
+                            <input
+                              ref={(box) => {
+                                if (box === null || added.current !== key) return;
+                                added.current = "";
+                                box.focus();
+                              }}
+                              type="checkbox"
+                              checked={isChosen}
+                              onChange={(event) =>
+                                choose(event.target.checked ? { add: key } : { remove: key })
+                              }
+                            />
+                            <span>
+                              <strong>{names.get(key)}</strong>
+                              <span className="arena-note">
+                                {recipe === undefined
+                                  ? `Version ${entry.recipe_version}, before the setup was changed`
+                                  : describeRecipe(recipe, catalog.providers).join(" · ")}
+                              </span>
                             </span>
-                          </span>
-                          {blocked.some((setup) => setupKey(setup) === key) ? (
-                            <span className="arena-broken">Cannot run now</span>
-                          ) : null}
-                        </label>
-                        {variation === false ? null : (
-                          <div className="arena-actions">
-                            {chosen.size === 1 && vary !== key ? (
-                              <WithoutButtons {...variation} />
+                            {blocked.some((setup) => setupKey(setup) === key) ? (
+                              <span className="arena-broken">Cannot run now</span>
                             ) : null}
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              aria-expanded={vary === key}
-                              onClick={() => choose({ vary: vary === key ? "" : key })}
-                            >
-                              {vary === key ? "Cancel" : "Compare a variation"}
-                            </button>
-                          </div>
-                        )}
-                        {variation !== false && vary === key ? (
-                          <VariationForm {...variation} />
-                        ) : null}
-                      </div>
-                    );
-                  })}
+                          </label>
+                          {variation === false || (chosen.size > 1 && vary !== key) ? null : (
+                            <div className="arena-actions">
+                              {vary === key ? null : <WithoutButtons {...variation} />}
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                aria-expanded={vary === key}
+                                onClick={() => choose({ vary: vary === key ? "" : key })}
+                              >
+                                {vary === key ? "Cancel" : "Compare a variation"}
+                              </button>
+                            </div>
+                          )}
+                          {variation !== false && vary === key ? (
+                            <VariationForm {...variation} />
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {isAdding ? (
+                  <AddModel catalog={catalog} onReady={addSetup} onUnauthorized={onUnauthorized} />
+                ) : null}
+                <div className="arena-actions">
+                  {rows.length === 0 ? null : (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      aria-expanded={isAdding}
+                      onClick={() => setIsAdding(!isAdding)}
+                    >
+                      {isAdding ? "Done" : "Add a model"}
+                    </button>
+                  )}
+                  <ArenaLink to="/arena/setups/new" className="btn-secondary">
+                    New setup
+                  </ArenaLink>
                 </div>
-                <ArenaLink to="/arena/setups/new" className="btn-secondary">
-                  New setup
-                </ArenaLink>
               </fieldset>
               <fieldset>
                 <legend>Runs per setup</legend>
@@ -537,7 +573,7 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
               <h2 id="arena-estimate">Estimate</h2>
               {isTooMany ? (
                 <p>Choose at most {ARENA_MAX_SETUPS_PER_MATCH} setups for one match.</p>
-              ) : request === undefined ? (
+              ) : request === undefined || task === undefined ? (
                 <p>Choose {task === undefined ? "a task" : "the setups"} to compare.</p>
               ) : failure !== undefined ? (
                 <>
@@ -549,7 +585,11 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
               ) : estimate === undefined ? (
                 <Loading>Working out the cost…</Loading>
               ) : (
-                <Estimate estimate={estimate} isCurrent={isCurrent} />
+                <Estimate
+                  estimate={estimate}
+                  isCurrent={isCurrent}
+                  limit={formatDuration(task.time_limit_seconds * 1000)}
+                />
               )}
               {blocked.map((setup) => (
                 <div key={setupKey(setup)} className="arena-notice">
@@ -559,7 +599,11 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
                   <ArenaLink to={`/arena/setups/${setup.recipe_id}`}>Edit setup</ArenaLink>
                 </div>
               ))}
-              {chosen.size === 1 && request !== undefined ? (
+              {isVarying ? (
+                <p className="arena-note" id="arena-varying">
+                  Add or cancel the variation first.
+                </p>
+              ) : chosen.size === 1 && request !== undefined ? (
                 <p className="arena-note">One setup. Choose another to compare it with.</p>
               ) : null}
               <ErrorText>{error}</ErrorText>
@@ -568,7 +612,13 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
                   type="button"
                   className="btn-primary"
                   disabled={!canStart || running !== undefined}
-                  aria-describedby={running === undefined ? undefined : "arena-running"}
+                  aria-describedby={
+                    isVarying
+                      ? "arena-varying"
+                      : running === undefined
+                        ? undefined
+                        : "arena-running"
+                  }
                   onClick={() =>
                     confirm((match, options) =>
                       startArenaMatch(match, options).then((answer) => `/arena/${answer.match.id}`),

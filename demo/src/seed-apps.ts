@@ -294,7 +294,8 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
       if (setup === undefined)
         throw new Error(`demo seed: arena run of unknown setup ${run.setup}`);
       const { end } = run;
-      const isMeasured = end === "passed" || end === "failed" || end === "finished";
+      const isMeasured =
+        typeof end === "string" && ["passed", "failed", "timed_out", "finished"].includes(end);
       const passed = isMeasured && end !== "finished" ? Number(end === "passed") : null;
       const runId = `run-${randomBytes(8).toString("hex")}`;
       const sessionId = `holt-${randomBytes(4).toString("hex")}`;
@@ -312,7 +313,7 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
       const left = seed.arenaEvidence.find(({ id }) => id === run.evidence);
       if (run.evidence !== undefined && left === undefined)
         throw new Error(`demo seed: there is no Arena evidence ${run.evidence}`);
-      const missed = end === "failed" ? run.missed : 0;
+      const missed = end === "failed" || end === "timed_out" ? run.missed : 0;
       if (
         left !== undefined &&
         (left.cases.length !== (task.cases ?? 0) || left.failed.length !== missed)
@@ -337,7 +338,12 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
         provider_accounts: JSON.stringify([setup.provider_account]),
         repeat_number: runsOf(setup.id).indexOf(run) + 1,
         schedule_order: order,
-        status: isMeasured ? "finished" : typeof end === "string" ? end : "failed",
+        status:
+          typeof end !== "string"
+            ? "failed"
+            : end === "passed" || end === "failed"
+              ? "finished"
+              : end,
         failure: typeof end === "string" ? null : end.broken,
         session_id: sessionId,
         check_passed: passed,

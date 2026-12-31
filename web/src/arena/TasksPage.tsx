@@ -1,6 +1,6 @@
 /** `/arena/tasks` and `/arena/tasks/:id`: what the setups are given to do, and how it is judged. */
 import type { ArenaMatchesResponse, ArenaTaskKind, ArenaTaskSummaryDto } from "@holt/shared";
-import { lazy, Suspense, useCallback, useState } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { deleteArenaTask, fetchArenaTask } from "../api.js";
 import type { PageProps } from "./ArenaPage.js";
@@ -10,17 +10,12 @@ import {
   ConfirmAction,
   Fold,
   isActive,
-  Loading,
+  Paper,
   Unloaded,
   useLoad,
   type Loaded,
 } from "./common.js";
 import { formatDuration, inOrder, KINDS, plural, TIERS } from "./format.js";
-
-/** With its own parser, which no other page of Arena needs. */
-const SafeMarkdown = lazy(() =>
-  import("../components/SafeMarkdown.js").then((module) => ({ default: module.SafeMarkdown })),
-);
 
 /** More tasks than a screen shows at once. */
 const MANY = 10;
@@ -31,6 +26,7 @@ export function TasksPage({ catalog }: PageProps) {
     return <p>The tasks could not be loaded. Reload the page to try again.</p>;
   const tasks = inOrder(catalog.tasks);
   const kinds = [...new Set(tasks.map((task) => task.kind))];
+  const canRun = catalog.recipes?.length !== 0;
   return (
     <div className="arena-stack">
       <div className="arena-toolbar">
@@ -63,9 +59,11 @@ export function TasksPage({ catalog }: PageProps) {
                 <th scope="col">Kind</th>
                 <th scope="col">Size</th>
                 <th scope="col">Time limit</th>
-                <th scope="col">
-                  <span className="visually-hidden">Actions</span>
-                </th>
+                {canRun ? (
+                  <th scope="col">
+                    <span className="visually-hidden">Actions</span>
+                  </th>
+                ) : null}
               </tr>
             </thead>
             <tbody>
@@ -85,15 +83,17 @@ export function TasksPage({ catalog }: PageProps) {
                     <td data-label="Time limit">
                       {formatDuration(task.time_limit_seconds * 1000)}
                     </td>
-                    <td className="arena-row-actions">
-                      <ArenaLink
-                        to={`/arena/new?task=${task.id}`}
-                        className="btn-secondary"
-                        aria-label={`Run ${task.title}`}
-                      >
-                        Run
-                      </ArenaLink>
-                    </td>
+                    {canRun ? (
+                      <td className="arena-row-actions">
+                        <ArenaLink
+                          to={`/arena/new?task=${task.id}`}
+                          className="btn-secondary"
+                          aria-label={`Run ${task.title}`}
+                        >
+                          Run
+                        </ArenaLink>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
             </tbody>
@@ -144,7 +144,7 @@ function TaskResults({
   );
 }
 
-export function TaskPage({ matches, updateCatalog, onUnauthorized }: PageProps) {
+export function TaskPage({ catalog, matches, updateCatalog, onUnauthorized }: PageProps) {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const load = useCallback(
@@ -164,9 +164,11 @@ export function TaskPage({ matches, updateCatalog, onUnauthorized }: PageProps) 
           <h1 id="arena-task" className="page-title">
             {task.title}
           </h1>
-          <ArenaLink to={`/arena/new?task=${task.id}`} className="btn-primary">
-            New match
-          </ArenaLink>
+          {catalog.recipes?.length === 0 ? null : (
+            <ArenaLink to={`/arena/new?task=${task.id}`} className="btn-primary">
+              New match
+            </ArenaLink>
+          )}
         </div>
         <p className="arena-meta">
           {[
@@ -184,11 +186,7 @@ export function TaskPage({ matches, updateCatalog, onUnauthorized }: PageProps) 
         <h2 id="arena-task-text" className="arena-section-title">
           Instructions
         </h2>
-        <div className="arena-paper">
-          <Suspense fallback={<Loading>Loading…</Loading>}>
-            <SafeMarkdown showHtml>{instructions}</SafeMarkdown>
-          </Suspense>
-        </div>
+        <Paper>{instructions}</Paper>
       </section>
       <Fold label={`Starting files (${files.length})`}>
         <ul className="arena-files">

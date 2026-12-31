@@ -142,8 +142,15 @@ for (const theme of ["light", "dark"] as const) {
       [`GET /api/arena/runs/${first.id}/evidence`]: {
         ...evidence(first.id),
         diff: `diff --git a/x b/x\n--- a/x\n+++ b/${hostile("path").replaceAll("\n", " ")}\n@@ -1 +1 @@\n+${hostile("diff")}`,
-        answer: hostile("answer"),
-        steps: [{ at: 1, kind: "tool", text: hostile("step") }],
+        answer: `${hostile("answer")}\n\n![](https://example.com/spy.png)`,
+        steps: [
+          { at: 1, kind: "tool", text: hostile("step") },
+          {
+            at: 2,
+            kind: "refused",
+            text: `MARK-why <b>${"x".repeat(300)}\n${hostile("call")}`,
+          },
+        ],
         cases: [{ name: hostile("case").slice(0, 300), passed: false }],
         check_output: hostile("output"),
         error: hostile("error").slice(0, 1_000),
@@ -181,7 +188,7 @@ for (const theme of ["light", "dark"] as const) {
       [`/arena/${played.id}?tab=tests`, ["case", "output"]],
       [`/arena/${played.id}/runs/${first.id}`, ["task", "setup", "error", "path", "diff"]],
       [`/arena/${played.id}/runs/${first.id}?tab=tests`, ["case", "output"]],
-      [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step"]],
+      [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step", "why", "call"]],
       [`/arena/${played.id}/runs/${first.id}?tab=answer`, ["answer"]],
       [`/arena/${played.id}/runs/${played.runs[1]!.id}`, ["failure"]],
       ["/arena/setups", ["setup"]],
@@ -260,17 +267,17 @@ test("two setups stand beside each other, and one at a time where that is too na
   const boxes = await Promise.all([opus!.boundingBox(), sonnet!.boundingBox()]);
   expect(boxes[0]!.y).toBe(boxes[1]!.y);
   expect(boxes[0]!.width).toBe(boxes[1]!.width);
-  const sides = page.getByRole("group", { name: "Setup to show" });
+  const sides = page.getByLabel("Setup to show");
   await expect(sides).toBeHidden();
   await page.getByLabel("Second setup to compare").selectOption("GPT-6.3 Astra");
   await expect(codex!).toBeVisible();
 
   for (const width of [700, 390]) {
     await page.setViewportSize({ width, height: 844 });
-    await sides.getByRole("button", { name: "Opus 5.6" }).click();
+    await sides.selectOption("Opus 5.6");
     await expect(codex!).toBeHidden();
     await expect(opus!).toBeVisible();
-    await sides.getByRole("button", { name: "GPT-6.3 Astra" }).click();
+    await sides.selectOption("GPT-6.3 Astra");
     await expect(codex!).toBeVisible();
     await expect(opus!).toBeHidden();
     await page.getByRole("button", { name: /^Run 2/ }).click();

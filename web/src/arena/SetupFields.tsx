@@ -182,6 +182,14 @@ function EffortSelect({
   );
 }
 
+export function NoModels() {
+  return (
+    <p>
+      Holt found no models to use. Arena needs Claude, Codex or Gemini to be set up for chats first.
+    </p>
+  );
+}
+
 export function ModelFields({
   draft: { account, model: modelId, effort, helpers },
   onChange,
