@@ -215,7 +215,7 @@ function labelOf(
   { limits, tasks }: Evidence,
 ): NonNullable<Answer["label"]> {
   const each = runsEach(rows);
-  const text = tasks > 1 ? `${tasks} tasks, ${each}` : each;
+  const text = tasks > 1 ? `${each} over ${tasks} tasks` : each;
   const chance = "The same setup does better on one run and worse on the next.";
   const why = {
     early: `${chance} From ${plural(limits.min_comparison_samples, "run")} of each on a task, Holt compares them, and from ${limits.min_difference_samples} it can name a better one.`,

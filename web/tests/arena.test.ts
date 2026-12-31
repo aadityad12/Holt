@@ -99,7 +99,7 @@ describe("what results say", () => {
       });
     expect(over([...group.comparisons, ...group.comparisons])).toMatchObject({
       lead: "No clear winner yet.",
-      label: { text: "2 tasks, 32 runs each" },
+      label: { text: "32 runs each over 2 tasks" },
     });
     // One task with too few runs is enough.
     const few = results([many(95, 60, 3)]).groups[0]!.comparisons;
