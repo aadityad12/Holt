@@ -1,9 +1,9 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { arenaCreateTaskRequestSchema, type ArenaCreateTaskRequest } from "@holt/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommitReader, type CommitFiles, type ReadCommit } from "../src/arena/own-tasks.js";
-import { ArenaTaskError, requirePrivateTaskTree } from "../src/arena/tasks.js";
+import { ArenaTaskError } from "../src/arena/tasks.js";
 import { formatPairingCode } from "../src/auth/codes.js";
 import { createPairingCode } from "../src/auth/pairing.js";
 import { buildApp } from "../src/http.js";
@@ -98,7 +98,6 @@ describe("a task from a project", () => {
     expect(readFileSync(join(dir, "starting-point", "src", "a.js"), "utf8")).toBe("of src/a.js\n");
     expect(lstatSync(join(dir, "starting-point", "run.sh")).mode & 0o777).toBe(0o700);
     expect(lstatSync(join(dir, "task.json")).mode & 0o777).toBe(0o600);
-    await expect(requirePrivateTaskTree(dir)).resolves.toBeUndefined();
 
     // Listed with the starters, smallest first.
     expect((await h.service.listTasks()).map(({ id, source }) => [id, source])).toEqual([
@@ -239,22 +238,6 @@ describe("a task from a project", () => {
     writeFileSync(join(bad, "task.json"), "{");
     mkdirSync(join(root, ".new-own-2222222222222222"));
     expect((await h.service.listTasks()).map(({ id }) => id)).toEqual(["s-demo", task.id]);
-  });
-});
-
-describe("requirePrivateTaskTree", () => {
-  it("refuses what others can read or could have linked", async () => {
-    const { root, make } = harness();
-    const { id } = await make();
-    const path = join(root, id, "instructions.md");
-    chmodSync(path, 0o640);
-    await expect(requirePrivateTaskTree(join(root, id))).rejects.toThrow(ArenaTaskError);
-    chmodSync(path, 0o600);
-    await expect(requirePrivateTaskTree(join(root, id))).resolves.toBeUndefined();
-    chmodSync(dirname(path), 0o710);
-    await expect(requirePrivateTaskTree(join(root, id))).rejects.toThrow(ArenaTaskError);
-    // Not this server's own.
-    await expect(requirePrivateTaskTree("/etc/hostname")).rejects.toThrow(ArenaTaskError);
   });
 });
 

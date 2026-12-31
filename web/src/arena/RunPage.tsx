@@ -384,7 +384,7 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
             <>
               {evidence.data.error === null ? null : (
                 <div className="arena-notice">
-                  <p>The tool said:</p>
+                  <p>{run.failure === "not_ready" ? "What Holt found:" : "The tool said:"}</p>
                   <PlainText text={evidence.data.error} isCode />
                 </div>
               )}

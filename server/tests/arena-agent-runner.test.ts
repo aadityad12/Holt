@@ -1,8 +1,14 @@
-import { chmod, mkdir, stat, symlink, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { chmod, cp, mkdir, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createArenaAgentRunner, shareStarter } from "../src/arena/agent-runner.js";
+import {
+  type ArenaRunnerParts,
+  createArenaAgentRunner,
+  shareStarter,
+} from "../src/arena/agent-runner.js";
 import { RecipeStore } from "../src/arena/recipes.js";
+import * as tasks from "../src/arena/tasks.js";
 import { loadArenaTask } from "../src/arena/tasks.js";
 import type { Provider } from "../src/sessions/providers.js";
 import { makeTempDir } from "./helpers.js";
@@ -14,6 +20,9 @@ const provider = (name: string, tool: string): Provider => ({
   supportsReadOnly: false,
   readOnlyArgs: [],
 });
+
+/** Readiness has tests of its own (arena-ready.test.ts). */
+const unused = { documents: {}, launcher: {} } as Pick<ArenaRunnerParts, "documents" | "launcher">;
 
 async function fixture() {
   const dir = makeTempDir();
@@ -33,7 +42,11 @@ async function fixture() {
     model: "opus",
     provider_account: "claude-test",
   });
-  return { runner: createArenaAgentRunner({ providers, stagingRoot, launch }), recipe, launch };
+  return {
+    runner: createArenaAgentRunner({ providers, stagingRoot, launch, ...unused }),
+    recipe,
+    launch,
+  };
 }
 
 describe("Arena staging", () => {
@@ -73,7 +86,7 @@ describe("Arena recipe availability", () => {
         provider_account: "codex-test",
         helper_agents: [{ name: "review", model: "gpt-test" }],
       }),
-    ).toMatch(/managed Codex policy/);
+    ).toMatch(/only Claude Code setups can have helpers/);
     expect(
       runner.unavailable({
         ...recipe,
@@ -81,19 +94,42 @@ describe("Arena recipe availability", () => {
         provider_account: "gemini-test",
         helper_agents: [{ name: "review", model: "gemini-4-neon" }],
       }),
-    ).toMatch(/only supported for Claude Code/);
+    ).toMatch(/only Claude Code setups can have helpers/);
     expect(
       runner.unavailable({
         ...recipe,
         helper_agents: [{ name: "review", model: "haiku", provider_account: "other" }],
       }),
-    ).toMatch(/parent CLI and provider account/);
+    ).toMatch(/must be the same as the setup's/);
     expect(
       runner.unavailable({
         ...recipe,
         skill_files: [{ path: "review/details.md", content: "# Details" }],
       }),
     ).toMatch(/SKILL.md/);
+  });
+
+  it("takes the model defaults a chat takes, and no other argument", () => {
+    const reason = (...args: string[]) =>
+      createArenaAgentRunner({
+        providers: new Map([
+          ["claude-test", { ...provider("claude-test", "claude"), argv: ["claude", ...args] }],
+        ]),
+        launch: vi.fn(),
+        stagingRoot: "/nonexistent",
+        ...unused,
+      }).unavailable({
+        tool: "claude",
+        model: "opus",
+        provider_account: "claude-test",
+        skill_files: [],
+        helper_agents: [],
+      } as unknown as Parameters<ReturnType<typeof createArenaAgentRunner>["unavailable"]>[0]);
+    expect(reason("--model", "vendor:claude-opus[1m]", "--effort=high")).toBeNull();
+    expect(reason("--model=claude-opus-5-6[1m]")).toBeNull();
+    for (const args of [["--model"], ["--model", "$(id)"], ["--add-dir", "x"], ["opus"]]) {
+      expect(reason(...args)).not.toBeNull();
+    }
   });
 
   it("refuses a task outside the private deployment and a pre-aborted run", async () => {
@@ -113,5 +149,210 @@ describe("Arena recipe availability", () => {
       check: null,
     });
     expect(launch).not.toHaveBeenCalled();
+  });
+});
+
+/** A relay that reads the recipe, then runs `script` with `say`, `hear` and `quit`. */
+const RELAY = `
+const lines = require("node:readline").createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+const say = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
+const hear = async () => { const { value } = await lines.next(); return value && JSON.parse(value); };
+const { existsSync, readFileSync } = require("node:fs");
+const stage = process.argv[1];
+const left = { questions: 1, refusals: 2, stops: 0, answer: "Done.", steps: [{ at: 1.5, kind: "text", text: "Done." }],
+  steps_cut: false, error: null, diff: "+x", diff_cut: false, changes: { files: 1, added: 1, removed: 0 } };
+(async () => { const recipe = await hear(); `;
+
+async function run(
+  script: string,
+  {
+    keepCheck = true,
+    keepHidden = true,
+    spareSeconds = 20,
+    signal = new AbortController().signal,
+  } = {},
+) {
+  const dir = makeTempDir();
+  const stagingRoot = join(dir, "staging");
+  await mkdir(stagingRoot, { mode: 0o750 });
+  // Private to this user, as the owner's own tasks are.
+  const taskDir = join(dir, "own", "s-env-template");
+  await cp(new URL("../../arena/tasks/s-env-template", import.meta.url).pathname, taskDir, {
+    recursive: true,
+  });
+  const close = async (path: string): Promise<void> => {
+    const isFolder = (await stat(path)).isDirectory();
+    await chmod(path, isFolder ? 0o700 : 0o600);
+    if (isFolder) for (const name of await readdir(path)) await close(join(path, name));
+  };
+  await close(taskDir);
+  const task = await loadArenaTask(taskDir);
+  const original = tasks.loadArenaTask;
+  vi.spyOn(tasks, "loadArenaTask").mockImplementation(async (path) => {
+    const loaded = await original(path);
+    return {
+      ...loaded,
+      manifest: { ...loaded.manifest, ...(keepCheck ? {} : { check_command: undefined }) },
+      hiddenTestsDir: keepHidden ? loaded.hiddenTestsDir : null,
+    } as unknown as typeof loaded;
+  });
+  const pids: number[] = [];
+  const phases: string[] = [];
+  const runner = createArenaAgentRunner({
+    providers: new Map([["claude-test", provider("claude-test", "claude")]]),
+    stagingRoot,
+    spareSeconds: spareSeconds - task.manifest.time_limit_seconds - 60,
+    launch: (id) => {
+      const relay = spawn(
+        process.execPath,
+        ["-e", `${RELAY}${script} })();`, join(stagingRoot, id)],
+        { stdio: ["pipe", "pipe", "ignore"] },
+      );
+      pids.push(relay.pid!);
+      return relay;
+    },
+    ...unused,
+  });
+  const recipe = new RecipeStore(dir).create("setup", {
+    name: "Fixture",
+    tool: "claude",
+    model: "opus",
+    provider_account: "claude-test",
+  });
+  const result = await runner.run(
+    { task, recipe, sessionId: "holt-abcdef01", onPhase: (phase) => phases.push(phase) },
+    signal,
+  );
+  vi.restoreAllMocks();
+  // Whatever happened, nothing is left behind.
+  expect(await readdir(stagingRoot)).toEqual([]);
+  for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+  return { result, phases };
+}
+
+describe("an Arena run", () => {
+  it("brings back what the run left, and grades it", async () => {
+    const { result, phases } = await run(`
+      if (existsSync(stage + "/hidden")) process.exit(1);
+      say({ type: "finished", ...left });
+      const check = await hear();
+      if (!check.hidden || !existsSync(stage + "/hidden") || check.seconds !== 60) process.exit(1);
+      say({ type: "check", code: 1, output: "not ok 1 - a\\n", output_cut: true, cases: [{ name: "a", passed: false }] });`);
+    expect(result).toMatchObject({
+      outcome: "finished",
+      failure: null,
+      questions: 1,
+      refusals: 2,
+      stops: 0,
+      check: { passed: false, exitCode: 1 },
+      changes: { files: 1, added: 1, removed: 0 },
+      evidence: {
+        diff: "+x",
+        answer: "Done.",
+        steps: [{ at: 1.5, kind: "text", text: "Done." }],
+        check_output: "not ok 1 - a\n",
+        check_output_cut: true,
+        cases: [{ name: "a", passed: false }],
+      },
+    });
+    expect(phases).toEqual(["working", "checking"]);
+    expect(Date.parse(result.endedAt)).toBeGreaterThanOrEqual(Date.parse(result.startedAt));
+  });
+
+  it("does not grade a task without a check, and says when a check has no hidden tests", async () => {
+    const ungraded = await run('say({ type: "timed_out", ...left, stops: 1 }); await hear();', {
+      keepCheck: false,
+      keepHidden: false,
+    });
+    expect(ungraded.result).toMatchObject({
+      outcome: "timed_out",
+      failure: null,
+      check: null,
+      stops: 1,
+      evidence: { diff: "+x", cases: [] },
+    });
+    expect(ungraded.phases).toEqual(["working"]);
+    const { result } = await run(
+      `say({ type: "finished", ...left });
+      const { hidden } = await hear();
+      say({ type: "check", code: hidden || existsSync(stage + "/hidden") ? 1 : 0, output: "", output_cut: false, cases: [] });`,
+      { keepHidden: false },
+    );
+    expect(result.check).toEqual({ passed: true, exitCode: 0 });
+  });
+
+  it("keeps the story of a broken run and a fixed code for why", async () => {
+    const { result } = await run(
+      'say({ type: "failed", reason: "usage_limit", ...left, error: "You\'ve hit your limit" });',
+    );
+    expect(result).toMatchObject({
+      outcome: "failed",
+      failure: "usage_limit",
+      check: null,
+      refusals: 2,
+      evidence: { error: "You've hit your limit", diff: "+x" },
+    });
+    const { result: hostile } = await run('say({ type: "failed", reason: "<b>secret</b>" });');
+    expect(hostile).toMatchObject({ failure: "agent_failed", evidence: null, changes: null });
+  });
+
+  it("counts a run whose evidence breaks the contract, without it", async () => {
+    const { result } = await run(`
+      say({ type: "finished", ...left, diff: "x".repeat(400_001), changes: { files: -1 }, questions: "many" });
+      await hear();
+      say({ type: "check", code: 0, output: 7, output_cut: false, cases: [] });`);
+    expect(result).toMatchObject({
+      outcome: "finished",
+      check: { passed: true },
+      evidence: null,
+      changes: null,
+      questions: 0,
+    });
+  });
+
+  it.each([
+    ["dies", "process.exit(0);", "start_failed"],
+    ["talks nonsense", 'console.log("hello"); await hear();', "start_failed"],
+    [
+      "grades before the agent ended",
+      'say({ type: "check", code: 0 }); await hear();',
+      "start_failed",
+    ],
+    [
+      "dies while grading",
+      'say({ type: "finished", ...left }); await hear(); process.exit(0);',
+      "check_failed",
+    ],
+    [
+      "reports a check that is none",
+      'say({ type: "finished", ...left }); await hear(); say({ type: "check", code: "0" }); await hear();',
+      "check_failed",
+    ],
+    [
+      "floods",
+      'const mb = "x".repeat(1024 * 1024); process.stdout.on("error", () => process.exit()); for (let i = 0; i < 40; i += 1) process.stdout.write(mb); await hear();',
+      "start_failed",
+    ],
+  ])("fails when the relay %s", async (_, script, failure) => {
+    const { result } = await run(script);
+    expect(result).toMatchObject({ outcome: "failed", failure, check: null });
+  });
+
+  it("ends a relay that neither answers nor goes", { timeout: 20_000 }, async () => {
+    const stay = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);';
+    const { result } = await run(stay, { spareSeconds: 1 });
+    expect(result).toMatchObject({ outcome: "failed", failure: "overdue", check: null });
+  });
+
+  it("ends at once when the owner stops the match", async () => {
+    const controller = new AbortController();
+    const running = run(
+      "setInterval(() => {}, 1000); process.stdin.on('end', () => process.exit());",
+      {
+        signal: controller.signal,
+      },
+    );
+    setTimeout(() => controller.abort(), 500);
+    expect((await running).result).toMatchObject({ outcome: "failed", failure: "aborted" });
   });
 });

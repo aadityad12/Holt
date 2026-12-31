@@ -427,6 +427,42 @@ if [[ $(sudo systemctl show -p ProtectKernelTunables --value holt-chat) == yes ]
 else
   fail "holt-chat keeps ProtectKernelTunables, which only holt-arena goes without"
 fi
+# Codex runs without its own sandbox in Arena, and there only.
+arena_codex=/usr/local/lib/holt/arena/codex
+if [[ $(sudo stat -c '%F %a %U:%G' "${arena_codex%/*}" 2>/dev/null) == "directory 700 root:root" ]]; then
+  pass "only root can enter ${arena_codex%/*}"
+else
+  fail "only root can enter ${arena_codex%/*}"
+fi
+expect_fail "agent cannot read Arena's Codex requirements" as_agent_test -r "$arena_codex/requirements.toml"
+if [[ $(sudo sed 's/, "external-sandbox"\]$/]/' "$arena_codex/requirements.toml" 2>/dev/null) == "$(cat "$CODEX_CHAT_DIR/requirements.toml")" ]] &&
+  sudo grep -q '^allowed_sandbox_modes = .*"external-sandbox"\]$' "$arena_codex/requirements.toml"; then
+  pass "Arena's Codex requirements are those of chats but for the external sandbox"
+else
+  fail "Arena's Codex requirements are those of chats but for the external sandbox"
+fi
+expect_fail "the Codex requirements of chats do not allow the external sandbox" \
+  grep -q external-sandbox <(grep -v '^#' "$CODEX_CHAT_DIR/requirements.toml")
+if [[ $(sudo systemctl show -p BindReadOnlyPaths --value holt-arena) == *"$arena_codex:/etc/codex"* ]]; then
+  pass "holt-arena sees Arena's Codex requirements as /etc/codex"
+else
+  fail "holt-arena sees Arena's Codex requirements as /etc/codex (restart holt-arena after provision.sh)"
+fi
+for unit in holt-chat holt-tmux; do
+  if [[ $(sudo systemctl show -p BindReadOnlyPaths --value "$unit") != *"$arena_codex"* ]]; then
+    pass "$unit does not see Arena's Codex requirements"
+  else
+    fail "$unit does not see Arena's Codex requirements"
+  fi
+done
+for tool in claude codex gemini; do
+  answer=$(as_agent "$AGENTCTL" arena-ready "$tool" 600 2>/dev/null)
+  if [[ $answer =~ ^\{\"type\":\ \"(ready|not_ready)\"(,\ \"reason\":\ \"[a-z_]+\")?(,\ \"seconds\":\ [0-9]+)?\}$ ]]; then
+    pass "Arena says whether $tool is ready, and nothing of its login"
+  else
+    fail "Arena says whether $tool is ready, and nothing of its login"
+  fi
+done
 # The running service starts the sandboxes itself, so they are held by the limits of a real
 # run. The same bwrap from a shell proves nothing: it worked where the service could not.
 expect_ok "holt-arena can start the sandboxes of a run and of its grading" as_agent "$AGENTCTL" arena-check

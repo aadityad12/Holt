@@ -160,6 +160,7 @@ export const blankReason = (code: string | null): string =>
 
 /** Why a run broke, and what to do about it. */
 const FAILURES: Readonly<Record<string, string>> = {
+  not_ready: "The tool could not start on this machine.",
   login_unavailable:
     "Holt could not use this account’s sign-in. Sign in to the tool again, then repeat.",
   login_too_close_to_expiry:

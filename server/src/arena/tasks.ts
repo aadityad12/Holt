@@ -590,22 +590,6 @@ export async function loadArenaTasks(tasksRootDir: string): Promise<LoadedArenaT
 }
 
 /**
- * Refuses a task tree that anyone but this server's user could have changed or read: the check
- * for the owner's own tasks, as the starter tasks are held to being root's.
- */
-export async function requirePrivateTaskTree(path: string): Promise<void> {
-  const info = await lstat(path);
-  if (info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
-    throw new ArenaTaskError(["an own task must be private to Holt"]);
-  }
-  if (info.isDirectory()) {
-    for (const name of await readdir(path)) await requirePrivateTaskTree(join(path, name));
-  } else if (!info.isFile() || info.nlink !== 1) {
-    throw new ArenaTaskError(["an own task contains an unsupported file"]);
-  }
-}
-
-/**
  * Walks down from an open root directory fd, verifying every intermediate
  * directory exists as a real directory (not a symlink) or can be created safely,
  * and checks that any existing leaf is neither a symlink, non-regular file, nor

@@ -52,6 +52,8 @@ Subcommands:
                                     grades it
     arena-check                     have that service start the sandboxes of a run;
                                     print "ready", or fail when they cannot start
+    arena-ready <tool> <seconds>    whether a run of that length could start now,
+                                    as JSON: a fixed code, never a login
     stop <name>                     end a session (fine when it is gone)
     list                            print the holt-* sessions as JSON
     status <name>                   print one session's state as JSON
@@ -130,7 +132,7 @@ USAGE = (
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> [--general] | "
     "agentctl chat-cleanup <name> [--delete-files] | agentctl chat-work | "
     "agentctl chat-work-stop <name> <id> | "
-    "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl arena-check | agentctl stop <name> | agentctl list | "
+    "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl arena-check | agentctl arena-ready <tool> <seconds> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
@@ -2983,19 +2985,30 @@ def cmd_arena_run(args: list[str], runner, root: str) -> int:
     return 0
 
 
+def ask_arena(question: dict) -> bytes:
+    set_no_new_privs()
+    with arena_socket() as sock:
+        sock.settimeout(40)
+        sock.sendall((json.dumps(question) + "\n").encode())
+        with sock.makefile("rb") as response:
+            return response.readline(128)
+
+
 def cmd_arena_check(args: list[str], runner, root: str) -> int:
     """Has holt-arena.service start the sandboxes of a run, for deploy/verify-boundary.sh."""
     if args:
         return fail("arena-check takes no arguments")
-    set_no_new_privs()
-    with arena_socket() as sock:
-        sock.settimeout(40)
-        sock.sendall(b'{"check_sandbox": true}\n')
-        with sock.makefile("rb") as response:
-            result = response.readline(64)
+    result = ask_arena({"check_sandbox": True})
     if result != b'{"type": "ready"}\n':
         raise Failure("the Arena sandbox cannot start (journalctl -u holt-arena says why)")
     print("ready")
+    return 0
+
+
+def cmd_arena_ready(args: list[str], runner, root: str) -> int:
+    if len(args) != 2 or args[0] not in ("claude", "codex", "gemini") or not re.fullmatch(r"[1-9][0-9]{1,3}", args[1]):
+        return fail("arena-ready takes <claude|codex|gemini> <seconds>")
+    print(ask_arena({"ready": args[0], "seconds": int(args[1])}).decode().strip())
     return 0
 
 
@@ -3562,6 +3575,7 @@ COMMANDS = {
     "chat-attachment": cmd_chat_attachment,
     "arena-run": cmd_arena_run,
     "arena-check": cmd_arena_check,
+    "arena-ready": cmd_arena_ready,
     "stop": cmd_stop,
     "list": cmd_list,
     "status": cmd_status,

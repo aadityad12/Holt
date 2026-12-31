@@ -169,7 +169,16 @@ export function openHarness(
     tasksDir?: string;
     db?: Db;
   } = {},
-) {
+): {
+  db: Db;
+  dataDir: string;
+  tasksDir: string;
+  audit: NonNullable<typeof options.audit>;
+  logger: ReturnType<typeof createLogger>;
+  service: ArenaService;
+  quota: QuotaSaver;
+  catalog: typeof testCatalog;
+} {
   const dataDir = options.dataDir ?? makeTempDir("holt-arena-data-");
   const tasksDir = options.tasksDir ?? makeTempDir("holt-arena-tasks-");
   const db = options.db ?? openDatabase(dataDir);

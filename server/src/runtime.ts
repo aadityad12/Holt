@@ -7,6 +7,7 @@ import { Applier } from "./applier/applier.js";
 import { createLatexCompiler, type LatexCompiler } from "./applier/latex/compiler.js";
 import { ArenaService } from "./arena/match.js";
 import { InboxService } from "./inbox/service.js";
+import type { ArenaRunnerParts } from "./arena/agent-runner.js";
 import type { ArenaRunner } from "./arena/runner.js";
 import { createAudit } from "./audit.js";
 import {
@@ -80,7 +81,7 @@ import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { PrivateDocumentSessions } from "./sessions/private-documents.js";
-import { chatKind, describeProvider, loadProviders, type Providers } from "./sessions/providers.js";
+import { chatKind, describeProvider, loadProviders } from "./sessions/providers.js";
 import { listRunningExperiments, markExperimentSettingChanged } from "./eval/experiments.js";
 import { rebuildOutcomes, rebuildSessionOutcome } from "./eval/outcomes.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
@@ -228,7 +229,7 @@ export interface StartOptions {
    * held, because the real one clears its staging folder. Without it, Arena reads
    * work and match creation is refused. The entrypoint sets it in production only.
    */
-  createArenaRunner?: (providers: Providers) => ArenaRunner;
+  createArenaRunner?: (parts: ArenaRunnerParts) => ArenaRunner;
   /** Where Arena task folders live. Defaults to the repo's `arena/tasks`. */
   arenaTasksDir?: string;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
@@ -939,7 +940,13 @@ export async function startServer(
       logger,
       ...(options.createArenaRunner === undefined
         ? {}
-        : { runner: options.createArenaRunner(providers) }),
+        : {
+            runner: options.createArenaRunner({
+              providers,
+              documents: documentSessions,
+              launcher: chatLauncher,
+            }),
+          }),
       ...(options.arenaTasksDir === undefined ? {} : { tasksDir: options.arenaTasksDir }),
     });
     // What was asked before this start cannot be answered: the runners and the hooks that

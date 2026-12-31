@@ -4,6 +4,7 @@
 import base64
 import contextlib
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,16 +34,49 @@ BWRAP = "/usr/bin/bwrap"
 TASKS_MODULE = "/opt/holt/app/server/dist/arena/tasks.js"
 CLAUDE_SETTINGS = Path("/etc/claude-code")
 GUARD = Path("/usr/local/lib/holt/guard")
-CODEX_POLICY = Path("/usr/local/lib/holt/codex")
-GEMINI_POLICY = Path("/usr/local/lib/holt/gemini")
-# Run in both sandboxes by check_sandbox: nothing but itself in /proc, and no tasks in sight.
-PROBE = (
-    'const { existsSync, readdirSync } = require("node:fs");'
-    'const pids = readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name));'
-    'process.exit(pids.join() === "1" && !existsSync("/srv") && !existsSync("/opt/holt/app") ? 0 : 1);'
-)
+# The guard that the runners of Claude and Codex ask, and Codex's hook.
+RUNNER_GUARD = "/usr/local/lib/holt/codex"
+CODEX_POLICY = Path(RUNNER_GUARD)
+# Only this service has Arena's own requirements here (BindReadOnlyPaths in its unit).
+CODEX_REQUIREMENTS = Path("/etc/codex")
+GEMINI_GUARD = "/usr/local/lib/holt/gemini"
+GEMINI_POLICY = Path(GEMINI_GUARD)
+# Run in every sandbox by check_sandbox: nothing but itself in /proc, no tasks in sight, and what
+# holds the tool in place.
+PROBE = """
+const { accessSync, constants, existsSync, readdirSync, readFileSync } = require("node:fs");
+const pids = readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name));
+let held = pids.join() === "1" && !existsSync("/srv") && !existsSync("/opt/holt/app");
+if (process.argv[1] !== "grading") {
+  const guard = process.argv[1] === "gemini" ? "gemini" : "codex";
+  accessSync(`/usr/local/lib/holt/${guard}/run-guard`, constants.X_OK);
+}
+if (process.argv[1] === "codex")
+  held &&= readFileSync("/etc/codex/requirements.toml", "utf8").includes('"external-sandbox"');
+if (process.argv[1] === "gemini") {
+  const hooks = "/home/agent/.gemini/config/hooks.json";
+  held &&= readFileSync(hooks, "utf8").includes("PreToolUse");
+  try { accessSync(hooks, constants.W_OK); held = false; } catch {}
+}
+process.exit(held ? 0 : 1);
+"""
+TOOLS = ("claude", "codex", "gemini")
 MAX_REQUEST = 10 * 1024 * 1024
 LOGIN_MARGIN = 600
+# What a tool gets at the time limit to stop and to write down its usage, before it is killed.
+STOP_SECONDS = 15
+DIFF_SECONDS = 30
+# The sizes of the contract (shared/src/arena.ts), in UTF-16 units as JavaScript counts them.
+MAX_DIFF, MAX_CHECK_OUTPUT, MAX_ANSWER, MAX_STEP, MAX_ERROR, MAX_CASE = 400_000, 64_000, 20_000, 2_000, 1_000, 300
+MAX_STEPS, MAX_CASES = 400, 500
+MAX_LINE = 256 * 1024
+# What the diff reads: more entries or bytes cut it, and a larger file is only named.
+DIFF_ENTRIES, DIFF_FILES, DIFF_BYTES, DIFF_FILE_BYTES = 200_000, 5_000, 64 * 1024 * 1024, 1024 * 1024
+ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
+# Control codes, and the marks that turn the direction of text around.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+CASE = re.compile(rb"(not )?ok \d+ - (.*?)(?: # (\w+).*)?")
+LIMIT = re.compile(r"(?:usage|session|weekly|daily|hour) limit|hit your limit|out of (?:extra )?usage|quota|resource.exhausted", re.IGNORECASE)
 WORKSPACE = "/workspace"
 SESSION_ID = re.compile(r"holt-[0-9a-f]{8}")
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
@@ -55,7 +89,9 @@ class Disconnected(Exception):
 
 
 class LoginUnavailable(Exception):
-    pass
+    def __init__(self, reason, left=None):
+        super().__init__(reason)
+        self.left = left
 
 
 def reply(conn, kind, **fields):
@@ -86,7 +122,7 @@ def start_request(msg):
     }:
         raise ValueError("bad recipe")
     if (
-        msg["tool"] not in ("claude", "codex", "gemini")
+        msg["tool"] not in TOOLS
         or not isinstance(msg["model"], str) or not MODEL.fullmatch(msg["model"])
         or msg["model"] == "default"
         or msg["effort"] not in EFFORTS
@@ -120,7 +156,7 @@ def start_request(msg):
         raise ValueError("skills too large")
     for path in paths:
         parts = path.split("/")
-        if parts[0].lower() == "synced" or f"{parts[0]}/SKILL.md" not in paths or any(
+        if parts[0] == "synced" or f"{parts[0]}/SKILL.md" not in paths or any(
             "/".join(parts[:i]) in paths for i in range(1, len(parts))
         ):
             raise ValueError("bad skill directory")
@@ -146,17 +182,128 @@ def start_request(msg):
 
 
 def check_request(msg):
-    if not isinstance(msg, dict) or set(msg) != {"check", "seconds"}:
+    if not isinstance(msg, dict) or set(msg) != {"check", "seconds", "hidden"}:
         raise ValueError("bad check")
     argv = msg["check"]
     if (
-        type(msg["seconds"]) != int or not 1 <= msg["seconds"] <= 60
+        type(msg["hidden"]) != bool
+        or type(msg["seconds"]) != int or not 1 <= msg["seconds"] <= 60
         or not isinstance(argv, list) or not 1 <= len(argv) <= 32
         or not all(safe_text(arg, 4096) for arg in argv)
         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", argv[0])
     ):
         raise ValueError("bad check")
-    return [f"/usr/bin/{argv[0]}", *argv[1:]], msg["seconds"]
+    return [f"/usr/bin/{argv[0]}", *argv[1:]], msg["seconds"], msg["hidden"]
+
+
+def plain(text, limit, end=False):
+    """(text without control codes and at most `limit` long, whether it was cut). `end`: keep the end."""
+    units = CONTROL.sub("\ufffd", ESCAPES.sub("", text)).encode("utf-16-le", "replace")
+    kept = units if len(units) <= 2 * limit else units[-2 * limit:] if end else units[:2 * limit]
+    return kept.decode("utf-16-le", "ignore"), len(kept) < len(units)
+
+
+class Story:
+    """What arena-runner.mjs says of a run. The agent can write to its pipe, so all of it is
+    checked, and too much of it cuts the story short but never fails the run."""
+
+    def __init__(self):
+        self.begun = time.monotonic()
+        self.line = bytearray()
+        self.steps = []
+        self.counts = {"question": 0, "refused": 0, "stop": 0}
+        self.steps_cut = self.late = False
+        self.answer = ""
+        self.error = None
+
+    def __call__(self, data):
+        *ended, rest = data.split(b"\n")
+        for part in ended:
+            self.line += part
+            if len(self.line) <= MAX_LINE:
+                self.hear(bytes(self.line))
+            else:
+                self.steps_cut = True
+            self.line.clear()
+        # One byte over the limit is enough to know that the line is too long.
+        self.line += rest[:MAX_LINE + 1 - len(self.line)]
+
+    def hear(self, line):
+        try:
+            event = json.loads(line)
+            kind, text = event["type"], event.get("text", "")
+            if not isinstance(kind, str) or not isinstance(text, str):
+                raise ValueError("bad runner event")
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            self.steps_cut = True
+            return
+        if kind == "deadline":
+            self.late = True
+        if kind in self.counts:
+            self.counts[kind] += 1
+        if kind not in ("text", "tool", "refused", "error"):
+            return
+        if kind == "text":
+            self.answer = plain(text, MAX_ANSWER)[0]
+        if kind == "error":
+            self.error = plain(text, MAX_ERROR)[0]
+        if len(self.steps) == MAX_STEPS:
+            # The start says what was planned and the end why it stopped: the middle goes.
+            del self.steps[MAX_STEPS // 4]
+            self.steps_cut = True
+        self.steps.append({
+            "at": round(time.monotonic() - self.begun, 1), "kind": kind, "text": plain(text, MAX_STEP)[0],
+        })
+
+    def report(self):
+        return {
+            "questions": self.counts["question"], "refusals": self.counts["refused"],
+            "stops": self.counts["stop"] + self.late,
+            "answer": self.answer, "steps": self.steps, "steps_cut": self.steps_cut, "error": self.error,
+        }
+
+
+class CheckOutput:
+    """The end of what a check prints, and the cases of its TAP lines that are not nested."""
+
+    def __init__(self):
+        self.end = bytearray()
+        self.line = bytearray()
+        self.cut = False
+        self.cases = []
+
+    def __call__(self, data):
+        self.end += data
+        if len(self.end) > 8 * MAX_CHECK_OUTPUT:
+            del self.end[:-4 * MAX_CHECK_OUTPUT]
+            self.cut = True
+        *ended, rest = data.split(b"\n")
+        for part in ended:
+            self.line += part[:MAX_STEP - len(self.line)]
+            case = CASE.fullmatch(self.line.rstrip(b"\r"))
+            if case and len(self.cases) < MAX_CASES:
+                name = re.sub(r"\\([\\#])", r"\1", case[2].decode(errors="replace"))
+                self.cases.append({
+                    "name": plain(name, MAX_CASE)[0],
+                    "passed": case[1] is None and (case[3] or b"").upper() != b"SKIP",
+                })
+            self.line.clear()
+        self.line += rest[:MAX_STEP - len(self.line)]
+
+    def report(self):
+        text, cut = plain(self.end.decode(errors="replace").replace("\r\n", "\n"), MAX_CHECK_OUTPUT, end=True)
+        return {"output": text, "output_cut": self.cut or cut, "cases": self.cases}
+
+
+class Start:
+    """The first bytes of a phase's output."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.data = bytearray()
+
+    def __call__(self, data):
+        self.data += data[:self.limit - len(self.data)]
 
 
 def env(agent):
@@ -177,7 +324,7 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
         BWRAP, "--unshare-all", "--unshare-user", "--new-session", "--die-with-parent", "--as-pid-1",
         "--cap-drop", "ALL", "--clearenv", "--proc", "/proc", "--dev", "/dev",
         "--perms", "1777", "--tmpfs", "/tmp", "--symlink", "/tmp", "/var/tmp",
-        "--bind" if agent else "--ro-bind", str(workspace), WORKSPACE,
+        "--bind", str(workspace), WORKSPACE,
         "--chdir", WORKSPACE,
     ]
     if agent:
@@ -185,12 +332,14 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
         args += ["--ro-bind", str(CLI), "/opt/holt/agent-cli"]
         for path in ("/etc/ssl/certs", GUARD):
             args += ["--ro-bind", str(path), str(path)]
-        if tool == "codex":
-            args += ["--ro-bind", str(CODEX_POLICY), str(CODEX_POLICY),
-                     "--ro-bind", str(CODEX_POLICY), "/etc/codex"]
-        elif tool == "gemini":
-            args += ["--ro-bind", str(GEMINI_POLICY), str(GEMINI_POLICY)]
+        if tool == "gemini":
+            args += ["--ro-bind", str(GEMINI_POLICY), GEMINI_GUARD,
+                     "--ro-bind", str(GEMINI_POLICY / "hooks.json"), str(HOME / ".gemini/config/hooks.json")]
         else:
+            args += ["--ro-bind", str(CODEX_POLICY), RUNNER_GUARD]
+        if tool == "codex":
+            args += ["--ro-bind", str(CODEX_REQUIREMENTS), "/etc/codex"]
+        if tool == "claude":
             for path in (CLAUDE_SETTINGS, LIBEXEC / "holt-hook"):
                 args += ["--ro-bind", str(path), str(path)]
         for name in ("hosts", "resolv.conf"):
@@ -249,6 +398,12 @@ def jwt_expiry(token):
     return json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["exp"]
 
 
+def lasting(expires, seconds):
+    left = expires - time.time()
+    if not seconds + LOGIN_MARGIN < left < float("inf"):
+        raise LoginUnavailable("login_too_close_to_expiry", max(0, min(int(left), 30 * 86400)) if left == left else 0)
+
+
 def access_login(tool, seconds):
     """Keep the real rotating grant outside the sandbox, including on an early 401."""
     try:
@@ -280,74 +435,52 @@ def access_login(tool, seconds):
         raise LoginUnavailable("login_unavailable") from None
     if not safe_text(token, 64 * 1024) or not token or type(expires) not in (float, int):
         raise LoginUnavailable("login_unavailable")
-    if not time.time() + seconds + LOGIN_MARGIN < expires < float("inf"):
-        raise LoginUnavailable("login_too_close_to_expiry")
-    return login
+    lasting(expires, seconds)
+    return {f".{tool}/{'.credentials.json' if tool == 'claude' else 'auth.json'}": login}
 
 
-GEMINI_REFRESH_KEYS = frozenset({"refresh_token", "refreshToken", "refresh-token"})
+GEMINI_ACCESS_KEYS = ("access_token", "accessToken")
 GEMINI_EXPIRY_KEYS = ("expiry_date", "expires_at", "expiresAt", "exp")
 
 
-def _sanitize_gemini_value(value, seconds, found_expiry):
-    """Strip refresh tokens recursively from JSON auth payloads and record earliest expiry."""
+def without_refresh(value, expiries):
+    """A login's JSON without refresh tokens. Adds when each access token in it ends to `expiries`."""
     if isinstance(value, list):
-        return [_sanitize_gemini_value(item, seconds, found_expiry) for item in value]
+        return [without_refresh(item, expiries) for item in value]
     if not isinstance(value, dict):
         return value
-    cleaned = {}
-    for key, val in value.items():
-        if key in GEMINI_REFRESH_KEYS:
-            cleaned[key] = None
-            continue
-        if key in GEMINI_EXPIRY_KEYS and type(val) in (int, float):
-            exp = val / 1000 if val > 10_000_000_000 else val
-            if exp > 0:
-                found_expiry.append(exp)
-        cleaned[key] = _sanitize_gemini_value(val, seconds, found_expiry)
-    return cleaned
+    if any(key in value for key in GEMINI_ACCESS_KEYS):
+        ends = [value[key] for key in GEMINI_EXPIRY_KEYS if type(value.get(key)) in (int, float)]
+        if not ends:
+            raise ValueError("an access token without an end")
+        expiries += [end / 1000 if end > 10_000_000_000 else end for end in ends]
+    return {
+        key: None if re.sub(r"[^a-z]", "", key.lower()) == "refreshtoken" else without_refresh(item, expiries)
+        for key, item in value.items()
+    }
 
 
-def _copy_gemini_tree(src_root, dst_root, seconds):
-    """Copy a Gemini config subtree safely, stripping refresh tokens from JSON files."""
-    copied_any = False
-    found_expiry = []
-    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
-        rel_dir = Path(dirpath).relative_to(src_root)
-        # Never traverse symlinked directories.
-        dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
-        out_dir = dst_root / rel_dir
-        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for name in filenames:
-            src_path = Path(dirpath) / name
-            try:
-                fd = os.open(src_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            except OSError:
-                continue
-            with os.fdopen(fd, "rb") as handle:
-                info = os.fstat(handle.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-                    raise LoginUnavailable("login_unavailable")
-                raw = handle.read(1024 * 1024 + 1)
-            if len(raw) > 1024 * 1024:
-                raise LoginUnavailable("login_unavailable")
-            out_path = out_dir / name
-            if name.endswith(".json") or raw.lstrip().startswith((b"{", b"[")):
-                try:
-                    parsed = json.loads(raw)
-                except ValueError:
-                    data = raw
-                else:
-                    sanitized = _sanitize_gemini_value(parsed, seconds, found_expiry)
-                    data = json.dumps(sanitized).encode()
-            else:
-                data = raw
-            with os.fdopen(os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
-                out.write(data)
-            copied_any = True
-    if found_expiry and not all(time.time() + seconds + LOGIN_MARGIN < exp < float("inf") for exp in found_expiry):
-        raise LoginUnavailable("login_too_close_to_expiry")
-    return copied_any
+def gemini_login(seconds):
+    """The JSON files right in the folders `agy` keeps its login and settings in: no history, no
+    hooks and MCP servers of the owner, and nothing whose refresh token could not be found."""
+    root = LOGIN_HOME / ".gemini"
+    files, expiries = {}, []
+    try:
+        for folder in (root, *(root / name for name in ("antigravity", "antigravity-cli", "config"))):
+            for path in sorted(folder.glob("*.json")) if folder.is_dir() and not folder.is_symlink() else ():
+                if path.name not in ("hooks.json", "mcp_config.json"):
+                    data = without_refresh(read_login(folder, path.name), expiries)
+                    files[str(path.relative_to(LOGIN_HOME))] = data
+        if not expiries:
+            raise ValueError("no login")
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise LoginUnavailable("login_unavailable") from None
+    lasting(min(expiries), seconds)
+    return files
+
+
+def login_files(tool, seconds):
+    return gemini_login(seconds) if tool == "gemini" else access_login(tool, seconds)
 
 
 def prepare_home(home, msg):
@@ -355,44 +488,10 @@ def prepare_home(home, msg):
     home.mkdir(mode=0o700)
     config = home / f".{tool}"
     config.mkdir(mode=0o700)
-    if tool == "gemini":
-        source_dir = LOGIN_HOME / ".gemini"
-        if not source_dir.is_dir():
-            raise LoginUnavailable("login_unavailable")
-        copied = False
-        for sub in ("antigravity", "antigravity-cli", "config"):
-            src = source_dir / sub
-            if src.is_dir() and not src.is_symlink():
-                if _copy_gemini_tree(src, config / sub, msg["seconds"]):
-                    copied = True
-        oauth_file = source_dir / "oauth_creds.json"
-        if oauth_file.exists() and not oauth_file.is_symlink():
-            data = read_login(source_dir, "oauth_creds.json")
-            found_expiry = []
-            sanitized = _sanitize_gemini_value(data, msg["seconds"], found_expiry)
-            if found_expiry and not all(
-                time.time() + msg["seconds"] + LOGIN_MARGIN < exp < float("inf")
-                for exp in found_expiry
-            ):
-                raise LoginUnavailable("login_too_close_to_expiry")
-            with os.fdopen(
-                os.open(config / "oauth_creds.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
-                "w",
-            ) as out:
-                json.dump(sanitized, out)
-            copied = True
-        if not copied:
-            raise LoginUnavailable("login_unavailable")
-        (config / "holt-usage").mkdir(mode=0o700, exist_ok=True)
-        skills = home / ".agents/skills"
-        for file in msg["skills"]:
-            path = skills / file["path"]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(file["content"])
-        return
-    login = access_login(tool, msg["seconds"])
+    login = login_files(tool, msg["seconds"])
+    skills = home / ".agents/skills"
     if tool == "claude":
-        login_file = config / ".credentials.json"
+        skills = config / "skills"
         # Keep the OAuth profile metadata, omitting all project and MCP state.
         with contextlib.suppress(FileNotFoundError):
             original = read_login(LOGIN_HOME, ".claude.json")
@@ -405,13 +504,16 @@ def prepare_home(home, msg):
         }
         if agents:
             (config / "arena-agents.json").write_text(json.dumps(agents))
-        skills = config / "skills"
-    else:
-        login_file = config / "auth.json"
+    elif tool == "codex":
         (config / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
-        skills = home / ".agents/skills"
-    with os.fdopen(os.open(login_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-        json.dump(login, out)
+    else:
+        (config / "holt-usage").mkdir(mode=0o700)
+        (config / "config").mkdir(mode=0o700)
+    for name, data in login.items():
+        path = home / name
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+            json.dump(data, out)
     for file in msg["skills"]:
         path = skills / file["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -425,12 +527,20 @@ def terminate(proc, pidfd):
         with contextlib.suppress(ProcessLookupError):
             signal.pidfd_send_signal(pidfd, signal.SIGKILL)
     elif proc.poll() is None:
+        # A child that was not reported yet can outlive bwrap. A stopped bwrap makes no more of
+        # them and reaps none, so these process ids are its own.
+        proc.send_signal(signal.SIGSTOP)
+        os.waitid(os.P_PID, proc.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+        with contextlib.suppress(OSError):
+            for child in Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text().split():
+                os.kill(int(child), signal.SIGKILL)
         proc.kill()
     proc.wait()
 
 
-def phase(conn, command, seconds, *, payload=None, notify=None):
-    """Returns (sandbox started, deadline, exit code). No command output escapes."""
+def phase(conn, command, seconds, *, payload=None, output=None, errors=False):
+    """Returns (sandbox started, deadline, exit code). `output` gets what the program prints, with
+    `errors` also what it prints to standard error; it is what bounds it."""
     args, program = command
     with contextlib.ExitStack() as stack, selectors.DefaultSelector() as sel:
         sel.register(conn, selectors.EVENT_READ, "client")
@@ -448,16 +558,14 @@ def phase(conn, command, seconds, *, payload=None, notify=None):
         try:
             proc = subprocess.Popen(
                 [*args, "--json-status-fd", str(status_w), "--block-fd", str(gate_r), "--", *program],
-                env={}, stdin=stdin, stdout=subprocess.PIPE if notify else subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, pass_fds=(status_w, gate_r),
+                env={}, stdin=stdin, stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT if errors else subprocess.DEVNULL, pass_fds=(status_w, gate_r),
             )
         finally:
             os.close(status_w)
             os.close(gate_r)
         pidfd = None
         records = bytearray()
-        output = bytearray()
-        events = 0
         code = None
         end = time.monotonic() + seconds
         try:
@@ -471,31 +579,18 @@ def phase(conn, command, seconds, *, payload=None, notify=None):
                 for key, _ in sel.select(left):
                     if key.data == "client":
                         raise Disconnected
-                    data = os.read(key.fd, 4096)
+                    data = os.read(key.fd, 65536)
                     if not data:
                         sel.unregister(key.fileobj)
                         continue
-                    buffer = records if key.data == "status" else output
-                    buffer.extend(data)
-                    while b"\n" in buffer:
-                        idx = buffer.index(b"\n")
-                        line = bytes(buffer[:idx])
-                        del buffer[:idx + 1]
-                        if key.data == "output":
-                            events += 1
-                            if events > 4096:
-                                raise ValueError("too many run events")
-                            remaining = end - time.monotonic()
-                            if remaining <= 0:
-                                return pidfd is not None, True, None
-                            previous = conn.gettimeout()
-                            try:
-                                conn.settimeout(min(previous or remaining, remaining))
-                                notify(line)
-                            finally:
-                                conn.settimeout(previous)
-                            continue
-                        record = json.loads(line)
+                    if key.data == "output":
+                        output(data)
+                        continue
+                    records.extend(data)
+                    while b"\n" in records:
+                        idx = records.index(b"\n")
+                        record = json.loads(records[:idx])
+                        del records[:idx + 1]
                         if "child-pid" in record:
                             pid = record["child-pid"]
                             child = os.pidfd_open(pid)
@@ -513,7 +608,7 @@ def phase(conn, command, seconds, *, payload=None, notify=None):
                             gate.close()
                         elif "exit-code" in record:
                             code = record["exit-code"]
-                    if len(buffer) > 4096:
+                    if len(records) > 4096:
                         raise ValueError("phase output exceeded limit")
             proc.wait()
             return code is not None, False, code
@@ -543,6 +638,101 @@ def pinned_stage(session):
             os.close(folder)
             raise
         return folder
+
+
+def tree(root):
+    """The files and links below `root` by path, without git's own folders, and whether it is all."""
+    found = {}
+    for folder, folders, names in os.walk(os.fsencode(root)):
+        folders[:] = [name for name in folders if name.lower() != b".git"]
+        links = [name for name in folders if os.path.islink(os.path.join(folder, name))]
+        for name in (*names, *links):
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+            if name.lower() != b".git" and (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                found[os.path.relpath(path, os.fsencode(root))] = (path, info)
+            if len(found) >= DIFF_ENTRIES:
+                return found, False
+    return found, True
+
+
+def blob(entry):
+    """(git's mode, content) of a file. NUL makes git name a file it does not show."""
+    if entry is None:
+        return None
+    path, info = entry
+    if stat.S_ISLNK(info.st_mode):
+        return b"120000", os.readlink(path)
+    mode = b"100755" if info.st_mode & 0o100 else b"100644"
+    try:
+        with open(path, "rb") as handle:
+            if info.st_size > DIFF_FILE_BYTES:
+                return mode, b"\0" + hashlib.file_digest(handle, "sha256").digest()
+            return mode, handle.read()
+    except OSError:
+        return mode, b"\0unreadable"
+
+
+def write_diff(start="/start", work=WORKSPACE, repo="/tmp/repo"):
+    """Run in a sandbox of its own: prints the size of the changes as JSON, then the diff.
+
+    The agent's repository, attributes and settings are never read: both trees go into a new
+    repository, without what the starting point itself ignores."""
+    git = ["git", "-c", "core.protectNTFS=false", f"--git-dir={repo}"]
+    subprocess.run([*git, "init", "--quiet", "--bare"], check=True)
+    (before, _), (after, whole) = tree(start), tree(work)
+    ignored = subprocess.run(
+        [*git, f"--work-tree={start}", "check-ignore", "--no-index", "--stdin", "-z"],
+        input=b"\0".join(path for path in after if path not in before), stdout=subprocess.PIPE, check=False,
+    ).stdout.split(b"\0")
+    for path in ignored:
+        after.pop(path, None)
+    streams = [[b"commit refs/heads/%s\ncommitter a <a> 0 +0000\ndata 0\n" % name] for name in (b"a", b"b")]
+    files = size = 0
+    for path in sorted({*before, *after}):
+        blobs = blob(before.get(path)), blob(after.get(path))
+        if blobs[0] == blobs[1]:
+            continue
+        size += sum(len(content) for _, content in filter(None, blobs))
+        if files == DIFF_FILES or size > DIFF_BYTES:
+            whole = False
+            break
+        files += 1
+        name = b"".join(b"\\%03o" % byte for byte in path)
+        for stream, entry in zip(streams, blobs):
+            if entry is not None:
+                stream.append(b'M %s inline "%s"\ndata %d\n%s\n' % (entry[0], name, len(entry[1]), entry[1]))
+    subprocess.run([*git, "fast-import", "--quiet"], input=b"".join(sum(streams, [])), check=True)
+    diff = [*git, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
+    counts = subprocess.run([*diff, "--numstat", "a", "b", "--"], stdout=subprocess.PIPE, check=True).stdout
+    added, removed = (
+        sum(int(line.split(b"\t")[at]) for line in counts.splitlines() if line[:1] != b"-") for at in (0, 1)
+    )
+    changes = {"files": files, "added": added, "removed": removed} if whole else None
+    print(json.dumps({"changes": changes, "whole": whole}), flush=True)
+    subprocess.run([*diff, "a", "b", "--"], check=True)
+
+
+def read_changes(conn, folder, base):
+    """The diff of a run whose agent has ended. A run counts without it."""
+    nothing = {"diff": "", "diff_cut": False, "changes": None}
+    try:
+        start = base / "start"
+        shutil.copytree(f"/proc/self/fd/{folder}/starter", start, symlinks=True)
+        args, program = sandbox(base / "workspace", ["/usr/bin/python3", "-I", "/run/diff.py", "--diff"])
+        args += ["--remount-ro", WORKSPACE, "--ro-bind", str(start), "/start", "--ro-bind", __file__, "/run/diff.py"]
+        output = Start(4 * MAX_DIFF)
+        _, _, code = phase(conn, (args, program), DIFF_SECONDS, output=output)
+        head, _, diff = output.data.partition(b"\n")
+        if code != 0:
+            return nothing
+        sizes = json.loads(head)
+        text, cut = plain(diff.decode(errors="replace"), MAX_DIFF)
+        cut = cut or not sizes["whole"] or len(output.data) == output.limit
+        return {"diff": text, "diff_cut": cut, "changes": sizes["changes"]}
+    except (OSError, ValueError, KeyError, shutil.Error) as error:
+        print(f"no diff of a run: {type(error).__name__}", file=sys.stderr, flush=True)
+        return nothing
 
 
 def copy_tests(folder, workspace):
@@ -646,34 +836,38 @@ def run_workspace(conn, session, folder, base, msg):
     )
     logs.mkdir(mode=0o700)
 
-    def notify(line):
-        if line not in (b"question", b"stop"):
-            raise ValueError("bad runner event")
-        reply(conn, line.decode())
-
-    payload = {key: msg[key] for key in ("tool", "model", "effort", "instructions", "prompt")}
+    payload = {key: msg[key] for key in ("tool", "model", "effort", "instructions", "prompt", "seconds")}
     payload["helpers"] = bool(msg["helpers"])
     payload["session_id"] = session
+    story = Story()
     started, timeout, code = phase(
         conn,
         sandbox(workspace, [NODE, str(LIBEXEC / "arena-runner.mjs")],
                 home=home, logs=logs, tool=msg["tool"]),
-        msg["seconds"], payload=payload, notify=notify,
+        msg["seconds"] + STOP_SECONDS, payload=payload, output=story,
     )
     if not started:
         return {"type": "failed", "reason": "sandbox_unavailable"}
-    if not timeout and code != 0:
-        return {"type": "failed", "reason": "agent_failed"}
-    if timeout:
-        notify(b"stop")
-    reply(conn, "timed_out" if timeout else "finished")
-    check, seconds = check_request(request(conn, 256 * 1024))
-    if not copy_tests(folder, workspace):
-        return {"type": "failed", "reason": "hidden_tests"}
-    started, timeout, code = phase(conn, sandbox(workspace, check), seconds)
+    story.late |= timeout
+    report = {**story.report(), **read_changes(conn, folder, base)}
+    if not story.late and code != 0:
+        limited = story.error is not None and LIMIT.search(story.error)
+        return {"type": "failed", "reason": "usage_limit" if limited else "agent_failed", **report}
+    reply(conn, "timed_out" if story.late else "finished", **report)
+    check, seconds, hidden = check_request(request(conn, 256 * 1024))
+    args, program = sandbox(workspace, check)
+    if hidden:
+        if not copy_tests(folder, workspace):
+            return {"type": "failed", "reason": "hidden_tests"}
+        # The check may write where it runs, but not over the hidden tests.
+        for name in tree(f"/proc/self/fd/{folder}/hidden")[0]:
+            name = os.fsdecode(name)
+            args += ["--ro-bind", str(workspace / name), f"{WORKSPACE}/{name}"]
+    output = CheckOutput()
+    started, timeout, code = phase(conn, (args, program), seconds, output=output, errors=True)
     if not started:
         return {"type": "failed", "reason": "sandbox_unavailable"}
-    return {"type": "check", "code": None if timeout else code}
+    return {"type": "check", "code": None if timeout else code, **output.report()}
 
 
 def handle(conn, session):
@@ -702,21 +896,17 @@ def handle(conn, session):
         conn.close()
 
 
-def check_sandbox():
-    """Whether this service can start the sandboxes of a run and of its grading."""
+def check_sandbox(names=(*TOOLS, "grading")):
+    """Whether this service can start these sandboxes: that of a tool, and that of the grading."""
     with tempfile.TemporaryDirectory(prefix="holt-arena-", dir=SCRATCH) as base:
         workspace, home, logs = (Path(base) / name for name in ("workspace", "home", "logs"))
         for path in (workspace, home, logs):
             path.mkdir()
-        program = [NODE, "-e", PROBE]
-        for name, command in (
-            ("claude", sandbox(workspace, program, home=home, logs=logs, tool="claude")),
-            ("codex", sandbox(workspace, program, home=home, logs=logs, tool="codex")),
-            ("gemini", sandbox(workspace, program, home=home, logs=logs, tool="gemini")),
-            ("grading", sandbox(workspace, program)),
-        ):
+        for name in names:
+            tool = {} if name == "grading" else {"home": home, "logs": logs, "tool": name}
+            args, program = sandbox(workspace, [NODE, "-e", PROBE, name], **tool)
             result = subprocess.run(
-                [*command[0], "--", *command[1]], env={}, stdin=subprocess.DEVNULL,
+                [*args, "--", *program], env={}, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10, check=False,
             )
             if result.returncode:
@@ -724,6 +914,18 @@ def check_sandbox():
                 print(f"the {name} sandbox failed: {error or result.returncode}", file=sys.stderr, flush=True)
                 return False
     return True
+
+
+def readiness(tool, seconds):
+    """Whether a run of `tool` could start now: a fixed code, and how long the login still lasts."""
+    if not check_sandbox((tool, "grading")):
+        return {"type": "not_ready", "reason": "sandbox_unavailable"}
+    try:
+        login_files(tool, seconds)
+    except LoginUnavailable as error:
+        left = {} if error.left is None else {"seconds": error.left}
+        return {"type": "not_ready", "reason": str(error), **left}
+    return {"type": "ready"}
 
 
 def serve(conn):
@@ -739,6 +941,12 @@ def serve(conn):
         msg = json.loads(header)
         if msg == {"check_sandbox": True}:
             reply(conn, "ready" if check_sandbox() else "failed")
+        elif (
+            isinstance(msg, dict) and set(msg) == {"ready", "seconds"} and msg["ready"] in TOOLS
+            and type(msg["seconds"]) == int and 30 <= msg["seconds"] <= 7200
+        ):
+            answer = readiness(msg["ready"], msg["seconds"])
+            reply(conn, answer.pop("type"), **answer)
         elif isinstance(msg, dict) and set(msg) == {"session_id"} and safe_text(msg["session_id"], 64):
             handle(conn, msg["session_id"])
         else:
@@ -768,4 +976,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    write_diff() if sys.argv[1:] == ["--diff"] else main()
