@@ -154,7 +154,7 @@ For Gemini the broker copies only the JSON files directly in `~/.gemini`, `antig
 - The steps: the agent's messages, its tool calls with their main argument, refusals and errors, each with the seconds since the start. Of more than 400 the middle ones go.
 - The agent's last message, the error a broken run ended with, and what the check printed.
 
-**The check.** When the run's PID namespace has ended, Holt stages the hidden tests and the broker installs them with `copyHiddenTests`. Grading starts in a fresh namespace with a clean home and temporary directory, and no network, CLI login, or run logs. The check may write in the workspace, which is thrown away, but not over the hidden tests. Check commands resolve from `/usr/bin` and receive a fixed environment with Git hooks and fsmonitor disabled. Checks have up to 60 seconds. The end of the output is kept, and the cases are read from its top-level TAP lines (`ok 1 - name`). A skipped or TODO test is not a passed one, and the line Node prints for a file that ran no test, which names the file, is no case. The verdict is the exit status only when the task has no `cases`. Write check code with the assumption that any candidate code imported into its process shares that process's authority. A task without `check_command` is not graded.
+**The check.** When the run's PID namespace has ended, Holt stages the hidden tests and the broker installs them with `copyHiddenTests`. Grading starts in a fresh namespace with a clean home and temporary directory, and no network, CLI login, or run logs. The check may write in the workspace, which is thrown away, but not over the hidden tests. Check commands resolve from `/usr/bin` and receive a fixed environment with Git hooks and fsmonitor disabled. Checks have up to 60 seconds. The end of the output is kept, and the cases are read from its top-level TAP lines (`ok 1 - name`). A skipped or TODO test is not a passed one, and the line Node prints for a file that ran no test, which names the file, is no case. A run passes when the exit status is 0 and every one of the task's `cases` passed. Write check code with the assumption that any candidate code imported into its process shares that process's authority. A task without `check_command` is not graded.
 
 **Failure codes.** `usage_limit`, `login_unavailable`, `login_too_close_to_expiry`, `sandbox_unavailable`, `agent_failed` (the tool broke; the evidence has its message), `hidden_tests`, `check_failed`, `start_failed`, `task_permissions`, `unavailable`, `overdue` (the broker did not answer in time), `cleanup_failed` and `aborted`.
 
@@ -267,8 +267,8 @@ A match runs one task version with one or more recipe versions for `N` repeats (
 under `excluded`.
 
 **The score** of a run is the share of the task's `cases` that its check reported as passed, and
-it passes with all of them. The exit status has no say there: code that ends the test program
-early reports nothing and scores 0. A task without `cases` scores 1 or 0 by the exit status. A
+it passes with all of them and an exit status of 0. The status alone is not enough: code that
+ends the test program early reports nothing and scores 0. A task without `cases` scores 1 or 0 by the exit status. A
 run out of time never passes, but scores what it finished. The count travels apart from the
 evidence, so a run scores the same when that cannot be kept.
 

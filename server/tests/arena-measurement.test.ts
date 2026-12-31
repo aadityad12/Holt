@@ -124,7 +124,7 @@ describe("what a run is recorded as", () => {
 
   it.each([
     ["a check that passed without its cases", 1, true, false, 1],
-    ["every case and a check that failed", 2, false, true, 2],
+    ["every case and a check that failed", 2, false, false, 2],
     ["more cases than the task counts", 3, true, true, 2],
     ["a check that failed before any case", 0, false, false, 0],
     ["a passed check that reports no case", 0, true, false, 0],

@@ -1302,7 +1302,7 @@ export class ArenaService {
     return {
       failure: result.outcome === "failed" ? sanitizeFailureCode(result.failure) : null,
       // Code that ends the test program early must not pass by an exit code of 0.
-      check_passed: passed === null ? (check?.passed ?? null) : passed === total,
+      check_passed: check && check.passed && passed === total,
       check_exit_code: check?.exitCode ?? null,
       cases_passed: passed,
       cases_total: total,
