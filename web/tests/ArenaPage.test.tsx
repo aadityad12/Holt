@@ -8,7 +8,6 @@ import { ARENA_POLL_MS } from "../src/arena/common.js";
 import { ESTIMATE_DELAY_MS } from "../src/arena/NewMatch.js";
 import {
   answers,
-  BALLOT,
   BROKEN,
   estimate,
   evidence,
@@ -26,12 +25,12 @@ import {
   summary,
   TASKS,
   unfinished,
-  VOTED,
+  UNCHECKED,
 } from "./fixtures/arena.js";
 
 type Answer = unknown | ((body: unknown) => Response | Promise<Response>);
 
-const IDLE = [VOTED, BROKEN, FINISHED];
+const IDLE = [UNCHECKED, BROKEN, FINISHED];
 const ESTIMATE = "POST /api/arena/estimate";
 const START = "POST /api/arena/matches";
 const MATCHES = "GET /api/arena/matches";
@@ -138,7 +137,7 @@ describe("Arena results", () => {
     expect(href("See the task")).toBe("/arena/tasks/s-env-template");
     fireEvent.change(filter, { target: { value: `s-log-rollup@${hash("b")}` } });
     expect(screen.getByText(/2 broken runs do not count/)).toBeTruthy();
-    // Nothing to draw where only votes judge.
+    // Nothing to draw where nothing is graded.
     fireEvent.change(filter, { target: { value: `own-settings-page@${hash("e")}` } });
     expect(screen.queryByRole("figure")).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "Result" })).toBeNull();
@@ -300,7 +299,7 @@ describe("Arena tasks", () => {
     type("Title", " Fix the header ");
     refused("Say what to do.");
     type(/^What to do/, "Make it smaller.");
-    refused("Give the command that must succeed, or choose your own votes.");
+    refused("Give the command that must succeed, or choose to compare the results yourself.");
     type("Command", 'npm "test');
     refused("The command has a quote that is not closed.");
     type("Command", `node ${"x ".repeat(32)}`);
@@ -338,7 +337,7 @@ describe("Arena tasks", () => {
     await screen.findByRole("button", { name: "Save task" });
     type("Title", "Fix the header");
     type(/^What to do/, "Make it smaller.");
-    fireEvent.click(screen.getByRole("radio", { name: /Only my own votes/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Compare the results myself/ }));
     server.set(CREATE, refuse(400, { error: "invalid", message: "This project has no commit." }));
     press("Save task");
     expect(await screen.findByText("This project has no commit.")).toBeTruthy();
@@ -625,7 +624,6 @@ describe("Arena match page", () => {
     expect(href("Add runs of GPT-6.3 Astra")).toBe(
       "/arena/new?task=s-env-template&setup=codex%401&repeats=3",
     );
-    expect(screen.queryByRole("link", { name: /Compare blind/ })).toBeNull();
   });
 
   it("names a winner only by all runs of the task", async () => {
@@ -639,8 +637,8 @@ describe("Arena match page", () => {
   });
 
   it("shows a run out of time that no test judged without a cross or a score", async () => {
-    const [one, ...others] = VOTED.runs;
-    const late = { ...VOTED, runs: [{ ...one!, status: "timed_out" as const }, ...others] };
+    const [one, ...others] = UNCHECKED.runs;
+    const late = { ...UNCHECKED, runs: [{ ...one!, status: "timed_out" as const }, ...others] };
     serve({}, [late]);
     open(`/arena/${late.id}`);
     const cell = await screen.findByRole("link", { name: /Run 1.*Out of time/ });
@@ -1001,116 +999,6 @@ describe("Arena run page", () => {
     serve();
     open(`/arena/${FINISHED.id}/runs/run-x`);
     await heading("Run not found");
-  });
-});
-
-describe("a blind vote", () => {
-  const path = `/arena/${VOTED.id}/vote`;
-  const VOTE = `POST /api/arena/ballots/${BALLOT.ballot!.id}/vote`;
-  const names = /Opus|Sonnet|GPT|Gemini|opus-high|sonnet-team|run-4/;
-
-  it("tells nothing about the setups before the vote, and who was who after it", async () => {
-    const server = serve();
-    open(path);
-    await heading("Which result is better?");
-    expect(document.body.innerHTML).not.toMatch(names);
-    expect(document.title + place).not.toMatch(names);
-    // What was asked for is there, closed at first.
-    const told = (await screen.findByText("What they were told to do")).closest("details")!;
-    expect(told.open).toBe(false);
-    await waitFor(() => expect(told.textContent).toContain("prints its settings"));
-    expect(screen.getByText(/^Rewrite the settings page intro/)).toBeTruthy();
-    press("Answer");
-    expect(screen.getByText(/The tool now reads the file/)).toBeTruthy();
-    expect(document.body.innerHTML).not.toMatch(names);
-    expect(server.count(`${MATCHES}/${VOTED.id}`)).toBe(0);
-
-    fireEvent.keyDown(document.body, { key: "l", ctrlKey: true });
-    expect(document.activeElement).toBe(document.body);
-    // A letter only moves to the button, for a vote cannot be taken back.
-    fireEvent.keyDown(document.body, { key: "l" });
-    expect(document.activeElement).toBe(button("Left is better"));
-    expect(server.count(VOTE)).toBe(0);
-    fireEvent.click(document.activeElement!);
-    expect(await screen.findByText("You chose left.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Left: Sonnet 5.6 with a reviewer" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Right: Opus 5.6" })).toBeTruthy();
-    expect(server.bodies(VOTE)).toEqual([{ vote: "left" }]);
-    // One vote for a pair.
-    expect(screen.queryByRole("group", { name: "Your vote" })).toBeNull();
-
-    const next = { ...BALLOT.ballot!, id: `ballot-${"c".repeat(16)}` };
-    server.set(`${MATCHES}/${VOTED.id}/ballot`, { ballot: next, remaining: 1 });
-    press("Next pair");
-    expect(await screen.findByRole("button", { name: "Left is better" })).toBeTruthy();
-    expect(document.body.innerHTML).not.toMatch(names);
-    // A second Enter does not vote on a pair nobody has read.
-    expect(document.activeElement?.tagName).toBe("H1");
-  });
-
-  it("goes on without names while a result is in another open pair", async () => {
-    const BALLOTS = `${MATCHES}/${VOTED.id}/ballot`;
-    const server = serve({
-      [VOTE]: { vote: "left", left_run_id: null, right_run_id: null, remaining: 1 },
-    });
-    open(path);
-    const left = await screen.findByRole("button", { name: "Left is better" });
-    server.set(BALLOTS, refuse(500, {}));
-    fireEvent.click(left);
-    expect(
-      await screen.findByText(
-        "Your vote is saved. You see who made which after the last vote on these results.",
-      ),
-    ).toBeTruthy();
-    // The pair that was voted on cannot be voted on again, also when the next one does not come.
-    await waitFor(() => expect(server.count(BALLOTS)).toBe(2));
-    expect(screen.queryByRole("button", { name: "Left is better" })).toBeNull();
-    server.set(BALLOTS, {
-      ballot: { ...BALLOT.ballot!, id: `ballot-${"c".repeat(16)}` },
-      remaining: 1,
-    });
-    press("Next pair");
-    expect(await screen.findByRole("button", { name: "Left is better" })).toBeTruthy();
-    expect(screen.getByText(/^Your vote is saved/)).toBeTruthy();
-    expect(server.count(`${MATCHES}/${VOTED.id}`)).toBe(0);
-    expect(document.body.innerHTML).not.toMatch(names);
-  });
-
-  it("says that a vote is saved when it cannot load who was who", async () => {
-    const server = serve({ [`${MATCHES}/${VOTED.id}`]: refuse(500, {}) });
-    open(path);
-    fireEvent.click(await screen.findByRole("button", { name: /Left is better/ }));
-    expect(
-      await screen.findByText("Your vote is saved. Holt could not load which setups these were."),
-    ).toBeTruthy();
-    // The next pair is asked for, not the same one again.
-    await waitFor(() => expect(server.count(`${MATCHES}/${VOTED.id}/ballot`)).toBe(2));
-  });
-
-  it("does not show the text of a newer version of the task as the one they got", async () => {
-    const own = { ...TASKS[4]!, version: hash("f") };
-    serve({
-      "GET /api/arena/tasks/own-settings-page": { task: own, instructions: "New text", files: [] },
-    });
-    open(path);
-    expect(await screen.findByText(/^The task has changed since this match/)).toBeTruthy();
-    expect(screen.queryByText("New text")).toBeNull();
-  });
-
-  it("stays blind when the vote could not be saved", async () => {
-    serve({ [VOTE]: refuse(500, {}) });
-    open(path);
-    fireEvent.click(await screen.findByRole("button", { name: "About the same" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Unable to save your vote.");
-    expect(document.body.innerHTML).not.toMatch(names);
-    expect(button("Left is better").disabled).toBe(false);
-  });
-
-  it("ends when no pair is left", async () => {
-    serve({ [`${MATCHES}/${VOTED.id}/ballot`]: { ballot: null, remaining: 0 } });
-    open(path);
-    await heading("Nothing left to vote on");
-    expect(href("See the match")).toBe(`/arena/${VOTED.id}`);
   });
 });
 

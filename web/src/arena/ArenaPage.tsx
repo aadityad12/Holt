@@ -28,7 +28,6 @@ import { RunPage } from "./RunPage.js";
 import { EditSetup, NewSetup } from "./SetupEditor.js";
 import { SetupsPage } from "./SetupsPage.js";
 import { TaskPage, TasksPage } from "./TasksPage.js";
-import { VotePage } from "./VotePage.js";
 import "../styles/arena.css";
 
 /** What every Arena page has at hand. */
@@ -143,7 +142,6 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
         <Route path="setups/:id" element={<EditSetup {...props} />} />
         <Route path=":id" element={<MatchPage {...props} />} />
         <Route path=":id/runs/:runId" element={<RunPage {...props} />} />
-        <Route path=":id/vote" element={<VotePage {...props} />} />
         <Route
           path="*"
           element={

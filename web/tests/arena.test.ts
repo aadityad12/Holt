@@ -38,7 +38,7 @@ import {
   run,
   TASKS,
   unfinished,
-  VOTED,
+  UNCHECKED,
 } from "./fixtures/arena.js";
 
 /** What the results page says of one match, when the server names `better`. */
@@ -182,26 +182,12 @@ describe("what results say", () => {
     expect(say(many(0, 0)).rest).toBe("None of the tests passed.");
   });
 
-  it("speaks of runs where the check has no test cases, and of votes where there is no check", () => {
-    const votes = { comparisons: [], limits: results([]), tasks: 1, hasCases: false };
+  it("speaks of runs where the check has no test cases, and leaves the rest to the owner", () => {
+    const plainly = { comparisons: [], limits: results([]), tasks: 1, hasCases: false };
     const plain = [{ ...contendersOf(FINISHED, RECIPES)[0]!, score: 1 }];
-    expect(answerOf(plain, votes).lead).toBe("Opus 5.6 passed 100% of its runs at $1.40 a run.");
-    expect(say(VOTED).lead).toBe("Your blind votes decide this one.");
-    const rows = contendersOf(VOTED, RECIPES);
-    rows[0]!.votes = { won: 1, lost: 3, tied: 0 };
-    rows[1]!.votes = { won: 3, lost: 1, tied: 0 };
-    expect(answerOf(rows, votes).lead).toBe(
-      "You preferred Sonnet 5.6 with a reviewer in 3 of 4 blind votes, at $0.50 a run.",
-    );
-    rows[0]!.votes = rows[1]!.votes = { won: 1, lost: 1, tied: 0 };
-    expect(answerOf(rows, votes).lead).toBe(
-      "Your votes are even: Opus 5.6 and Sonnet 5.6 with a reviewer each won 1 of 2.",
-    );
-    rows[1]!.votes = { won: 2, lost: 2, tied: 0 };
-    expect(answerOf(rows, votes).lead).toBe(
-      "Your votes are even: Opus 5.6 won 1 of 2 and Sonnet 5.6 with a reviewer won 2 of 4.",
-    );
-    expect(answerOf([], votes).lead).toBe("No run has finished yet.");
+    expect(answerOf(plain, plainly).lead).toBe("Opus 5.6 passed 100% of its runs at $1.40 a run.");
+    expect(say(UNCHECKED).lead).toBe("Compare the results yourself.");
+    expect(answerOf([], plainly).lead).toBe("No run has finished yet.");
   });
 
   it("leaves broken runs out of a setup's numbers", () => {
@@ -242,11 +228,11 @@ describe("a run in words", () => {
       "Failed",
       "Failed the check in ",
     ],
-    [VOTED.runs[0]!, "Finished", "Finished in "],
+    [UNCHECKED.runs[0]!, "Finished", "Finished in "],
     [
-      { ...VOTED.runs[0]!, ...timedOut },
+      { ...UNCHECKED.runs[0]!, ...timedOut },
       "Out of time",
-      "Ran out of time after 5 min. No test judged what it left, so your votes do.",
+      "Ran out of time after 5 min. No test checks this task.",
     ],
     [
       unfinished("codex", 1, { status: "failed", failure: "login_unavailable" }),

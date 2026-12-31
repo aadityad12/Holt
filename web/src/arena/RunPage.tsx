@@ -71,8 +71,8 @@ export function runSentence(run: ArenaRunDto): string {
         : `Passed ${cases.passed} of ${plural(cases.total, "test case")}${spent}.`;
     case "ungraded":
       return run.status === "timed_out"
-        ? `Ran out of time${time.replace(" in ", " after ")}. No test judged what it left, so your votes do.`
-        : `Finished${spent}. No test checks this task, so your votes judge it.`;
+        ? `Ran out of time${time.replace(" in ", " after ")}. No test checks this task.`
+        : `Finished${spent}. No test checks this task.`;
     case "broken":
       return `This run broke and does not count. ${failureText(run.failure)}`;
     case "active":

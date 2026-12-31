@@ -312,7 +312,7 @@ function Results({ results, catalog }: { results: ArenaResultsResponse; catalog:
   );
 }
 
-/** A setup's result in a match; empty where only votes judge it or it may still come. */
+/** A setup's result in a match; empty where nothing grades it or it may still come. */
 function contenderText(
   entry: ArenaMatchSummaryDto["contenders"][number],
   { status }: ArenaMatchSummaryDto,
@@ -383,9 +383,6 @@ function MatchList({
                     </span>
                     {broken === 0 ? null : (
                       <span className="arena-broken">{plural(broken, "broken run")}</span>
-                    )}
-                    {match.votes_open === 0 ? null : (
-                      <span className="arena-quiet">{plural(match.votes_open, "vote")} open</span>
                     )}
                   </td>
                 </tr>

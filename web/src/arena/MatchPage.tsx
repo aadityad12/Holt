@@ -289,15 +289,10 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
           </h1>
           {running || stopping ? null : (
             <div className="arena-actions">
-              {match.votes_open === 0 ? null : (
-                <ArenaLink to={`/arena/${match.id}/vote`} className="btn-primary">
-                  Compare blind ({match.votes_open})
-                </ArenaLink>
-              )}
               {task === undefined ? null : (
                 <ArenaLink
                   to={newMatch(match.task_id, contenders, match.repeats)}
-                  className={match.votes_open === 0 ? "btn-primary" : "btn-secondary"}
+                  className="btn-primary"
                 >
                   Run again
                 </ArenaLink>
@@ -365,7 +360,7 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
           key="delete"
           label="Delete match"
           question="Delete this match?"
-          effect="Its runs, code and votes are deleted, and no longer count in the results."
+          effect="Its runs and code are deleted, and no longer count in the results."
           confirm="Yes, delete it"
           keep="Keep it"
           fallback="Unable to delete the match."

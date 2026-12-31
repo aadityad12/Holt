@@ -101,7 +101,7 @@ export function TasksPage({ catalog, onUnauthorized }: PageProps) {
                         {row === undefined ? (
                           <span className="arena-quiet">Not run yet</span>
                         ) : row.score === null ? (
-                          <span className="arena-quiet">Judged by your votes</span>
+                          <span className="arena-quiet">Not graded</span>
                         ) : (
                           <>
                             <strong>{formatRate(row.score)}</strong> {row.name}
@@ -121,7 +121,7 @@ export function TasksPage({ catalog, onUnauthorized }: PageProps) {
 
 function howJudged(task: ArenaTaskSummaryDto): string {
   if (!task.has_check) {
-    return "No test checks this. You compare the results without seeing which setup made them, and vote.";
+    return "No test checks this. You compare the results yourself.";
   }
   const tests =
     task.cases === null ? "a check" : `${plural(task.cases, "test case")} the setup never saw`;

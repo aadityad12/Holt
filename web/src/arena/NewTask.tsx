@@ -59,7 +59,7 @@ function problemText(
     case "check_command":
       if (words == null) return "The command has a quote that is not closed.";
       if (words.length === 0)
-        return "Give the command that must succeed, or choose your own votes.";
+        return "Give the command that must succeed, or choose to compare the results yourself.";
       return words.length > 32
         ? `The command has ${words.length} parts, and 32 are the most. Put it in a script of the project.`
         : "A part of the command is empty or too long.";
@@ -70,7 +70,7 @@ function problemText(
   }
 }
 
-type Judge = "command" | "votes";
+type Judge = "command" | "self";
 
 export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
   const navigate = useNavigate();
@@ -106,7 +106,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
 
   const save = (event: FormEvent) => {
     event.preventDefault();
-    const check = judge === "votes" ? null : splitCommand(command);
+    const check = judge === "self" ? null : splitCommand(command);
     const asked = {
       title: title.trim(),
       summary: summary.trim(),
@@ -117,7 +117,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
       start_at: startAt.trim(),
       instructions: instructions.trim(),
       check_command: check,
-      hidden_files: judge === "votes" ? [] : hidden.filter(({ path }) => path.trim() !== ""),
+      hidden_files: judge === "self" ? [] : hidden.filter(({ path }) => path.trim() !== ""),
     };
     const request = arenaCreateTaskRequestSchema.safeParse(asked);
     if (!request.success) {
@@ -278,7 +278,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
                 </span>
               </span>
             </label>
-            {judge === "votes" ? null : (
+            {judge === "self" ? null : (
               <div className="arena-under">
                 <label className="arena-field">
                   <span>Command</span>
@@ -347,14 +347,12 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
               <input
                 type="radio"
                 name="arena-judge"
-                checked={judge === "votes"}
-                onChange={() => setJudge("votes")}
+                checked={judge === "self"}
+                onChange={() => setJudge("self")}
               />
               <span>
-                <strong>Only my own votes</strong>
-                <span className="arena-note">
-                  You see two results side by side, without names, and say which is better.
-                </span>
+                <strong>Compare the results myself</strong>
+                <span className="arena-note">You see the results side by side.</span>
               </span>
             </label>
           </fieldset>

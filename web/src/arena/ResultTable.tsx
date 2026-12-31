@@ -36,11 +36,6 @@ interface Column {
 
 const COLUMNS: readonly Column[] = [
   { label: "Runs passed", isKnown: (row) => row.passed !== null, cell: (row) => row.passed ?? "–" },
-  {
-    label: "Votes won",
-    isKnown: ({ votes }) => votes.won + votes.lost + votes.tied > 0,
-    cell: ({ votes }) => `${votes.won} of ${votes.won + votes.lost + votes.tied}`,
-  },
   { label: "Cost", cell: (row) => <Value value={row.cost} format={formatDollars} /> },
   { label: "Tokens", cell: (row) => <Value value={row.tokens} format={formatTokens} /> },
   { label: "5-hour limit", cell: (row) => <Value value={row.limit5h} format={formatPlan} /> },

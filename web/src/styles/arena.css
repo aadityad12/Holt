@@ -1,4 +1,4 @@
-/* Arena: results, tasks, matches, runs, votes and setups. */
+/* Arena: results, tasks, matches, runs and setups. */
 
 .main-content:has(.arena-page) {
   width: 100%;
@@ -1186,7 +1186,7 @@ a.arena-cell:hover {
   border-top: 1px solid var(--line);
 }
 
-/* A blind vote: two results, and the vote always in reach. */
+/* Two results side by side. */
 .arena-sides {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1203,37 +1203,6 @@ a.arena-cell:hover {
 
 .arena-sides h2 {
   font-size: var(--text-lg);
-}
-
-.arena-vote-bar {
-  position: sticky;
-  bottom: 0;
-  padding: 0.875rem 0;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-}
-
-.arena-vote-bar > .arena-note:not(:empty) {
-  margin-bottom: 0.5rem;
-}
-
-.arena-votes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-
-.arena-votes button {
-  gap: 0.625rem;
-  min-height: 2.75rem;
-}
-
-.arena-votes kbd {
-  padding: 0 0.375rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 0.25rem;
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 
 .arena-reveal {
@@ -1294,8 +1263,7 @@ a.arena-cell:hover {
     font-size: 1rem;
   }
 
-  .arena-wide-only,
-  .arena-votes kbd {
+  .arena-wide-only {
     display: none;
   }
 
@@ -1493,19 +1461,6 @@ a.arena-cell:hover {
   .arena-sides[data-side="left"] > [data-which="right"],
   .arena-sides[data-side="right"] > [data-which="left"] {
     display: none;
-  }
-
-  /* Over the bar of the apps. */
-  .arena-vote-bar {
-    bottom: 3.5rem;
-  }
-
-  .arena-votes {
-    gap: 0.5rem;
-  }
-
-  .arena-votes button {
-    padding-inline: 0.375rem;
   }
 
   .arena-versions > li {

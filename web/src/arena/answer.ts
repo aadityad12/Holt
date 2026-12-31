@@ -12,7 +12,6 @@ import {
   type ArenaRunDto,
   type ArenaTaskSummaryDto,
   type ArenaTaskVersionResultsDto,
-  type ArenaVoteCountsDto,
 } from "@holt/shared";
 import {
   formatDollars,
@@ -37,7 +36,6 @@ export interface Row {
   passed: string | null;
   /** The same, 0 to 1. */
   passRate: number | null;
-  votes: ArenaVoteCountsDto;
   /** Of a typical run. */
   cost: number | null;
   tokens: number | null;
@@ -47,11 +45,9 @@ export interface Row {
   lines: number | null;
 }
 
-/** Best result first, by the rule of the server's rankings. Without tests, by the votes won. */
+/** Best result first, by the rule of the server's rankings. */
 export const byResult = (a: Row, b: Row): number =>
-  (b.score ?? -1) - (a.score ?? -1) ||
-  (b.passRate ?? -1) - (a.passRate ?? -1) ||
-  (a.score === null ? b.votes.won - b.votes.lost - (a.votes.won - a.votes.lost) : 0);
+  (b.score ?? -1) - (a.score ?? -1) || (b.passRate ?? -1) - (a.passRate ?? -1);
 
 export function rowsOfGroup(group: ArenaTaskVersionResultsDto, recipes: Catalog["recipes"]): Row[] {
   const names = setupNames(group.setups, recipes);
@@ -64,7 +60,6 @@ export function rowsOfGroup(group: ArenaTaskVersionResultsDto, recipes: Catalog[
       score: setup.score.mean,
       passed: setup.pass_rate.n === 0 ? null : `${setup.pass_rate.passed} of ${setup.pass_rate.n}`,
       passRate: setup.pass_rate.rate,
-      votes: setup.votes,
       cost: setup.cost_usd.median,
       tokens: setup.tokens.median,
       limit5h: setup.limit_5h_percent.median,
@@ -85,7 +80,6 @@ export function rowsOfRanking(ranking: ArenaRankingDto, recipes: Catalog["recipe
     score: row.score,
     passed: row.pass_rate === null ? null : formatRate(row.pass_rate),
     passRate: row.pass_rate,
-    votes: row.votes,
     cost: row.cost_usd,
     tokens: row.tokens,
     limit5h: row.limit_5h_percent,
@@ -131,7 +125,6 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
             passed / graded.length),
       passed: graded.length === 0 ? null : `${passed} of ${graded.length}`,
       passRate: graded.length === 0 ? null : passed / graded.length,
-      votes: { won: 0, lost: 0, tied: 0 },
       cost: median(counted.map(runCost)),
       tokens: median(counted.map(({ usage }) => usage.total_tokens)),
       limit5h: median(counted.map((run) => run.limit_5h.delta_percent)),
@@ -301,7 +294,11 @@ export function answerOf(all: readonly Row[], evidence: Evidence): Answer {
   const { hasCases } = evidence;
   const rows = all.filter((row) => row.score !== null);
   const [best] = rows;
-  if (best === undefined) return voteAnswer(all);
+  if (best === undefined) {
+    return all.length === 0
+      ? { lead: "No run has finished yet.", rest: "" }
+      : { lead: "Compare the results yourself.", rest: "No test checks this task." };
+  }
   if (rows.length === 1)
     return { lead: bestLine(rows, hasCases), rest: "Run a second setup to compare it." };
   const { certainty, rival } = certaintyOf(rows, evidence);
@@ -324,32 +321,6 @@ export function answerOf(all: readonly Row[], evidence: Evidence): Answer {
     lead: certainty === "early" ? "Too few runs to compare yet." : "No clear winner yet.",
     rest: bestLine(rows, hasCases),
     label,
-  };
-}
-
-/** For tasks that no test checks. */
-function voteAnswer(rows: readonly Row[]): Answer {
-  if (rows.length === 0) return { lead: "No run has finished yet.", rest: "" };
-  const voted = ({ votes }: Row) => votes.won + votes.lost + votes.tied;
-  const ordered = rows
-    .filter((row) => voted(row) > 0)
-    .sort((a, b) => b.votes.won / voted(b) - a.votes.won / voted(a));
-  const [best, next] = ordered;
-  if (best === undefined || next === undefined) {
-    return {
-      lead: "Your blind votes decide this one.",
-      rest: "No test checks the result. Compare the runs to see which setup is ahead.",
-    };
-  }
-  const won = (row: Row) => `${row.votes.won} of ${voted(row)}`;
-  return {
-    rest: "No test checks this task, so only your blind votes count.",
-    lead:
-      best.votes.won / voted(best) === next.votes.won / voted(next)
-        ? won(best) === won(next)
-          ? `Your votes are even: ${best.name} and ${next.name} each won ${won(best)}.`
-          : `Your votes are even: ${best.name} won ${won(best)} and ${next.name} won ${won(next)}.`
-        : `You preferred ${best.name} in ${won(best)} blind votes${best.cost === null ? "" : `, at ${formatDollars(best.cost)} a run`}.`,
   };
 }
 
