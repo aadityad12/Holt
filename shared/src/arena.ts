@@ -206,6 +206,8 @@ export const arenaSetupEstimateSchema = z.strictObject({
   tokens_per_run: z.number().nonnegative().nullable(),
   cost_usd_per_run: z.number().nonnegative().nullable(),
   duration_ms_per_run: z.number().nonnegative().nullable(),
+  /** The share of the 5-hour limit, as last read. The estimate's hash leaves it out. */
+  limit_5h_percent_per_run: z.number().nonnegative().nullable(),
   estimated_tokens: z.number().nonnegative().nullable(),
   estimated_cost_usd: z.number().nonnegative().nullable(),
   estimated_duration_ms: z.number().nonnegative().nullable(),

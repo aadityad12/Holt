@@ -1,6 +1,6 @@
 /** The Arena pages: the same task given to several setups, how good each is and what it costs. */
 import type { ArenaMatchesResponse } from "@holt/shared";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import {
   ApiResponseError,
@@ -71,16 +71,12 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
     (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
     [onUnauthorized],
   );
-  const matches = useLoad(loadMatches, isChanging);
-  const { reload: reloadMatches } = matches;
-  const lastPath = useRef(pathname);
-  useEffect(() => {
-    if (lastPath.current !== pathname) reloadMatches();
-    lastPath.current = pathname;
-  }, [pathname, reloadMatches]);
+  const isTab = /^\/arena(?:\/tasks|\/setups)?\/?$/.test(pathname);
+  // The tabs, a new match and a task show something of the matches. The other pages do not.
+  const hasMatches = isTab || /^\/arena\/(?:new|tasks\/(?!new\/?$)[^/]+)\/?$/.test(pathname);
+  const matches = useLoad(loadMatches, isChanging, hasMatches ? pathname : null);
 
   const running = matches.data?.matches.find(isActive);
-  const isTab = /^\/arena(?:\/tasks|\/setups)?\/?$/.test(pathname);
   if (catalog === undefined) {
     const isAbsent = failure instanceof ApiResponseError && failure.status === 404;
     return (

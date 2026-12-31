@@ -1,6 +1,6 @@
 /** What a run did and left behind, shown as plain text: an agent wrote or caused all of it. */
 import { arenaRunVerdict, type ArenaRunDto, type ArenaRunEvidenceDto } from "@holt/shared";
-import { useCallback } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ApiResponseError, fetchArenaRunEvidence } from "../api.js";
 import { DiffView } from "../components/DiffView.js";
 import { CheckIcon, CrossIcon } from "../components/icons.js";
@@ -65,7 +65,7 @@ export function runSentence(run: ArenaRunDto): string {
   }
 }
 
-export interface FileDiff {
+interface FileDiff {
   path: string;
   added: number;
   removed: number;
@@ -100,9 +100,19 @@ export function splitDiff(diff: string): FileDiff[] {
     });
 }
 
+/** A diff with more lines than this starts as a list of its files. */
+const MANY_LINES = 500;
+
 /** The changes, a part for each file. */
 function Code({ evidence, run }: { evidence: ArenaRunEvidenceDto; run: ArenaRunDto }) {
-  const files = splitDiff(plainText(evidence.diff));
+  const { files, shown } = useMemo(() => {
+    const parts = splitDiff(plainText(evidence.diff));
+    return {
+      files: parts,
+      shown: parts.reduce((sum, { text }) => sum + text.split("\n").length, 0),
+    };
+  }, [evidence.diff]);
+  const changed = (run.lines_added ?? 0) + (run.lines_removed ?? 0);
   if (files.length === 0)
     return (
       <p className="arena-quiet">
@@ -121,15 +131,22 @@ function Code({ evidence, run }: { evidence: ArenaRunEvidenceDto; run: ArenaRunD
         </p>
       )}
       {files.map((file, index) => (
-        <details key={index} open>
-          <summary>
-            <span className="arena-code">{file.path === "" ? "Changes" : file.path}</span>
-            <Lines added={file.added} removed={file.removed} />
-          </summary>
-          <DiffView diff={file.text} label={`Changes in ${file.path}`} />
-        </details>
+        <ChangedFile key={index} file={file} startsOpen={Math.max(shown, changed) <= MANY_LINES} />
       ))}
     </div>
+  );
+}
+
+function ChangedFile({ file, startsOpen }: { file: FileDiff; startsOpen: boolean }) {
+  const [isOpen, setIsOpen] = useState(startsOpen);
+  return (
+    <details open={isOpen} onToggle={(event) => setIsOpen(event.currentTarget.open)}>
+      <summary>
+        <span className="arena-code">{file.path === "" ? "Changes" : file.path}</span>
+        <Lines added={file.added} removed={file.removed} />
+      </summary>
+      {isOpen ? <DiffView diff={file.text} label={`Changes in ${file.path}`} /> : null}
+    </details>
   );
 }
 
@@ -237,7 +254,7 @@ function Steps({ evidence }: { evidence: ArenaRunEvidenceDto }) {
 }
 
 /** Text as it was written, with its own line breaks. */
-export function PlainText({ text, isCode = false }: { text: string; isCode?: boolean }) {
+function PlainText({ text, isCode = false }: { text: string; isCode?: boolean }) {
   return <pre className={isCode ? "arena-text arena-code" : "arena-text"}>{plainText(text)}</pre>;
 }
 
@@ -291,7 +308,7 @@ export function Evidence({
         </div>
       )}
       {part === "code" ? (
-        <Code evidence={evidence} run={run} />
+        <Code key={run.id} evidence={evidence} run={run} />
       ) : part === "tests" ? (
         <Tests evidence={evidence} run={run} />
       ) : part === "steps" ? (

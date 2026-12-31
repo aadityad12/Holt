@@ -9,6 +9,7 @@ import { ESTIMATE_DELAY_MS } from "../src/arena/NewMatch.js";
 import {
   answers,
   BROKEN,
+  DIFF,
   estimate,
   evidence,
   FINISHED,
@@ -563,8 +564,9 @@ describe("a new Arena match", () => {
     expect(screen.getByText("About $5.61")).toBeTruthy();
     expect(screen.getByText("Shared account · runs take turns")).toBeTruthy();
     expect(screen.getByText(/^Differences: model, effort, extra instructions/)).toBeTruthy();
-    // 3 runs of 4% and 3 of 1.5%, from the results of this task.
+    // 3 runs of 4% and 3 of 1.5%, which the estimate says itself.
     expect(screen.getByText("Claude 5-hour limit").nextSibling?.textContent).toBe("About 16.5%");
+    expect(server.count("GET /api/arena/results")).toBe(0);
     expect(server.count(START)).toBe(0);
     fireEvent.click(start);
     await heading("2 of 6 runs done.");
@@ -1134,6 +1136,8 @@ describe("Arena match page", () => {
     const server = serve({}, [RUNNING]);
     open(`/arena/${RUNNING.id}`);
     await heading("2 of 6 runs done.");
+    // The list of matches is for the pages that show it.
+    expect(server.count(MATCHES)).toBe(0);
     const [opus, codex] = screen.getAllByRole("listitem");
     expect(opus!.textContent).toMatch(/^Opus 5\.6, run 2 · Working · 2 min \d+ s of 5 min$/);
     // The limit is on the work, not on testing it.
@@ -1159,6 +1163,9 @@ describe("Arena match page", () => {
     const asked = server.count(route);
     await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS * 5));
     expect(server.count(route)).toBe(asked);
+    expect(server.count(MATCHES)).toBe(0);
+    follow("All results");
+    await waitFor(() => expect(server.count(MATCHES)).toBe(1));
   });
 
   it("compares nothing before the first run has ended", async () => {
@@ -1373,6 +1380,25 @@ describe("Arena run page", () => {
     server.set(EVIDENCE, refuse(500, {}));
     open(path);
     expect(await screen.findByText("Unable to load what this run left.")).toBeTruthy();
+  });
+
+  it("starts a long diff as a list of its files", async () => {
+    const changes = (file: string) => screen.queryByLabelText(`Changes in ${file}`);
+    const long = (lines: number) => ({
+      ...evidence(second.id),
+      diff: DIFF + "+one more\n".repeat(lines - 26),
+    });
+    const server = serve({ [EVIDENCE]: long(500) });
+    open(path);
+    await screen.findByText("src/cli.mjs");
+    expect(changes("src/cli.mjs")).toBeTruthy();
+    cleanup();
+
+    server.set(EVIDENCE, long(501));
+    open(path);
+    fireEvent.click(await screen.findByText("src/cli.mjs"));
+    await waitFor(() => expect(changes("src/cli.mjs")?.textContent).toContain("+one more"));
+    expect(changes("src/parse.mjs")).toBeNull();
   });
 
   it("loads what a run left once it has ended", async () => {

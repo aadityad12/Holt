@@ -140,7 +140,7 @@ const ENDED = {
   interrupted: "Cut off when Holt restarted,",
 };
 
-export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): ReactNode {
+export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const loaded = useMatch(id, onUnauthorized);
@@ -229,7 +229,6 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
               onConfirm={() =>
                 cancelArenaMatch(match.id, { onUnauthorized }).then((answer) => {
                   setData(answer.match);
-                  matches.reload();
                 })
               }
             />
@@ -294,10 +293,9 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
             keep="Keep it"
             fallback="Unable to delete the match."
             onConfirm={() =>
-              deleteArenaMatch(match.id, { onUnauthorized }).then(() => {
-                matches.reload();
-                navigate("/arena", { replace: true });
-              })
+              deleteArenaMatch(match.id, { onUnauthorized }).then(() =>
+                navigate("/arena", { replace: true }),
+              )
             }
           />
         </Fold>

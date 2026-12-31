@@ -15,13 +15,13 @@ import {
   ArenaRecipeError,
   arenaRecipesDir,
   computeRecipeContentHash,
-  isSafeRecipeFilePath,
   MAX_SKILL_FILE_BYTES,
   parseRecipeInput,
   parseRecipeJson,
   parseStoredRecipe,
   RecipeStore,
 } from "../src/arena/recipes.js";
+import { isSafeTaskRelativePath } from "../src/arena/tasks.js";
 
 const tempDirs: string[] = [];
 
@@ -133,15 +133,15 @@ describe("recipe schema validation", () => {
   });
 
   it("validates skill file paths, rejects duplicates, NUL bytes, and oversized content", () => {
-    expect(isSafeRecipeFilePath("skills/orchestrate.md")).toBe(true);
-    expect(isSafeRecipeFilePath(".claude/skills/plan/SKILL.md")).toBe(true);
-    expect(isSafeRecipeFilePath("/etc/passwd")).toBe(false);
-    expect(isSafeRecipeFilePath("../escape.md")).toBe(false);
-    expect(isSafeRecipeFilePath("a/../../b")).toBe(false);
-    expect(isSafeRecipeFilePath("a/./b")).toBe(false);
-    expect(isSafeRecipeFilePath(".git/hooks/pre-commit")).toBe(false);
-    expect(isSafeRecipeFilePath("a\\b.md")).toBe(false);
-    expect(isSafeRecipeFilePath("a//b.md")).toBe(false);
+    expect(isSafeTaskRelativePath("skills/orchestrate.md")).toBe(true);
+    expect(isSafeTaskRelativePath(".claude/skills/plan/SKILL.md")).toBe(true);
+    expect(isSafeTaskRelativePath("/etc/passwd")).toBe(false);
+    expect(isSafeTaskRelativePath("../escape.md")).toBe(false);
+    expect(isSafeTaskRelativePath("a/../../b")).toBe(false);
+    expect(isSafeTaskRelativePath("a/./b")).toBe(false);
+    expect(isSafeTaskRelativePath(".git/hooks/pre-commit")).toBe(false);
+    expect(isSafeTaskRelativePath("a\\b.md")).toBe(false);
+    expect(isSafeTaskRelativePath("a//b.md")).toBe(false);
 
     expect(() =>
       parseRecipeInput({

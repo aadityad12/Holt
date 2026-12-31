@@ -1,20 +1,26 @@
 /** `/arena/tasks` and `/arena/tasks/:id`: what the setups are given to do, and how it is judged. */
 import type { ArenaMatchesResponse, ArenaTaskKind, ArenaTaskSummaryDto } from "@holt/shared";
-import { useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { deleteArenaTask, fetchArenaTask } from "../api.js";
-import { SafeMarkdown } from "../components/SafeMarkdown.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
   ArenaLink,
   BackLink,
   ConfirmAction,
+  Fold,
   isActive,
+  Loading,
   Unloaded,
   useLoad,
   type Loaded,
 } from "./common.js";
 import { formatDuration, inOrder, KINDS, plural, TIERS } from "./format.js";
+
+/** With its own parser, which no other page of Arena needs. */
+const SafeMarkdown = lazy(() =>
+  import("../components/SafeMarkdown.js").then((module) => ({ default: module.SafeMarkdown })),
+);
 
 /** More tasks than a screen shows at once. */
 const MANY = 10;
@@ -180,17 +186,18 @@ export function TaskPage({ matches, updateCatalog, onUnauthorized }: PageProps) 
           Instructions
         </h2>
         <div className="arena-paper">
-          <SafeMarkdown showHtml>{instructions}</SafeMarkdown>
+          <Suspense fallback={<Loading>Loading…</Loading>}>
+            <SafeMarkdown showHtml>{instructions}</SafeMarkdown>
+          </Suspense>
         </div>
       </section>
-      <details className="arena-fold">
-        <summary>Starting files ({files.length})</summary>
+      <Fold label={`Starting files (${files.length})`}>
         <ul className="arena-files">
           {files.map((file) => (
             <li key={file}>{file}</li>
           ))}
         </ul>
-      </details>
+      </Fold>
       {skipped === 0 ? null : (
         <p className="arena-note">
           Without {plural(skipped, "link or submodule", "links and submodules")} of the commit,
