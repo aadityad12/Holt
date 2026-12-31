@@ -4,9 +4,11 @@ import { describe, expect, it } from "vitest";
 import {
   answerOf,
   answerOfGroup,
+  bestLine,
   contendersOf,
   fractionOf,
   rowsOfGroup,
+  rowsOfRanking,
 } from "../src/arena/answer.js";
 import { splitDiff } from "../src/arena/evidence.js";
 import {
@@ -32,6 +34,7 @@ import {
   recipe,
   RECIPES,
   results,
+  RESULTS,
   run,
   TASKS,
   unfinished,
@@ -81,10 +84,62 @@ describe("what results say", () => {
     ] as const) {
       expect(say(wide, better).lead).toBe(open.lead);
     }
+    // By the score that is shown, not by the runs that passed every test.
+    expect(say(wide, { pass_rate: [["opus-high", "sonnet-team"]] }).lead).toBe(open.lead);
     // Never on fewer runs than the server compares.
     expect(say(many(95, 60, 5), { score: [["opus-high", "sonnet-team"]] }).lead).toBe(
       "Too few runs to compare yet.",
     );
+  });
+
+  it("names no winner where the score and the runs passed whole point apart", () => {
+    const runs = Array.from({ length: 30 }, (_, index) => [
+      run("opus-high", index + 1, { cases_total: 10, ...missed(9) }),
+      run("sonnet-team", index + 1, {
+        cases_total: 10,
+        ...(index < 15 ? { cases_passed: 10 } : missed(0)),
+      }),
+    ]).flat();
+    expect(
+      say(match("5", runs), {
+        score: [["opus-high", "sonnet-team"]],
+        pass_rate: [["sonnet-team", "opus-high"]],
+      }),
+    ).toMatchObject({
+      lead: "No clear winner: it depends on what you count.",
+      rest: "Opus 5.6 has the better score, 90% against 50% of tests passed, but Sonnet 5.6 with a reviewer passed every test more often, in 15 of 30 runs against 0 of 30.",
+      label: { certainty: "mixed" },
+    });
+  });
+
+  it("keeps the order of the server's ranking, and finds the cheapest apart from it", () => {
+    const [first, second] = RESULTS.rankings[0]!.rows;
+    const rows = rowsOfRanking(
+      {
+        ...RESULTS.rankings[0]!,
+        rows: [
+          { ...first!, score: 0.9, pass_rate: 0.9, cost_usd: 3 },
+          { ...second!, score: 0.9, pass_rate: 0.3, cost_usd: 1 },
+        ],
+      },
+      RECIPES,
+    );
+    expect(rows.map(({ name }) => name)).toEqual(["Opus 5.6", "Sonnet 5.6 with a reviewer"]);
+    expect(bestLine(rows, true)).toContain(
+      "Sonnet 5.6 with a reviewer costs the least: $1.00 a run against $3.00.",
+    );
+    rows[0]!.cost = null;
+    expect(bestLine(rows, true)).not.toContain("costs the least");
+  });
+
+  it("calls a setup what it was called when it ran", () => {
+    const old = match("1", [run("opus-high", 1)]);
+    old.contenders[0]!.recipe_name = "Old name";
+    const now = [recipe("opus-high", "New name", { version: 2 })];
+    expect(contendersOf(old, now)[0]!.name).toBe("Old name");
+    expect([...setupNames([{ recipe_id: "opus-high", recipe_version: 1 }], now).values()]).toEqual([
+      "opus-high",
+    ]);
   });
 
   it("names no winner over several tasks, where the server compares nothing", () => {
@@ -121,7 +176,7 @@ describe("what results say", () => {
     expect(say(many(80, 80))).toMatchObject({
       lead: "No clear winner yet.",
       rest: expect.stringMatching(
-        /^Best score so far: Sonnet 5\.6 with a reviewer and Opus 5\.6, 80% of tests passed each\. Sonnet 5\.6 with a reviewer costs the least: \$0\.47/,
+        /^Best score so far: Opus 5\.6 and Sonnet 5\.6 with a reviewer, 80% of tests passed each\. Sonnet 5\.6 with a reviewer costs the least: \$0\.47/,
       ) as string,
     });
     expect(say(many(0, 0)).rest).toBe("None of the tests passed.");
@@ -139,7 +194,13 @@ describe("what results say", () => {
       "You preferred Sonnet 5.6 with a reviewer in 3 of 4 blind votes, at $0.50 a run.",
     );
     rows[0]!.votes = rows[1]!.votes = { won: 1, lost: 1, tied: 0 };
-    expect(answerOf(rows, votes).lead).toContain("Your votes are even");
+    expect(answerOf(rows, votes).lead).toBe(
+      "Your votes are even: Opus 5.6 and Sonnet 5.6 with a reviewer each won 1 of 2.",
+    );
+    rows[1]!.votes = { won: 2, lost: 2, tied: 0 };
+    expect(answerOf(rows, votes).lead).toBe(
+      "Your votes are even: Opus 5.6 won 1 of 2 and Sonnet 5.6 with a reviewer won 2 of 4.",
+    );
     expect(answerOf([], votes).lead).toBe("No run has finished yet.");
   });
 

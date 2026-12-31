@@ -1213,6 +1213,10 @@ a.arena-cell:hover {
   background: var(--surface);
 }
 
+.arena-vote-bar > .arena-note:not(:empty) {
+  margin-bottom: 0.5rem;
+}
+
 .arena-votes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

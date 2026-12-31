@@ -94,9 +94,11 @@ export function setupNames(
   recipes: Catalog["recipes"],
 ): ReadonlyMap<string, string> {
   const unique = [...new Map(setups.map((setup) => [setupKey(setup), setup])).values()];
+  // Another version of the setup may have had another name.
   const base = (setup: (typeof unique)[number]) =>
     setup.recipe_name ??
-    recipes?.find((recipe) => recipe.id === setup.recipe_id)?.name ??
+    recipes?.find(({ id, version }) => id === setup.recipe_id && version === setup.recipe_version)
+      ?.name ??
     setup.recipe_id;
   return new Map(
     unique.map((setup) => {

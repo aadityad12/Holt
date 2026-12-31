@@ -1,3 +1,4 @@
+import type { ArenaMatchSummaryDto } from "@holt/shared";
 import {
   useCallback,
   useEffect,
@@ -30,7 +31,7 @@ export function refusalText(failure: unknown, fallback: string): string {
   const refusal = arenaRefusal(failure);
   switch (refusal?.error) {
     case "match_in_progress":
-      return "Another match is running. Start this one when it has ended.";
+      return "Another match has not ended yet. Start this one when it has.";
     case "runner_unavailable":
       return "Matches are not turned on in this Holt’s server yet.";
     case "match_not_running":
@@ -99,22 +100,32 @@ export function useLoad<T>(
 
 const never = () => false;
 
-export const isRunning = (match: { status: string }) => match.status === "running";
+type MatchState = Pick<ArenaMatchSummaryDto, "status" | "running_runs">;
 
-/** One match, kept current while it runs. */
+export const isRunning = ({ status }: MatchState) => status === "running";
+
+/** Cancelled, while a run of it is still being ended. */
+export const isStopping = (match: MatchState) => !isRunning(match) && match.running_runs > 0;
+
+/** Still changing, and in the way of another match. */
+export const isActive = (match: MatchState) => isRunning(match) || isStopping(match);
+
+/** One match, kept current while it runs or stops. */
 export function useMatch(id: string, onUnauthorized: () => void) {
   const load = useCallback(
     (signal: AbortSignal) =>
       fetchArenaMatch(id, { signal, onUnauthorized }).then((answer) => answer.match),
     [id, onUnauthorized],
   );
-  return useLoad(load, isRunning);
+  return useLoad(load, isActive);
 }
 
-export function useResults(onUnauthorized: () => void) {
+/** Asked for when `isWanted` turns true. An answer from before that is not kept. */
+export function useResults(onUnauthorized: () => void, isWanted = true) {
   const load = useCallback(
-    (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
-    [onUnauthorized],
+    (signal: AbortSignal) =>
+      isWanted ? fetchArenaResults({ signal, onUnauthorized }) : Promise.resolve(undefined),
+    [onUnauthorized, isWanted],
   );
   return useLoad(load);
 }
@@ -127,7 +138,9 @@ export function useAction() {
     if (busy) return;
     setBusy(true);
     setError("");
-    void send()
+    // A request that is refused before it is sent throws at once.
+    void Promise.resolve()
+      .then(send)
       .catch((failure: unknown) => {
         if (!(failure instanceof UnauthorizedError)) setError(refusalText(failure, fallback));
       })
@@ -136,9 +149,9 @@ export function useAction() {
   return { busy, error, setError, run };
 }
 
-export function ErrorText({ children }: { children: string }) {
+export function ErrorText({ id, children }: { id?: string; children: string }) {
   return children === "" ? null : (
-    <p className="error-text" role="alert">
+    <p id={id} className="error-text" role="alert">
       {children}
     </p>
   );

@@ -5,6 +5,7 @@
  */
 import {
   arenaRunVerdict,
+  type ArenaComparisonStatus,
   type ArenaMatchDetailDto,
   type ArenaRankingDto,
   type ArenaResultsResponse,
@@ -34,6 +35,8 @@ export interface Row {
   score: number | null;
   /** Runs that passed every test: "3 of 4", or a share where tasks are averaged. */
   passed: string | null;
+  /** The same, 0 to 1. */
+  passRate: number | null;
   votes: ArenaVoteCountsDto;
   /** Of a typical run. */
   cost: number | null;
@@ -44,11 +47,11 @@ export interface Row {
   lines: number | null;
 }
 
-/** Best result first, and of two alike the cheaper one. Without tests, by the votes won. */
-const byResult = (a: Row, b: Row): number =>
+/** Best result first, by the rule of the server's rankings. Without tests, by the votes won. */
+export const byResult = (a: Row, b: Row): number =>
   (b.score ?? -1) - (a.score ?? -1) ||
-  b.votes.won - b.votes.lost - (a.votes.won - a.votes.lost) ||
-  (a.cost ?? Infinity) - (b.cost ?? Infinity);
+  (b.passRate ?? -1) - (a.passRate ?? -1) ||
+  (a.score === null ? b.votes.won - b.votes.lost - (a.votes.won - a.votes.lost) : 0);
 
 export function rowsOfGroup(group: ArenaTaskVersionResultsDto, recipes: Catalog["recipes"]): Row[] {
   const names = setupNames(group.setups, recipes);
@@ -60,6 +63,7 @@ export function rowsOfGroup(group: ArenaTaskVersionResultsDto, recipes: Catalog[
       runs: setup.runs,
       score: setup.score.mean,
       passed: setup.pass_rate.n === 0 ? null : `${setup.pass_rate.passed} of ${setup.pass_rate.n}`,
+      passRate: setup.pass_rate.rate,
       votes: setup.votes,
       cost: setup.cost_usd.median,
       tokens: setup.tokens.median,
@@ -71,36 +75,40 @@ export function rowsOfGroup(group: ArenaTaskVersionResultsDto, recipes: Catalog[
     .sort(byResult);
 }
 
+/** In the server's order. */
 export function rowsOfRanking(ranking: ArenaRankingDto, recipes: Catalog["recipes"]): Row[] {
   const names = setupNames(ranking.rows, recipes);
-  return ranking.rows
-    .map((row) => ({
-      key: setupKey(row),
-      name: names.get(setupKey(row))!,
-      runs: row.runs,
-      score: row.score,
-      passed: row.pass_rate === null ? null : formatRate(row.pass_rate),
-      votes: row.votes,
-      cost: row.cost_usd,
-      tokens: row.tokens,
-      limit5h: row.limit_5h_percent,
-      limit7d: row.limit_7d_percent,
-      time: row.duration_ms,
-      lines: null,
-    }))
-    .sort(byResult);
+  return ranking.rows.map((row) => ({
+    key: setupKey(row),
+    name: names.get(setupKey(row))!,
+    runs: row.runs,
+    score: row.score,
+    passed: row.pass_rate === null ? null : formatRate(row.pass_rate),
+    passRate: row.pass_rate,
+    votes: row.votes,
+    cost: row.cost_usd,
+    tokens: row.tokens,
+    limit5h: row.limit_5h_percent,
+    limit7d: row.limit_7d_percent,
+    time: row.duration_ms,
+    lines: null,
+  }));
 }
 
 /** One setup of a match: its runs, and the row they add up to. */
 export interface Contender extends Row {
   all: ArenaRunDto[];
+  /** What is known of the cost of its runs. */
   totalCost: number | null;
+  /** False when a run that started has a cost that is not known, or not all of it. */
+  isTotalWhole: boolean;
   broken: ArenaRunDto[];
 }
 
 /** In the order of the schedule, so that a setup keeps its column while the match runs. */
 export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recipes"]): Contender[] {
-  const names = setupNames([...match.contenders, ...match.runs], recipes);
+  // The match has the names from when it ran; its runs have none.
+  const names = setupNames([...match.runs, ...match.contenders], recipes);
   const keys = [...new Set(match.runs.map(setupKey))];
   return keys.map((key) => {
     const all = match.runs
@@ -122,6 +130,7 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
           : (match.contenders.find((entry) => setupKey(entry) === key)?.score ??
             passed / graded.length),
       passed: graded.length === 0 ? null : `${passed} of ${graded.length}`,
+      passRate: graded.length === 0 ? null : passed / graded.length,
       votes: { won: 0, lost: 0, tied: 0 },
       cost: median(counted.map(runCost)),
       tokens: median(counted.map(({ usage }) => usage.total_tokens)),
@@ -137,6 +146,12 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
       ),
       all,
       totalCost: known.length === 0 ? null : known.reduce((sum, cost) => sum + cost, 0),
+      isTotalWhole: all.every(
+        (run) =>
+          run.started_at === null ||
+          run.failure === "not_ready" ||
+          (runCost(run) !== null && run.usage.unpriced_events === 0),
+      ),
       broken: all.filter((run) => arenaRunVerdict(run) === "broken"),
     };
   });
@@ -163,7 +178,8 @@ export function fractionOf(low: number, high: number): string {
   return `for ${Math.abs(near - share) / near > 0.07 ? "about " : ""}${words} of that`;
 }
 
-export type Certainty = "early" | "unclear" | "clear";
+/** `mixed`: one setup has the better score, and another passes every test more often. */
+export type Certainty = "early" | "unclear" | "mixed" | "clear";
 
 export interface Answer {
   lead: string;
@@ -183,30 +199,43 @@ export interface Evidence {
   hasCases: boolean;
 }
 
+const TOO_FEW: ArenaComparisonStatus = "too_few_to_compare";
+
 function runsEach(rows: readonly Row[]): string {
   const counts = rows.map(({ runs }) => runs);
   const [least, most] = [Math.min(...counts), Math.max(...counts)];
   return least === most ? `${plural(least, "run")} each` : `${least} to ${most} runs each`;
 }
 
-/** What the server says of the best setup against each other one. The weakest answer counts. */
-function certaintyOf(rows: readonly Row[], { comparisons, tasks }: Evidence): Certainty {
+/**
+ * What the server says of the best setup against each other one. The weakest answer counts. Only
+ * the score is shown as the result, so only the score can make a setup better.
+ */
+function certaintyOf(
+  rows: readonly Row[],
+  { comparisons, tasks }: Evidence,
+): { certainty: Certainty; rival?: Row } {
   const [best, ...others] = rows as [Row, ...Row[]];
-  const outcomes = others.flatMap((other): Certainty[] => {
+  const outcomes = others.flatMap((other): { certainty: Certainty; rival?: Row }[] => {
     const pairs = comparisons.filter(({ left, right }) =>
       [best.key, other.key].every((key) => [setupKey(left), setupKey(right)].includes(key)),
     );
-    if (pairs.length === 0) return ["early"];
-    return pairs.map(({ metrics: all }) => {
-      const metrics = all.filter(({ metric }) => metric === "score" || metric === "pass_rate");
-      if (metrics.every(({ status }) => status === "too_few_to_compare")) return "early";
-      return tasks === 1 &&
-        metrics.some(({ better_setup: is }) => is !== null && setupKey(is) === best.key)
-        ? "clear"
-        : "unclear";
+    if (pairs.length === 0) return [{ certainty: "early" }];
+    return pairs.map(({ metrics }) => {
+      const [score, passRate] = (["score", "pass_rate"] as const).map((name) =>
+        metrics.find(({ metric }) => metric === name),
+      );
+      if ([score, passRate].every((one) => (one?.status ?? TOO_FEW) === TOO_FEW))
+        return { certainty: "early" };
+      const names = (one: typeof score, row: Row) =>
+        tasks === 1 && one?.better_setup != null && setupKey(one.better_setup) === row.key;
+      if (names(passRate, other)) return { certainty: "mixed", rival: other };
+      return { certainty: names(score, best) ? "clear" : "unclear" };
     });
   });
-  return outcomes.includes("early") ? "early" : outcomes.includes("unclear") ? "unclear" : "clear";
+  return (["early", "mixed", "unclear"] as const)
+    .flatMap((weak) => outcomes.find(({ certainty }) => certainty === weak) ?? [])
+    .concat({ certainty: "clear" })[0]!;
 }
 
 function labelOf(
@@ -220,6 +249,8 @@ function labelOf(
   const why = {
     early: `${chance} From ${plural(limits.min_comparison_samples, "run")} of each on a task, Holt compares them, and from ${limits.min_difference_samples} it can name a better one.`,
     unclear: `${chance} Holt names a better setup from ${plural(limits.min_difference_samples, "run")} of each on one task, and only when the gap is wider than chance explains. Until then, cost is the better reason to choose.`,
+    mixed:
+      "The gap in runs that passed every test is wider than chance explains. Take the better score if a part of the work is worth something to you, and the other setup if only all of it is.",
     clear:
       "The gap is wider than chance explains. It holds for this task and these versions of the setups.",
   }[certainty];
@@ -254,11 +285,13 @@ export function bestLine(
   const level = rows.filter((row) => rate(row) === rate(best));
   if (level.length === 1)
     return `${start}: ${best.name}, ${rate(best)} ${what(hasCases)}${at(best)}. ${nextLine(rows)}`;
-  const dearest = Math.max(...level.map(({ cost }) => cost ?? 0));
-  const saves = best.cost !== null && best.cost > 0 && best.cost < dearest * 0.95;
+  const costs = level.map(({ cost }) => cost ?? 0);
+  const [least, dearest] = [Math.min(...costs), Math.max(...costs)];
+  // One unknown cost, and none can be said to be the least.
+  const saves = least > 0 && least < dearest * 0.95;
   return `${start}: ${listOf(level.map(({ name }) => name))}, ${rate(best)} ${what(hasCases)} each.${
     saves
-      ? ` ${best.name} costs the least: ${formatDollars(best.cost!)} a run against ${formatDollars(dearest)}.`
+      ? ` ${level[costs.indexOf(least)]!.name} costs the least: ${formatDollars(least)} a run against ${formatDollars(dearest)}.`
       : ""
   }`;
 }
@@ -271,12 +304,19 @@ export function answerOf(all: readonly Row[], evidence: Evidence): Answer {
   if (best === undefined) return voteAnswer(all);
   if (rows.length === 1)
     return { lead: bestLine(rows, hasCases), rest: "Run a second setup to compare it." };
-  const certainty = certaintyOf(rows, evidence);
+  const { certainty, rival } = certaintyOf(rows, evidence);
   const label = labelOf(rows, certainty, evidence);
   if (certainty === "clear") {
     return {
       lead: `${best.name} is better: ${rate(best)} ${what(hasCases)}${at(best)}.`,
       rest: nextLine(rows),
+      label,
+    };
+  }
+  if (rival !== undefined) {
+    return {
+      lead: "No clear winner: it depends on what you count.",
+      rest: `${best.name} has the better score, ${rate(best)} against ${rate(rival)} ${what(hasCases)}, but ${rival.name} passed every test more often, in ${rival.passed} runs against ${best.passed}.`,
       label,
     };
   }
@@ -306,7 +346,9 @@ function voteAnswer(rows: readonly Row[]): Answer {
     rest: "No test checks this task, so only your blind votes count.",
     lead:
       best.votes.won / voted(best) === next.votes.won / voted(next)
-        ? `Your votes are even: ${best.name} and ${next.name} each won ${won(best)}.`
+        ? won(best) === won(next)
+          ? `Your votes are even: ${best.name} and ${next.name} each won ${won(best)}.`
+          : `Your votes are even: ${best.name} won ${won(best)} and ${next.name} won ${won(next)}.`
         : `You preferred ${best.name} in ${won(best)} blind votes${best.cost === null ? "" : `, at ${formatDollars(best.cost)} a run`}.`,
   };
 }

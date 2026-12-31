@@ -1,11 +1,13 @@
 /** `/arena/setups`: the setups, and whether each can run now. */
 import type { PageProps } from "./ArenaPage.js";
 import { ArenaLink } from "./common.js";
-import { describeRecipe } from "./format.js";
+import { describeRecipe, formatDuration } from "./format.js";
 import { useReadiness } from "./NewMatch.js";
 
 export function SetupsPage({ catalog, onUnauthorized }: PageProps) {
-  const ready = useReadiness(catalog, onUnauthorized);
+  // No task is chosen here, so the first one stands for a short run.
+  const task = catalog.tasks?.[0];
+  const { reasonOf } = useReadiness(catalog.recipes, task?.id ?? "", [], onUnauthorized);
   const recipes = catalog.recipes ?? [];
   return (
     <div className="arena-stack">
@@ -37,7 +39,7 @@ export function SetupsPage({ catalog, onUnauthorized }: PageProps) {
             </thead>
             <tbody>
               {recipes.map((recipe) => {
-                const reason = ready?.get(`${recipe.id}@${recipe.version}`);
+                const reason = reasonOf(`${recipe.id}@${recipe.version}`);
                 return (
                   <tr key={recipe.id} className="arena-row-link">
                     <th scope="row">
@@ -73,6 +75,12 @@ export function SetupsPage({ catalog, onUnauthorized }: PageProps) {
             </tbody>
           </table>
         </div>
+      )}
+      {recipes.length === 0 || task === undefined ? null : (
+        <p className="arena-note">
+          Checked for a run of up to {formatDuration(task.time_limit_seconds * 1000)}. A longer task
+          can need a newer sign-in. New match checks the task you choose.
+        </p>
       )}
     </div>
   );

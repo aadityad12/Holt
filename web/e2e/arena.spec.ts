@@ -265,6 +265,9 @@ test("a vote page does not tell which setup made which before the vote", async (
   await expect(page.getByRole("heading", { name: "Left", exact: true })).toBeVisible();
   expect(asked.filter((key) => /matches\/[^/]+$|\/runs\//.test(key))).toEqual([]);
   await page.keyboard.press("l");
+  await expect(page.getByRole("button", { name: "Left is better" })).toBeFocused();
+  expect(asked.filter((key) => key.startsWith("POST"))).toEqual([]);
+  await page.keyboard.press("Enter");
   await expect(
     page.getByRole("heading", { name: "Left: Sonnet 5.6 with a reviewer" }),
   ).toBeVisible();

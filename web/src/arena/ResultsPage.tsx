@@ -26,7 +26,8 @@ import {
   ArenaLink,
   DOLLARS_NOTE,
   ErrorText,
-  isRunning,
+  isActive,
+  isStopping,
   Loading,
   refusalText,
   StaleNotice,
@@ -73,7 +74,11 @@ function RunningMatch({
       <div className="arena-strip-main">
         <ArenaLink to={`/arena/${id}`}>{taskTitle(match.task_id, catalog.tasks)}</ArenaLink>
         <span className="arena-note" role="status">
-          {now.length === 0 ? "Between two runs" : listOf(now)}
+          {isStopping(match)
+            ? "Stopping. Another match can start when it has ended."
+            : now.length === 0
+              ? "Between two runs"
+              : listOf(now)}
         </span>
       </div>
       <span className="arena-strip-progress">
@@ -173,12 +178,20 @@ function viewsOf(
   const deleted = results.groups.filter(({ task_title }) => task_title === null);
   const nameless = (group: ArenaTaskVersionResultsDto) =>
     deleted.length === 1 ? DELETED_TASK : `${DELETED_TASK} ${deleted.indexOf(group) + 1}`;
+  const named = new Map(
+    results.groups.flatMap(({ setups }) => setups.map((setup) => [setupKey(setup), setup])),
+  );
   const kinds = results.rankings
     // Over one task it says less than the task itself, which has comparisons.
     .filter(({ task_ids, rows }) => task_ids.length > 1 && rows.length > 0)
     .map((ranking): View => {
       const rows = rowsOfRanking(ranking, catalog.recipes);
-      const missing = [...setupNames(ranking.missing, catalog.recipes).values()];
+      const missing = [
+        ...setupNames(
+          ranking.missing.map((setup) => named.get(setupKey(setup)) ?? setup),
+          catalog.recipes,
+        ).values(),
+      ];
       return {
         id: `${ranking.kind}.${ranking.tier}`,
         name: `${KINDS[ranking.kind]}, ${TIERS[ranking.tier].toLowerCase()} (${ranking.task_ids.length} tasks)`,
@@ -366,7 +379,7 @@ function MatchList({
                   </td>
                   <td>
                     <span className="arena-quiet" data-status={match.status}>
-                      {STATES[match.status]}
+                      {isStopping(match) ? "Stopping" : STATES[match.status]}
                     </span>
                     {broken === 0 ? null : (
                       <span className="arena-broken">{plural(broken, "broken run")}</span>
@@ -477,7 +490,7 @@ export function ResultsPage({ catalog, matches: list, onUnauthorized }: PageProp
     );
   }
   const waiting = list.data?.waiting ?? [];
-  const running = matches.find(isRunning);
+  const running = matches.find(isActive);
   return (
     <div className="arena-stack">
       <StaleNotice failure={list.failure} />

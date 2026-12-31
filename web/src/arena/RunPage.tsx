@@ -15,6 +15,7 @@ import type { PageProps } from "./ArenaPage.js";
 import {
   BackLink,
   DOLLARS_NOTE,
+  isStopping,
   Loading,
   refusalText,
   Unloaded,
@@ -81,11 +82,24 @@ export function runSentence(run: ArenaRunDto): string {
   }
 }
 
-function Tests({ evidence }: { evidence: ArenaRunEvidenceDto }) {
+function Tests({
+  evidence,
+  checkPassed,
+}: {
+  evidence: ArenaRunEvidenceDto;
+  /** Null when no check ran. */
+  checkPassed: boolean | null;
+}) {
   const cases = [...evidence.cases].sort((a, b) => Number(a.passed) - Number(b.passed));
   const output = evidence.check_output;
   if (cases.length === 0 && output === "") {
-    return <p className="arena-quiet">No test ran on this result.</p>;
+    return (
+      <p className="arena-quiet">
+        {checkPassed === null
+          ? "No test ran on this result."
+          : `The check ${checkPassed ? "passed" : "failed"}, and printed nothing.`}
+      </p>
+    );
   }
   return (
     <>
@@ -272,29 +286,32 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
   const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const loaded = useMatch(id, onUnauthorized);
+  const { data: match } = loaded;
+  // Turns true when the run ends, and only then is there something to ask for.
+  const hasEvidence = match?.runs.find((entry) => entry.id === runId)?.has_evidence === true;
   const loadEvidence = useCallback(
-    (signal: AbortSignal) =>
-      fetchArenaRunEvidence(runId, { signal, onUnauthorized }).catch((failure: unknown) => {
+    async (signal: AbortSignal) => {
+      if (!hasEvidence) return null;
+      return fetchArenaRunEvidence(runId, { signal, onUnauthorized }).catch((failure: unknown) => {
         // A run that left nothing behind is an answer, not a failure.
         if (failure instanceof ApiResponseError && failure.status === 404) return null;
         throw failure;
-      }),
-    [runId, onUnauthorized],
+      });
+    },
+    [runId, hasEvidence, onUnauthorized],
   );
   const evidence = useLoad(loadEvidence);
   const back = { to: `/arena/${id}`, label: "Match" };
-  const contenders = loaded.data === undefined ? [] : contendersOf(loaded.data, catalog.recipes);
+  const contenders = match === undefined ? [] : contendersOf(match, catalog.recipes);
   const runs = contenders.flatMap((entry) => entry.all);
   const at = runs.findIndex((run) => run.id === runId);
   const run = runs[at];
-  if (run === undefined) {
+  if (match === undefined || run === undefined) {
     return (
       <Unloaded
         what="run"
         back={back}
-        loaded={
-          loaded.data === undefined ? loaded : { ...loaded, failure: new ApiResponseError(404) }
-        }
+        loaded={match === undefined ? loaded : { ...loaded, failure: new ApiResponseError(404) }}
       />
     );
   }
@@ -344,7 +361,9 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
         <p className="arena-meta">{taskTitle(run.task_id, catalog.tasks)}</p>
       </div>
       <p className="arena-run-line" data-verdict={arenaRunVerdict(run)}>
-        {runSentence(run)}
+        {isStopping(match) && arenaRunVerdict(run) === "active"
+          ? "This run is being stopped and will not count."
+          : runSentence(run)}
       </p>
       <div>
         <div className="page-tabs" role="tablist" aria-label="This run" onKeyDown={moveTab}>
@@ -391,7 +410,7 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
               {tab === "code" ? (
                 <CodeView diff={evidence.data.diff} isCut={evidence.data.diff_cut} />
               ) : tab === "tests" ? (
-                <Tests evidence={evidence.data} />
+                <Tests evidence={evidence.data} checkPassed={run.check_passed} />
               ) : (
                 <Steps evidence={evidence.data} />
               )}

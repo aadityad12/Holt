@@ -15,8 +15,8 @@ import {
   type ArenaSetupRef,
   type ArenaTaskSummaryDto,
 } from "@holt/shared";
-import { useEffect, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import {
   arenaRefusal,
   estimateArenaMatch,
@@ -31,7 +31,8 @@ import {
   BackLink,
   DOLLARS_NOTE,
   ErrorText,
-  isRunning,
+  isActive,
+  isStopping,
   Loading,
   refusalText,
   useAction,
@@ -72,7 +73,11 @@ function parseSetup(text: string): ArenaSetupRef | undefined {
 type Answered<T> = { of: string; data?: T; failure?: unknown };
 
 /** The estimate for `request`, asked when it has stood still for a moment. An older answer is dropped. */
-function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: () => void) {
+function useEstimate(
+  request: ArenaEstimateRequest | undefined,
+  onAnswer: (answer: ArenaEstimateResponse) => void,
+  onUnauthorized: () => void,
+) {
   const of = request === undefined ? "" : JSON.stringify(request);
   const [state, setState] = useState<Answered<ArenaEstimateResponse>>({ of: "" });
   const [attempt, setAttempt] = useState(0);
@@ -86,7 +91,9 @@ function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: 
         onUnauthorized,
       }).then(
         (data) => {
-          if (!signal.aborted) setState({ of, data });
+          if (signal.aborted) return;
+          setState({ of, data });
+          onAnswer(data);
         },
         (failure: unknown) => {
           if (!signal.aborted && !(failure instanceof UnauthorizedError)) setState({ of, failure });
@@ -97,7 +104,7 @@ function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: 
       clearTimeout(timer);
       controller.abort();
     };
-  }, [of, attempt, onUnauthorized]);
+  }, [of, attempt, onAnswer, onUnauthorized]);
   const isCurrent = state.of === of;
   return {
     /** Kept, but not current, while the next one is on its way. */
@@ -108,54 +115,64 @@ function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: 
       setState({ of: "" });
       setAttempt((count) => count + 1);
     },
-    replace: (data: ArenaEstimateResponse) => setState({ of, data }),
+    replace: (data: ArenaEstimateResponse) => {
+      setState({ of, data });
+      onAnswer(data);
+    },
   };
 }
 
-/** Whether each setup can run now, asked once for the page: null when it can, else why not. */
+const readyKey = (taskId: string, setup: string) => `${taskId} ${setup}`;
+
+/**
+ * Whether each setup can run a task now: null when it can, else why not, undefined when not known.
+ * Every setup is asked about once for each task, but for `skip`, which an estimate tells of.
+ */
 export function useReadiness(
-  { recipes, tasks }: Catalog,
+  recipes: Catalog["recipes"],
+  taskId: string,
+  skip: readonly string[],
   onUnauthorized: () => void,
-): ReadonlyMap<string, string | null> | undefined {
-  const [ready, setReady] = useState<ReadonlyMap<string, string | null>>();
-  const taskId = tasks?.[0]?.id;
+) {
+  const [known, setKnown] = useState<ReadonlyMap<string, string | null>>(new Map());
+  const learn = useCallback(
+    ({ task_id, setups }: ArenaEstimateResponse) =>
+      setKnown(
+        (now) =>
+          new Map([
+            ...now,
+            ...setups.map(
+              (setup) => [readyKey(task_id, setupKey(setup)), setup.unavailable_reason] as const,
+            ),
+          ]),
+      ),
+    [],
+  );
+  const missing = (taskId === "" ? [] : (recipes ?? []))
+    .map(({ id, version }) => setupKey({ recipe_id: id, recipe_version: version }))
+    .filter((key) => !skip.includes(key) && !known.has(readyKey(taskId, key)))
+    .join(" ");
   useEffect(() => {
-    if (taskId === undefined || recipes === null) return undefined;
+    if (missing === "") return undefined;
+    const setups = missing.split(" ").flatMap((key) => parseSetup(key) ?? []);
     const controller = new AbortController();
     const { signal } = controller;
-    const parts = Array.from(
-      { length: Math.ceil(recipes.length / ARENA_MAX_SETUPS_PER_MATCH) },
-      (_, index) =>
-        recipes.slice(index * ARENA_MAX_SETUPS_PER_MATCH, (index + 1) * ARENA_MAX_SETUPS_PER_MATCH),
-    );
-    void Promise.all(
-      parts.map((part) =>
-        estimateArenaMatch(
-          {
-            task_id: taskId,
-            repeats: 1,
-            setups: part.map(({ id, version }) => ({ recipe_id: id, recipe_version: version })),
-          },
-          { signal, onUnauthorized },
-        ),
-      ),
-    ).then(
-      (answers) => {
-        if (signal.aborted) return;
-        setReady(
-          new Map(
-            answers.flatMap(({ setups }) =>
-              setups.map((setup) => [setupKey(setup), setup.unavailable_reason] as const),
-            ),
-          ),
-        );
-      },
-      // Starting a match asks again, and says why it cannot.
-      () => undefined,
-    );
+    for (let at = 0; at < setups.length; at += ARENA_MAX_SETUPS_PER_MATCH) {
+      const part = setups.slice(at, at + ARENA_MAX_SETUPS_PER_MATCH);
+      void estimateArenaMatch(
+        { task_id: taskId, repeats: 1, setups: part },
+        { signal, onUnauthorized },
+      ).then(
+        (answer) => {
+          if (!signal.aborted) learn(answer);
+        },
+        // Starting a match asks again, and says why it cannot.
+        () => undefined,
+      );
+    }
     return () => controller.abort();
-  }, [taskId, recipes, onUnauthorized]);
-  return ready;
+  }, [taskId, missing, learn, onUnauthorized]);
+  return { reasonOf: (setup: string) => known.get(readyKey(taskId, setup)), learn };
 }
 
 /** Setups that share an account run one after the other; the longest of these lines is the time. */
@@ -316,33 +333,53 @@ function TaskChoice({
 
 export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { key: visit, state } = useLocation();
+  const how = useNavigationType();
   const [params, setParams] = useSearchParams();
+  // The choices, as the address has them. The router takes over a new address later than a click,
+  // so a change starts from here: from the address, the second of two quick ones would undo the first.
+  const [choices, setChoices] = useState(() => params.toString());
+  const [seen, setSeen] = useState(visit);
+  if (seen !== visit) {
+    setSeen(visit);
+    // Another visit to this page, and not the address written below.
+    if (how !== "REPLACE") setChoices(params.toString());
+  }
+  useEffect(() => {
+    if (choices !== params.toString()) setParams(choices, { replace: true, state });
+  }, [choices, params, setParams, state]);
   const tasks = [...(catalog.tasks ?? [])].sort(
     (a, b) => Object.keys(TIERS).indexOf(a.tier) - Object.keys(TIERS).indexOf(b.tier),
   );
   const recipes = catalog.recipes ?? [];
-  const taskId = tasks.find(({ id }) => id === params.get("task"))?.id ?? tasks[0]?.id ?? "";
-  const task = tasks.find(({ id }) => id === taskId);
-  const asked = Number(params.get("repeats") ?? ARENA_DEFAULT_REPEATS);
-  const repeats =
-    Number.isInteger(asked) && asked >= 1 && asked <= ARENA_MAX_REPEATS
-      ? asked
-      : ARENA_DEFAULT_REPEATS;
   const latest = recipes.map(({ id, version, name }) => ({
     recipe_id: id,
     recipe_version: version,
     recipe_name: name,
   }));
-  const chosen = new Map(
-    params.getAll("setup").flatMap((text) => {
-      const setup = parseSetup(text);
-      const now = latest.find(({ recipe_id }) => recipe_id === setup?.recipe_id);
-      if (setup === undefined || now === undefined) return [];
-      const entry = { ...now, recipe_version: setup.recipe_version ?? now.recipe_version };
-      return [[setupKey(entry), entry] as const];
-    }),
-  );
+  /** What an address chooses, without what Holt does not know. */
+  const read = (text: string) => {
+    const from = new URLSearchParams(text);
+    const asked = Number(from.get("repeats") ?? ARENA_DEFAULT_REPEATS);
+    return {
+      taskId: tasks.find(({ id }) => id === from.get("task"))?.id ?? tasks[0]?.id ?? "",
+      repeats:
+        Number.isInteger(asked) && asked >= 1 && asked <= ARENA_MAX_REPEATS
+          ? asked
+          : ARENA_DEFAULT_REPEATS,
+      chosen: new Map(
+        from.getAll("setup").flatMap((part) => {
+          const setup = parseSetup(part);
+          const now = latest.find(({ recipe_id }) => recipe_id === setup?.recipe_id);
+          if (setup === undefined || now === undefined) return [];
+          const entry = { ...now, recipe_version: setup.recipe_version ?? now.recipe_version };
+          return [[setupKey(entry), entry] as const];
+        }),
+      ),
+    };
+  };
+  const { taskId, repeats, chosen } = read(choices);
+  const task = tasks.find(({ id }) => id === taskId);
   // A link to a match keeps the versions it ran, which may not be the latest.
   const rows = latest.flatMap((now) => [
     now,
@@ -352,17 +389,23 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
   ]);
   const names = setupNames(rows, recipes);
 
-  const choose = (next: { task?: string; setups?: string[]; repeats?: number }) =>
-    setParams(
-      [
-        ["task", next.task ?? taskId],
-        ...(next.setups ?? [...chosen.keys()]).map((key) => ["setup", key] as [string, string]),
-        ["repeats", String(next.repeats ?? repeats)],
-      ],
-      { replace: true, state },
-    );
+  const choose = (next: { task?: string; repeats?: number; add?: string; remove?: string }) =>
+    setChoices((text) => {
+      const now = read(text);
+      const setups = [...now.chosen.keys()].filter((key) => key !== next.remove);
+      return new URLSearchParams([
+        ["task", next.task ?? now.taskId],
+        ...[...setups, ...(next.add === undefined ? [] : [next.add])].map((key) => ["setup", key]),
+        ["repeats", String(next.repeats ?? now.repeats)],
+      ]).toString();
+    });
 
-  const ready = useReadiness(catalog, onUnauthorized);
+  const { reasonOf, learn } = useReadiness(
+    catalog.recipes,
+    taskId,
+    [...chosen.keys()],
+    onUnauthorized,
+  );
   const { data: results } = useResults(onUnauthorized);
   const isTooMany = chosen.size > ARENA_MAX_SETUPS_PER_MATCH;
   const request: ArenaEstimateRequest | undefined =
@@ -376,9 +419,13 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
           })),
           repeats,
         };
-  const { estimate, isCurrent, failure, retry, replace } = useEstimate(request, onUnauthorized);
+  const { estimate, isCurrent, failure, retry, replace } = useEstimate(
+    request,
+    learn,
+    onUnauthorized,
+  );
   const { busy, error, setError, run } = useAction();
-  const running = matches.data?.matches.find(isRunning);
+  const running = matches.data?.matches.find(isActive);
   const blocked = isCurrent
     ? (estimate?.setups.filter((setup) => setup.unavailable_reason !== null) ?? [])
     : [];
@@ -439,18 +486,14 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
                       ({ id, version }) =>
                         id === entry.recipe_id && version === entry.recipe_version,
                     );
-                    const reason = ready?.get(key);
+                    const reason = reasonOf(key);
                     return (
                       <label key={key} className="arena-option">
                         <input
                           type="checkbox"
                           checked={chosen.has(key)}
                           onChange={(event) =>
-                            choose({
-                              setups: event.target.checked
-                                ? [...chosen.keys(), key]
-                                : [...chosen.keys()].filter((other) => other !== key),
-                            })
+                            choose(event.target.checked ? { add: key } : { remove: key })
                           }
                         />
                         <span>
@@ -533,7 +576,10 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
             ))}
             {running === undefined ? null : (
               <div className="arena-notice">
-                <p>Another match is running. This one can start when it ends.</p>
+                <p>
+                  Another match is {isStopping(running) ? "stopping" : "running"}. This one can
+                  start when it has ended.
+                </p>
                 <ArenaLink to={`/arena/${running.id}`}>Watch it</ArenaLink>
               </div>
             )}
