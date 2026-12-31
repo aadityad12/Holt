@@ -278,7 +278,7 @@ describe("the codex driver", () => {
         refusal,
       }),
     ).toEqual(chat);
-    expect(refusal).toHaveBeenCalledOnce();
+    expect(refusal).toHaveBeenCalledTimes(chat.filter(([, name]) => name === "Holt guard").length);
   });
 
   it.each([
