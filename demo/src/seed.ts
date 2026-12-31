@@ -256,6 +256,7 @@ const arenaFile = z.strictObject({
       model: z.string(),
       effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
       provider_account: z.string(),
+      tokens: z.number().positive(),
       limit_5h: z.number().positive().optional(),
     }),
   ),
@@ -280,8 +281,10 @@ const arenaFile = z.strictObject({
           setup: z.string(),
           minutes: z.number().positive().optional(),
           end: z
-            .enum(["passed", "failed", "running", "queued"])
+            .enum(["passed", "failed", "finished", "running", "queued"])
             .or(z.strictObject({ broken: z.string() })),
+          missed: z.number().int().positive().default(1),
+          evidence: z.string().optional(),
         }),
       ),
     }),

@@ -242,7 +242,11 @@ function headlineOf(
     catalog.tasks?.find(({ id }) => id === match.task_id),
   );
   if (line === "") return { lead, rest };
-  return rows.length === 1 ? { lead: line, rest } : { lead, rest: line };
+  if (rows.length > 1) return { lead, rest: line };
+  return {
+    lead: line,
+    rest: contenders.length > 1 ? "No other setup has a result in this match." : rest,
+  };
 }
 
 export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): ReactNode {

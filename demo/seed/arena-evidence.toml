@@ -56,7 +56,7 @@ diff --git a/src/cli.mjs b/src/cli.mjs
 diff --git a/src/semver.mjs b/src/semver.mjs
 --- a/src/semver.mjs
 +++ b/src/semver.mjs
-@@ -1,4 +1,29 @@
+@@ -1,4 +1,23 @@
 +const NUMBER = "(0|[1-9]\\\\d*)";
 +const IDENTIFIER = "(?:0|[1-9]\\\\d*|\\\\d*[A-Za-z-][0-9A-Za-z-]*)";
 +const BUILD = "[0-9A-Za-z-]+";
@@ -66,7 +66,7 @@ diff --git a/src/semver.mjs b/src/semver.mjs
 +    `(?:\\\\+(${BUILD}(?:\\\\.${BUILD})*))?$`,
 +);
 +
-+const identifier = (text) => (/^\\\\d+$/.test(text) ? Number(text) : text);
++const identifier = (text) => (/^\\d+$/.test(text) ? Number(text) : text);
 +
  export function parseSemver(input) {
 -  void input;
@@ -167,8 +167,7 @@ diff --git a/src/ics/read.ts b/src/ics/read.ts
  export function readIcs(text: string): Calendar {
    const calendar: Calendar = { events: [] };
    for (const line of unfold(text)) {
--    if (line === "BEGIN:VEVENT") calendar.events.push({ uid: "", allDay: false });
-+    if (line === "BEGIN:VEVENT") calendar.events.push({ uid: "", allDay: false });
+     if (line === "BEGIN:VEVENT") calendar.events.push({ uid: "", allDay: false });
 +    const event = calendar.events.at(-1);
 +    const colon = line.indexOf(":");
 +    const name = line.slice(0, colon);

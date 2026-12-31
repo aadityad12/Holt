@@ -15,10 +15,12 @@ import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { crc32, deflateSync } from "node:zlib";
 import { latexText } from "../../server/src/applier/latex/text.js";
 import type { LatexCompiler, LatexResult } from "../../server/src/applier/latex/compiler.js";
 import { renderApplierPdf } from "../../server/src/applier/pdf.js";
+import type { ArenaRunner } from "../../server/src/arena/runner.js";
 import type { WorkSpawn, WorkStopFn } from "../../server/src/chat/work.js";
 import type { FetchLike } from "../../server/src/credentials.js";
 import type { IdentityCheck } from "../../server/src/identity/identity.js";
@@ -54,6 +56,47 @@ export const refuseFetch: FetchLike = async () => {
 /** A job posting's page: no link is opened, so its role waits for the text to be pasted. */
 export const refusePage: PublicFetch = async () => {
   throw new PublicFetchError("unreachable");
+};
+
+/** Arena without agents: a run takes a few seconds, passes, and says that it is made up. */
+export const demoArenaRunner: ArenaRunner = {
+  unavailable: () => null,
+  notReady: async () => null,
+  async run({ task, onPhase }, signal) {
+    const startedAt = new Date().toISOString();
+    const say = "Demo: no agent runs here, so this result is made up.";
+    let isStopped = false;
+    try {
+      onPhase?.("working");
+      await sleep(4_000, undefined, { signal });
+      onPhase?.("checking");
+      await sleep(1_500, undefined, { signal });
+    } catch {
+      isStopped = true;
+    }
+    return {
+      outcome: isStopped ? "failed" : "finished",
+      failure: isStopped ? "aborted" : null,
+      startedAt,
+      endedAt: new Date().toISOString(),
+      questions: 0,
+      refusals: 0,
+      stops: 0,
+      check: isStopped || !task.manifest.check_command ? null : { passed: true, exitCode: 0 },
+      changes: { files: 0, added: 0, removed: 0 },
+      evidence: {
+        diff: "",
+        diff_cut: false,
+        answer: say,
+        steps: [{ at: 0, kind: "text", text: say }],
+        steps_cut: false,
+        cases: [],
+        check_output: "",
+        check_output_cut: false,
+        error: null,
+      },
+    };
+  },
 };
 
 /** tmux, which the demo never starts: there are no terminal sessions. */

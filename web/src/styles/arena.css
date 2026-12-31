@@ -513,8 +513,8 @@
   width: 46%;
 }
 
-.arena-table .badge {
-  margin-left: 0.5rem;
+.arena-when {
+  white-space: nowrap;
 }
 
 /* The link of a row covers all of it. */
@@ -565,9 +565,8 @@
   list-style: none;
 }
 
-td > .arena-quiet + span::before {
-  content: " · ";
-  color: var(--muted);
+td > .arena-quiet + span {
+  display: block;
 }
 
 [data-status="running"].arena-quiet {
@@ -1296,6 +1295,25 @@ a.arena-cell:hover {
     display: none;
   }
 
+  /* Size and kind go under the task, in line with its name. */
+  .arena-option:has(.arena-option-side) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0.125rem;
+  }
+
+  .arena-option > .arena-option-side {
+    grid-column: 2;
+    max-width: none;
+    font-size: var(--text-sm);
+    text-align: left;
+  }
+
+  .arena-option-side > .arena-note {
+    display: inline;
+    margin-left: 0.75rem;
+  }
+
   .arena-phone-only {
     display: flex;
   }
@@ -1381,6 +1399,15 @@ a.arena-cell:hover {
     min-width: 7rem;
   }
 
+  td > .arena-quiet + span {
+    display: inline;
+  }
+
+  td > .arena-quiet + span::before {
+    content: " · ";
+    color: var(--muted);
+  }
+
   .arena-table td[data-label]::before {
     content: attr(data-label) " ";
     color: var(--muted);
@@ -1397,6 +1424,10 @@ a.arena-cell:hover {
 
   .arena-table--numbers tbody th {
     grid-column: span 2;
+  }
+
+  .arena-table--numbers tr:not(:has(.arena-result)) > th {
+    grid-column: 1 / -1;
   }
 
   .arena-table--numbers tbody td[data-label] {

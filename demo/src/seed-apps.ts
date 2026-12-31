@@ -227,7 +227,11 @@ export async function seedUsage({ api, db, seed, clock, pushSession }: AppsConte
 export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext): Promise<void> {
   const setups = new Map<string, SeedArena["setup"][number] & { version: number }>();
   for (const setup of seed.arena.setup) {
-    const made = (await api("POST", "/api/arena/recipes", { ...setup, limit_5h: undefined })) as {
+    const made = (await api("POST", "/api/arena/recipes", {
+      ...setup,
+      tokens: undefined,
+      limit_5h: undefined,
+    })) as {
       recipe: { version: number };
     };
     setups.set(setup.id, { ...setup, version: made.recipe.version });
@@ -297,15 +301,13 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
       const duration = run.minutes === undefined ? null : Math.round(run.minutes * 60_000);
       // The same at every start, unlike the ids.
       const scale = wobble(match.task, order);
-      const share =
-        isMeasured && setup.limit_5h !== undefined
-          ? Math.round(setup.limit_5h * scale * 10) / 10
-          : null;
+      const share = isMeasured && setup.limit_5h !== undefined ? setup.limit_5h * scale : null;
+      const percent = (value: number) => Math.round(value * 10) / 10;
       const unread =
-        setup.limit_5h === undefined
-          ? "unsupported_provider"
-          : isMeasured
-            ? "missing_before_reading"
+        share !== null
+          ? null
+          : setup.limit_5h === undefined
+            ? "unsupported_provider"
             : "run_not_finished";
       const left = seed.arenaEvidence.find(({ id }) => id === run.evidence);
       if (run.evidence !== undefined && left === undefined)
@@ -337,9 +339,11 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
         started_at: end === "queued" ? null : iso(at),
         ended_at: duration === null ? null : iso(at + duration),
         duration_ms: duration,
-        limit_5h_delta: share,
-        limit_5h_blank_reason: share === null ? unread : null,
+        limit_5h_delta: share === null ? null : percent(share),
+        limit_5h_blank_reason: unread,
+        limit_7d_delta: share === null ? null : percent(share / 6),
         limit_7d_blank_reason: unread,
+        refusals: left?.steps.filter(({ kind }) => kind === "refused").length ?? 0,
         cases_total: passed === null ? null : task.cases,
         cases_passed:
           passed === null || task.cases === null
@@ -375,7 +379,7 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
       at += duration + 30_000;
       if (!isMeasured) continue;
       const isClaude = setup.tool === "claude";
-      const tokens = (perMinute: number) => Math.round(perMinute * run.minutes! * scale);
+      const tokens = (part: number) => Math.round(part * setup.tokens * run.minutes! * scale);
       upsert(
         {
           ts: at - 30_000,
@@ -384,12 +388,12 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
           native_session_id: randomUUID(),
           dedupe_id: `demo:arena:${sessionId}`,
           service_tier: "standard",
-          input_tokens: tokens(12_000),
-          cache_read_tokens: tokens(180_000),
-          cache_write_5m_tokens: isClaude ? tokens(16_000) : 0,
+          input_tokens: tokens(0.06),
+          cache_read_tokens: tokens(0.85),
+          cache_write_5m_tokens: isClaude ? tokens(0.07) : 0,
           cache_write_1h_tokens: 0,
-          output_tokens: tokens(4_400),
-          reasoning_tokens: isClaude ? 0 : tokens(1_800),
+          output_tokens: tokens(0.02),
+          reasoning_tokens: isClaude ? 0 : tokens(0.01),
           web_search_requests: 0,
           cache_split_assumed: false,
           parser_version: 1,

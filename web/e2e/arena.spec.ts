@@ -186,7 +186,7 @@ for (const theme of ["light", "dark"] as const) {
       [`/arena/${played.id}/runs/${first.id}?tab=tests`, ["case", "output"]],
       [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step", "answer"]],
       [`/arena/${played.id}/runs/${played.runs[1]!.id}?tab=numbers`, ["failure"]],
-      [`/arena/${played.id}/vote`, ["diff"]],
+      [`/arena/${played.id}/vote`, ["task", "instructions", "diff"]],
       ["/arena/setups", ["setup", "reason"]],
       ["/arena/setups/opus-high", ["setup"]],
     ];
@@ -254,6 +254,8 @@ test("a vote page does not tell which setup made which before the vote", async (
   const names = /Opus|Sonnet|GPT|Gemini|opus-high|sonnet-team|run-4/;
   const everything = async () => [await page.content(), page.url(), await page.title()].join("\n");
   expect(await everything()).not.toMatch(names);
+  await page.getByText("What they were told to do").click();
+  await expect(page.getByText(/prints its settings/)).toBeVisible();
   await page.getByRole("button", { name: "Answer" }).click();
   expect(await everything()).not.toMatch(names);
 

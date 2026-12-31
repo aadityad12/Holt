@@ -30,9 +30,7 @@ export function TasksPage({ catalog, onUnauthorized }: PageProps) {
   const kinds = [...new Set(tasks.map((task) => task.kind))];
   const best = (task: ArenaTaskSummaryDto) => {
     const group = results?.groups.find((entry) => groupKey(entry) === `${task.id}@${task.version}`);
-    return group === undefined
-      ? undefined
-      : rowsOfGroup(group, catalog.recipes).find(({ score }) => score !== null);
+    return group === undefined ? undefined : rowsOfGroup(group, catalog.recipes)[0];
   };
   return (
     <div className="arena-stack">
@@ -86,7 +84,7 @@ export function TasksPage({ catalog, onUnauthorized }: PageProps) {
                   return (
                     <tr key={task.id} className="arena-row-link">
                       <th scope="row">
-                        <ArenaLink to={`/arena/tasks/${task.id}`}>{task.title}</ArenaLink>
+                        <ArenaLink to={`/arena/tasks/${task.id}`}>{task.title}</ArenaLink>{" "}
                         {task.source === "own" ? <span className="badge">Yours</span> : null}
                         {task.summary === "" ? null : (
                           <span className="arena-note">{task.summary}</span>
@@ -100,9 +98,11 @@ export function TasksPage({ catalog, onUnauthorized }: PageProps) {
                       <td data-label="Best so far">
                         {row === undefined ? (
                           <span className="arena-quiet">Not run yet</span>
+                        ) : row.score === null ? (
+                          <span className="arena-quiet">Judged by your votes</span>
                         ) : (
                           <>
-                            <strong>{formatRate(row.score!)}</strong> {row.name}
+                            <strong>{formatRate(row.score)}</strong> {row.name}
                           </>
                         )}
                       </td>

@@ -8,6 +8,8 @@ tool = "claude"
 model = "claude-opus-5-5"
 effort = "high"
 provider_account = "claude"
+# Tokens a run uses in a minute. Output is a fiftieth of it, the rest is mostly cache.
+tokens = 230_000
 # What one run takes of the plan's 5-hour limit, in percent. Left out: not known.
 limit_5h = 3.1
 
@@ -18,6 +20,7 @@ tool = "claude"
 model = "claude-sonnet-5-5"
 effort = "medium"
 provider_account = "claude"
+tokens = 190_000
 limit_5h = 1.2
 
 [[setup]]
@@ -27,6 +30,7 @@ tool = "codex"
 model = "gpt-6.3-astra"
 effort = "medium"
 provider_account = "codex"
+tokens = 95_000
 limit_5h = 4.4
 
 [[setup]]
@@ -35,6 +39,7 @@ name = "Gemini 4 Carbon"
 tool = "gemini"
 model = "gemini-4-carbon"
 provider_account = "gemini"
+tokens = 150_000
 
 # A task of the owner's own, from the files of a repository in files.toml. No test checks it.
 [[own_task]]
@@ -70,8 +75,8 @@ runs = [
   { setup = "sonnet-medium", minutes = 2.4, end = "passed" },
   { setup = "opus-high", minutes = 3.6, end = "passed" },
   { setup = "astra-medium", minutes = 1.9, end = "passed" },
-  { setup = "opus-high", minutes = 4.4, end = "passed" },
-  { setup = "astra-medium", minutes = 2.4, end = "passed" },
+  { setup = "opus-high", minutes = 4.4, end = "failed" },
+  { setup = "astra-medium", minutes = 2.4, end = "failed", missed = 2 },
   { setup = "sonnet-medium", minutes = 2.8, end = "passed" },
   { setup = "astra-medium", minutes = 2.1, end = "passed" },
   { setup = "sonnet-medium", minutes = 2.5, end = "passed" },
@@ -85,10 +90,13 @@ runs = [
   { setup = "opus-high", minutes = 4.1, end = "passed", evidence = "semver-opus" },
   { setup = "carbon", minutes = 1.8, end = "failed", missed = 2, evidence = "semver-carbon" },
   { setup = "astra-medium", minutes = 2.7, end = "passed" },
+  { setup = "sonnet-medium", minutes = 2.6, end = "failed", missed = 2 },
   { setup = "carbon", minutes = 2.0, end = "passed" },
+  { setup = "sonnet-medium", minutes = 2.9, end = "passed" },
   { setup = "astra-medium", minutes = 2.4, end = "passed" },
   { setup = "opus-high", minutes = 3.7, end = "passed" },
   { setup = "astra-medium", minutes = 2.9, end = "failed" },
+  { setup = "sonnet-medium", minutes = 2.4, end = "failed" },
   { setup = "opus-high", minutes = 4.5, end = "passed" },
   { setup = "carbon", minutes = 1.7, end = "failed", missed = 3 },
 ]
@@ -111,7 +119,7 @@ task = "m-task-dag"
 started = "1d 3h"
 runs = [
   { setup = "opus-high", minutes = 11.4, end = "passed" },
-  { setup = "sonnet-medium", minutes = 8.2, end = "failed" },
+  { setup = "sonnet-medium", minutes = 8.2, end = "failed", missed = 3 },
   { setup = "sonnet-medium", minutes = 9.1, end = "passed" },
   { setup = "opus-high", minutes = 12.6, end = "passed" },
   { setup = "opus-high", minutes = 10.8, end = "failed" },
