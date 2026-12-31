@@ -122,11 +122,7 @@ export function TradeoffChart({
       </div>
       <div ref={box}>
         {points.length === 0 ? (
-          <p className="arena-chart-empty">
-            {rows.some((row) => row.score !== null)
-              ? "Holt has no reading of this for any setup here."
-              : "No test result to draw yet."}
-          </p>
+          <p className="arena-chart-empty">Holt has no reading of this for any setup here.</p>
         ) : (
           <svg width={width} height={height} role="group" aria-label={`${axis.title}, by result`}>
             <g className="arena-chart-grid" aria-hidden="true">
@@ -147,7 +143,9 @@ export function TradeoffChart({
                     key={tick}
                     x={area.left + (tick / max) * (area.right - area.left)}
                     y={height - 10}
-                    textAnchor={index === 0 ? "start" : index === ticks.length - 1 ? "end" : "middle"}
+                    textAnchor={
+                      index === 0 ? "start" : index === ticks.length - 1 ? "end" : "middle"
+                    }
                   >
                     {axis.format(tick)}
                   </text>
@@ -162,7 +160,7 @@ export function TradeoffChart({
                 data-active={key === active}
                 role="img"
                 tabIndex={0}
-                aria-label={`${name}: ${formatRate(y)} of tests passed, ${axis.format(x)} a run`}
+                aria-label={`${name}: result ${formatRate(y)}, ${axis.format(x)} a run`}
                 onPointerEnter={() => onActive(key)}
                 onPointerLeave={(event) => {
                   if (event.pointerType === "mouse") onActive(undefined);
@@ -196,7 +194,7 @@ export function TradeoffChart({
             </>
           ) : (
             <>
-              <strong>{shown.name}</strong>: {formatRate(shown.score!)} of tests passed,{" "}
+              <strong>{shown.name}</strong>: result {formatRate(shown.score!)},{" "}
               {axis.format(shown[picked]!)} a run.
             </>
           )}

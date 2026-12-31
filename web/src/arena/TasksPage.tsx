@@ -190,7 +190,7 @@ export function TaskPage({ catalog, reloadCatalog, onUnauthorized }: PageProps) 
             <ResultTable rows={rows} caption="Each setup’s typical run, best result first" />
             <p className="arena-note">
               {DOLLARS_NOTE}{" "}
-              <ArenaLink to={`/arena?show=${groupKey(group)}`}>See the chart</ArenaLink>
+              <ArenaLink to={`/arena?show=${groupKey(group)}`}>Compare them in Results</ArenaLink>
             </p>
           </>
         )}

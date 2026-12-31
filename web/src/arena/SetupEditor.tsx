@@ -5,7 +5,7 @@ import type {
   ChatModelOption,
   ChatProviderModelsDto,
 } from "@holt/shared";
-import { useCallback, useId, useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   createArenaRecipe,
@@ -170,7 +170,6 @@ function SetupForm({
   submitLabel: string;
   onSubmit: (input: ArenaRecipeInput) => Promise<void>;
 }) {
-  const id = useId();
   const groups = groupsOf(catalog.providers);
   const first = groups[0];
   const [account, setAccount] = useState(initial?.provider_account ?? first?.provider ?? "");
@@ -267,7 +266,6 @@ function SetupForm({
   return (
     <form className="arena-form" onSubmit={save}>
       <fieldset>
-        <legend>Model</legend>
         <div className="arena-pair">
           <label className="arena-field">
             <span>Model</span>
@@ -303,9 +301,8 @@ function SetupForm({
             maxLength={16_000}
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
-            aria-describedby={`${id}-prompt`}
           />
-          <span id={`${id}-prompt`} className="arena-note">
+          <span className="arena-note">
             Added to every task. Use this to find out whether a way of working helps.
           </span>
         </label>
@@ -598,10 +595,10 @@ export function EditSetup({ catalog, reloadCatalog, onUnauthorized }: PageProps)
                 <span className="arena-quiet">{relativeTime(entry.created_at)}</span>
                 <span>
                   {before === undefined
-                    ? "First version"
+                    ? "First version."
                     : changes.length === 0
-                      ? "Nothing changed"
-                      : changes.join(". ")}
+                      ? "Nothing changed."
+                      : `${changes.join(". ")}.`}
                 </span>
               </li>
             );

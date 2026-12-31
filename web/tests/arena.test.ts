@@ -1,0 +1,395 @@
+/** Arena's rules without a page: what results may claim, how things read, where points go. */
+import type { ArenaMatchDetailDto, ArenaRunDto } from "@holt/shared";
+import { describe, expect, it } from "vitest";
+import {
+  answerOf,
+  answerOfGroup,
+  contendersOf,
+  fractionOf,
+  rowsOfGroup,
+} from "../src/arena/answer.js";
+import { splitDiff } from "../src/arena/evidence.js";
+import {
+  describeRecipe,
+  formatDuration,
+  plainText,
+  runLabel,
+  setupNames,
+} from "../src/arena/format.js";
+import { linesOf } from "../src/arena/NewMatch.js";
+import { splitCommand } from "../src/arena/NewTask.js";
+import { isBeaten, placePoints, ticksTo, type PlotPoint } from "../src/arena/plot.js";
+import { runSentence } from "../src/arena/RunPage.js";
+import { changesBetween, idOf, skillsOf } from "../src/arena/SetupEditor.js";
+import {
+  DIFF,
+  estimate,
+  FINISHED,
+  many,
+  match,
+  missed,
+  MODELS,
+  recipe,
+  RECIPES,
+  results,
+  run,
+  TASKS,
+  unfinished,
+  VOTED,
+} from "./fixtures/arena.js";
+
+/** What the results page says of one match, when the server names `better`. */
+function say(entry: ArenaMatchDetailDto, better: Parameters<typeof results>[1] = {}) {
+  const answer = results([entry], better);
+  const group = answer.groups[0]!;
+  return answerOfGroup(
+    group,
+    rowsOfGroup(group, RECIPES),
+    answer,
+    TASKS.find(({ id }) => id === group.task_id),
+  );
+}
+
+describe("what results say", () => {
+  it("leads with what was seen, and calls a few runs early", () => {
+    const { lead, rest, label } = say(FINISHED);
+    expect(lead).toBe("Opus 5.6 is ahead so far: 92% of tests passed at $1.40 a run.");
+    expect(rest).toBe("Sonnet 5.6 with a reviewer reached 85% for a third of that.");
+    expect(label).toMatchObject({ certainty: "early", text: "Early, 3 runs each" });
+    expect(label?.why).toContain("From 30 runs of each");
+  });
+
+  it("says better only where the server names the better setup", () => {
+    const wide = many(95, 60);
+    expect(say(wide)).toMatchObject({
+      lead: expect.stringMatching(/^Opus 5\.6 is ahead so far: 95%/) as string,
+      label: { certainty: "unclear", text: "No clear difference" },
+    });
+    expect(say(wide, { score: [["opus-high", "sonnet-team"]] })).toMatchObject({
+      lead: expect.stringMatching(/^Opus 5\.6 is better: 95%/) as string,
+      label: { certainty: "clear", text: "Clear difference" },
+    });
+    // Named, but for the other setup, or for what it costs.
+    for (const better of [
+      { score: [["sonnet-team", "opus-high"]] },
+      { cost_usd: [["opus-high", "sonnet-team"]] },
+    ] as const) {
+      expect(say(wide, better).lead).toContain("ahead so far");
+    }
+    // Never on fewer runs than the server compares.
+    expect(say(many(95, 60, 5), { score: [["opus-high", "sonnet-team"]] }).label?.certainty).toBe(
+      "early",
+    );
+  });
+
+  it("needs the best setup to beat every other one", () => {
+    const three = many(95, 60);
+    three.runs.push(
+      ...Array.from({ length: 32 }, (_, index) =>
+        run("codex", index + 1, { cases_total: 100, ...missed(90) }),
+      ),
+    );
+    expect(say(three, { score: [["opus-high", "sonnet-team"]] }).label?.certainty).toBe("unclear");
+  });
+
+  it("names a tie as one, with the cheaper setup", () => {
+    expect(say(many(80, 80))).toMatchObject({
+      lead: "Sonnet 5.6 with a reviewer and Opus 5.6 both reached 80% of tests passed.",
+      rest: expect.stringMatching(
+        /^Sonnet 5\.6 with a reviewer costs the least: \$0\.47/,
+      ) as string,
+    });
+    expect(say(many(0, 0)).lead).toMatch(/^None of the tests passed with /);
+  });
+
+  it("speaks of runs where the check has no test cases, and of votes where there is no check", () => {
+    const plain = [{ ...contendersOf(FINISHED, RECIPES)[0]!, score: 1 }];
+    expect(answerOf(plain, { hasCases: false }).lead).toBe(
+      "Opus 5.6: 100% of runs passed at $1.40 a run.",
+    );
+    expect(say(VOTED).lead).toBe("Your blind votes decide this one.");
+    const rows = contendersOf(VOTED, RECIPES);
+    rows[0]!.votes = { won: 1, lost: 3, tied: 0 };
+    rows[1]!.votes = { won: 3, lost: 1, tied: 0 };
+    expect(answerOf(rows, { hasCases: false }).lead).toBe(
+      "You preferred Sonnet 5.6 with a reviewer in 3 of 4 blind votes, at $0.50 a run.",
+    );
+    rows[0]!.votes = rows[1]!.votes = { won: 1, lost: 1, tied: 0 };
+    expect(answerOf(rows, { hasCases: false }).lead).toContain("Your votes are even");
+    expect(answerOf([], { hasCases: true }).lead).toBe("No run has finished yet.");
+  });
+
+  it("leaves broken runs out of a setup's numbers", () => {
+    const [opus] = contendersOf(
+      match("1", [
+        run("opus-high", 1),
+        unfinished("opus-high", 2, { status: "failed", failure: "runner_error" }),
+      ]),
+      RECIPES,
+    );
+    expect(opus).toMatchObject({ runs: 1, passed: "1 of 1", score: 1 });
+    expect(opus!.broken).toHaveLength(1);
+  });
+
+  it.each([
+    [0.47, 1.4, "for a third of that"],
+    [0.7, 1.4, "for half of that"],
+    [0.8, 1.4, "for about half of that"],
+    [0.05, 1.4, "for less than a tenth of that"],
+    [1.35, 1.4, "for a little less"],
+  ])("%d beside %d reads %s", (low, high, words) => {
+    expect(fractionOf(low, high)).toBe(words);
+  });
+});
+
+describe("a run in words", () => {
+  const timedOut = { status: "timed_out", duration_ms: 300_000 } as const;
+  const cases: [ArenaRunDto, string, string][] = [
+    [run("codex", 1), "16 of 16", "Passed all 16 test cases in "],
+    [run("codex", 1, missed(14)), "14 of 16", "Passed 14 of 16 test cases in "],
+    [
+      run("codex", 1, { ...timedOut, ...missed(9) }),
+      "Out of time, 9 of 16",
+      "Ran out of time after 5 min. What it left passes 9 of 16 test cases.",
+    ],
+    [
+      run("codex", 1, { check_passed: false, cases_passed: null, cases_total: null }),
+      "Failed",
+      "Failed the check in ",
+    ],
+    [VOTED.runs[0]!, "Finished", "Finished in "],
+    [
+      unfinished("codex", 1, { status: "failed", failure: "login_unavailable" }),
+      "Broken",
+      "This run broke and does not count. Holt could not use this account’s sign-in.",
+    ],
+    // A code this page does not know is not shown as it is.
+    [
+      unfinished("codex", 1, { status: "failed", failure: "constructor" }),
+      "Broken",
+      "This run broke and does not count. The run stopped for a reason Holt does not know.",
+    ],
+    [unfinished("codex", 1, { status: "queued" }), "Waiting", "This run has not started yet."],
+    [
+      unfinished("codex", 1, { status: "running", phase: "checking" }),
+      "Testing the result",
+      "This run is still going.",
+    ],
+    [
+      unfinished("codex", 1, { status: "cancelled" }),
+      "Cancelled",
+      "This run was cancelled and does not count.",
+    ],
+  ];
+  it.each(cases)("%#", (entry, label, sentence) => {
+    expect(runLabel(entry)).toBe(label);
+    expect(runSentence(entry)).toContain(sentence);
+  });
+
+  it("takes terminal codes and hidden characters out of what an agent wrote", () => {
+    expect(plainText("\u001b[31mred\u001b[0m \u001b]0;title\u0007ok\r\nnext\u202egpj")).toBe(
+      "red ok\nnextgpj",
+    );
+  });
+
+  it("splits a diff by file, with its counts", () => {
+    expect(splitDiff(DIFF)).toMatchObject([
+      { path: "src/parse.mjs", added: 16, removed: 0 },
+      { path: "src/cli.mjs", added: 4, removed: 1 },
+    ]);
+    expect(
+      splitDiff("diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n"),
+    ).toMatchObject([{ path: "x.png", added: 0, text: "Binary files a/x.png and b/x.png differ" }]);
+  });
+
+  it("reads a time as people say it", () => {
+    expect([42_000, 300_000, 216_000, 7_260_000].map(formatDuration)).toEqual([
+      "42 s",
+      "5 min",
+      "3 min 36 s",
+      "2 h 1 min",
+    ]);
+  });
+});
+
+describe("setups in words", () => {
+  it("tells two of the same name apart, and only those", () => {
+    const names = setupNames(
+      [
+        { recipe_id: "a", recipe_version: 1, recipe_name: "Same" },
+        { recipe_id: "b", recipe_version: 1, recipe_name: "Same" },
+        { recipe_id: "c", recipe_version: 1, recipe_name: "Other" },
+        { recipe_id: "c", recipe_version: 2, recipe_name: "Other" },
+        { recipe_id: "d", recipe_version: 4, recipe_name: "Alone" },
+      ],
+      null,
+    );
+    expect([...names.values()]).toEqual([
+      "Same (a)",
+      "Same (b)",
+      "Other (version 1)",
+      "Other (version 2)",
+      "Alone",
+    ]);
+  });
+
+  it("does not repeat what the name already says", () => {
+    expect(describeRecipe(RECIPES[0]!, MODELS.providers)).toEqual(["High effort"]);
+    expect(describeRecipe(RECIPES[1]!, MODELS.providers)).toEqual([
+      "Sonnet 5.6",
+      "Medium effort",
+      "Extra instructions",
+      "1 skill",
+      "1 helper",
+    ]);
+  });
+
+  it("reads stored skill files by their folder, also those from before folders", () => {
+    expect(
+      skillsOf([
+        { path: "review/list.md", content: "b" },
+        { path: "review/SKILL.md", content: "a" },
+        { path: "SKILL.md", content: "old" },
+      ]),
+    ).toEqual([
+      {
+        name: "review",
+        files: [
+          { path: "SKILL.md", content: "a" },
+          { path: "list.md", content: "b" },
+        ],
+      },
+      { name: "skill", files: [{ path: "SKILL.md", content: "old" }] },
+    ]);
+  });
+
+  it("says what a version changed", () => {
+    const before = recipe("a", "One", {
+      prompt: "x",
+      skill_files: [{ path: "s/SKILL.md", content: "1" }],
+    });
+    expect(changesBetween(before, before, MODELS.providers)).toEqual([]);
+    expect(
+      changesBetween(
+        before,
+        recipe("a", "Two", {
+          model: "sonnet",
+          effort: "low",
+          skill_files: [{ path: "s/SKILL.md", content: "2" }],
+          helper_agents: [{ name: "reviewer", model: "haiku" }],
+        }),
+        MODELS.providers,
+      ),
+    ).toEqual([
+      "Name: One → Two",
+      "Model: Opus 5.6 → Sonnet 5.6",
+      "Effort: High → Low",
+      "Extra instructions removed",
+      "Skill “s” changed",
+      "Helper “reviewer” added",
+    ]);
+  });
+
+  it("makes an id the server takes from any name", () => {
+    expect(idOf("Opus 5.6, high effort")).toBe("opus-5-6-high-effort");
+    expect(idOf("日本")).toMatch(/^setup-[a-z0-9]+$/);
+    expect(idOf("x".repeat(90))).toHaveLength(64);
+  });
+});
+
+describe("the new task's command", () => {
+  it.each([
+    ["node --test", ["node", "--test"]],
+    [`npm run "my test" -- 'a b'c ""`, ["npm", "run", "my test", "--", "a bc", ""]],
+    // Nothing a shell would do something with is special.
+    ["echo $HOME; rm *", ["echo", "$HOME;", "rm", "*"]],
+    ["  ", []],
+    [`node "open`, undefined],
+  ])("splits %s", (text, words) => {
+    expect(splitCommand(text)).toEqual(words);
+  });
+});
+
+describe("setups that take turns", () => {
+  it("puts those that share an account, even through a third, in one line", () => {
+    const { setups } = estimate({
+      task_id: "s-env-template",
+      repeats: 1,
+      setups: ["opus-high", "codex", "sonnet-team"].map((recipe_id) => ({ recipe_id })),
+    });
+    const ids = () => linesOf(setups).map((line) => line.map(({ recipe_id }) => recipe_id));
+    expect(ids()).toEqual([["codex"], ["opus-high", "sonnet-team"]]);
+    setups[2]!.provider_accounts = ["claude", "codex"];
+    expect(ids()).toEqual([["opus-high", "codex", "sonnet-team"]]);
+  });
+});
+
+describe("the chart's geometry", () => {
+  const point = (key: string, x: number, y: number): PlotPoint => ({ key, name: key, x, y });
+
+  it("calls a setup beaten only when another is as good on both and better on one", () => {
+    const [good, cheap, worse, twin] = [
+      point("good", 2, 0.9),
+      point("cheap", 1, 0.8),
+      point("worse", 2, 0.8),
+      point("twin", 2, 0.9),
+    ] as const;
+    const all = [good, cheap, worse, twin];
+    expect(all.filter((entry) => isBeaten(entry, all)).map(({ key }) => key)).toEqual(["worse"]);
+  });
+
+  it.each([1.4, 0.0032, 7, 99, 573_000, 1])("ends the axis for %d on a round step", (max) => {
+    const ticks = ticksTo(max);
+    expect(ticks[0]).toBe(0);
+    expect(ticks.at(-1)).toBeGreaterThanOrEqual(max);
+    expect(ticks.at(-2)).toBeLessThan(max);
+    expect(ticks.length).toBeLessThanOrEqual(6);
+  });
+
+  it("has an axis when nothing was used", () => {
+    expect(ticksTo(0)).toEqual([0, 1]);
+  });
+
+  it.each([
+    ["desktop", 1080],
+    ["phone", 330],
+  ])("keeps every name inside the plot and off the others, %s", (_, width) => {
+    const area = { left: 46, right: width - 18, top: 16, bottom: 290 };
+    // Crowded on purpose: near one another, on the same spot, and in the corners.
+    const points = [
+      [1.4, 0.92],
+      [1.38, 0.92],
+      [1.4, 0.92],
+      [1.5, 1],
+      [0, 0],
+      [0.01, 0.99],
+      [0.7, 0.9],
+      [0.72, 0.89],
+    ].map(([x, y], index) => point(`A setup with name ${index}`, x!, y!));
+    const placed = placePoints(points, 1.5, area);
+    const boxes = placed.map(({ label }) => {
+      // 6.5 is more than the widest name measures for each letter in the browser.
+      const length = label.text.length * 6.5;
+      const left = label.anchor === "start" ? label.x : label.x - length;
+      return { left, right: left + length, top: label.y - 7, bottom: label.y + 7 };
+    });
+    for (const [index, box] of boxes.entries()) {
+      expect(placed[index]!.label.text).not.toBe("");
+      expect(box.left).toBeGreaterThanOrEqual(area.left);
+      expect(box.right).toBeLessThanOrEqual(area.right);
+      for (const other of boxes.slice(index + 1)) {
+        const isApart =
+          box.right <= other.left ||
+          other.right <= box.left ||
+          box.bottom <= other.top ||
+          other.bottom <= box.top;
+        expect(isApart).toBe(true);
+      }
+      for (const { cx, cy } of placed) {
+        expect(cx > box.left && cx < box.right && cy > box.top && cy < box.bottom, `${index}`).toBe(
+          false,
+        );
+      }
+    }
+  });
+});

@@ -274,9 +274,6 @@ function Estimate({
           {listOf(line.map(nameOf))} use the same account, so they take turns.
         </p>
       ))}
-      {lines.length > 1 ? (
-        <p className="arena-note">Setups on different accounts run at the same time.</p>
-      ) : null}
     </div>
   );
 }
@@ -347,12 +344,12 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
     }),
   );
   // A link to a match keeps the versions it ran, which may not be the latest.
-  const rows = [
-    ...latest,
+  const rows = latest.flatMap((now) => [
+    now,
     ...[...chosen.values()].filter(
-      (entry) => !latest.some((now) => setupKey(now) === setupKey(entry)),
+      (entry) => entry.recipe_id === now.recipe_id && entry.recipe_version !== now.recipe_version,
     ),
-  ].sort((a, b) => a.recipe_id.localeCompare(b.recipe_id) || b.recipe_version - a.recipe_version);
+  ]);
   const names = setupNames(rows, recipes);
 
   const choose = (next: { task?: string; setups?: string[]; repeats?: number }) =>

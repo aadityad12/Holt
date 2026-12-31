@@ -5,7 +5,7 @@ import {
   type ArenaTaskKind,
   type ArenaTaskTier,
 } from "@holt/shared";
-import { useCallback, useId, useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { createArenaTask, fetchProjects } from "../api.js";
 import type { PageProps } from "./ArenaPage.js";
@@ -43,7 +43,6 @@ export function splitCommand(text: string): string[] | undefined {
 type Judge = "command" | "votes";
 
 export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
-  const id = useId();
   const navigate = useNavigate();
   const { busy, error, setError, run } = useAction();
   const { data: projects, failure } = useLoad(
@@ -148,9 +147,8 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
                   value={startAt}
                   spellCheck={false}
                   onChange={(event) => setStartAt(event.target.value)}
-                  aria-describedby={`${id}-start`}
                 />
-                <span id={`${id}-start`} className="arena-note">
+                <span className="arena-note">
                   A branch, tag or commit. HEAD is the latest commit.
                 </span>
               </label>
@@ -179,9 +177,8 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
                 rows={8}
                 value={instructions}
                 onChange={(event) => setInstructions(event.target.value)}
-                aria-describedby={`${id}-what`}
               />
-              <span id={`${id}-what`} className="arena-note">
+              <span className="arena-note">
                 Every setup gets exactly this text, and nobody answers its questions.
               </span>
             </label>
@@ -233,7 +230,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
             <label className="arena-option">
               <input
                 type="radio"
-                name={`${id}-judge`}
+                name="arena-judge"
                 checked={judge === "command"}
                 onChange={() => setJudge("command")}
               />
@@ -310,7 +307,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
             <label className="arena-option">
               <input
                 type="radio"
-                name={`${id}-judge`}
+                name="arena-judge"
                 checked={judge === "votes"}
                 onChange={() => setJudge("votes")}
               />

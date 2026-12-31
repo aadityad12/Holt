@@ -277,7 +277,9 @@ function Results({ results, catalog }: { results: ArenaResultsResponse; catalog:
         )}
       </div>
       <AnswerBlock answer={view.answer} id="arena-answer" />
-      <TradeoffChart rows={view.rows} active={active} onActive={setActive} />
+      {view.rows.some(({ score }) => score !== null) ? (
+        <TradeoffChart rows={view.rows} active={active} onActive={setActive} />
+      ) : null}
       <ResultTable
         rows={view.rows}
         caption="Each setup’s typical run, best result first"

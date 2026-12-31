@@ -228,6 +228,10 @@
   gap: 0.75rem 1.5rem;
 }
 
+.arena-filter > .arena-lead {
+  align-self: center;
+}
+
 .arena-filter > .arena-field {
   flex: 0 1 30rem;
 }
@@ -261,6 +265,10 @@
   width: 100%;
   height: 0.5rem;
   margin-top: 0.5rem;
+}
+
+.arena-answer + .arena-frame {
+  margin-top: 0.625rem;
 }
 
 .arena-certainty {
@@ -485,7 +493,7 @@
   font-weight: 700;
 }
 
-.arena-table--tasks th:first-child {
+.arena-table--tasks thead th:first-child {
   width: 46%;
 }
 
@@ -523,7 +531,7 @@
   outline-offset: -2px;
 }
 
-.arena-row-actions {
+.arena-table .arena-row-actions {
   text-align: right;
 }
 
@@ -658,6 +666,10 @@ td > .arena-quiet + span::before {
   gap: 1.75rem;
   min-width: 0;
   max-width: 46rem;
+}
+
+.arena-lead + .arena-form {
+  margin-top: 1.25rem;
 }
 
 .arena-split > .arena-form {
@@ -924,6 +936,10 @@ td > .arena-quiet + span::before {
   font-size: var(--text-sm);
 }
 
+.arena-column-head > .arena-facts {
+  max-width: 20rem;
+}
+
 .arena-column h3 {
   font-size: 1rem;
 }
@@ -1023,6 +1039,10 @@ a.arena-cell:hover {
   min-width: 0;
 }
 
+[role="tabpanel"] > .arena-section-title {
+  margin-top: 0.5rem;
+}
+
 .arena-page button.page-tab {
   margin-bottom: 0;
 }
@@ -1042,7 +1062,7 @@ a.arena-cell:hover {
 
 .arena-code-view summary {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 1rem;
   padding: 0.5rem 0.875rem;
@@ -1107,8 +1127,11 @@ a.arena-cell:hover {
 
 .arena-cases > li {
   display: flex;
-  align-items: baseline;
   gap: 0.625rem;
+}
+
+.arena-cases .arena-state {
+  height: 1lh;
 }
 
 :is(.arena-cases, .arena-timeline) > li + li {
@@ -1260,6 +1283,10 @@ a.arena-cell:hover {
     display: flex;
   }
 
+  .arena-head + .arena-meta {
+    margin-top: 0.5rem;
+  }
+
   .arena-answer h2 {
     font-size: 1.375rem;
   }
@@ -1287,7 +1314,7 @@ a.arena-cell:hover {
     width: 100%;
   }
 
-  .arena-segments button {
+  .arena-chart .arena-segments button {
     padding-inline: 0.25rem;
   }
 
@@ -1315,6 +1342,7 @@ a.arena-cell:hover {
   .arena-table tbody tr {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.125rem 1.25rem;
     padding: 0.875rem 1rem;
   }
@@ -1328,7 +1356,7 @@ a.arena-cell:hover {
   }
 
   .arena-table tbody th,
-  .arena-table .arena-inline {
+  .arena-table td:has(.arena-inline) {
     width: 100%;
   }
 
@@ -1342,6 +1370,7 @@ a.arena-cell:hover {
   .arena-table--numbers tbody tr {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: baseline;
     gap: 0.5rem 0.75rem;
   }
 
@@ -1383,6 +1412,10 @@ a.arena-cell:hover {
   .arena-column + .arena-column {
     border-top: 1px solid var(--line-strong);
     border-left: 0;
+  }
+
+  .arena-column-head > .arena-facts {
+    max-width: none;
   }
 
   .arena-cell {

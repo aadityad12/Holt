@@ -124,7 +124,7 @@ export const skillNames = ({
   ...new Set(files.map(({ path }) => path.split("/")[0]!)),
 ];
 
-/** What a setup is made of: "Opus 5.5", "High effort", "1 skill", "2 helpers". */
+/** What a setup is made of beside its name: "Opus 5.5", "High effort", "1 skill", "2 helpers". */
 export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string[] {
   const effort = formatEffortLabel(recipe.effort);
   const skills = skillNames(recipe).length;
@@ -134,7 +134,7 @@ export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["provi
     ...(recipe.prompt === undefined ? [] : ["Extra instructions"]),
     ...(skills > 0 ? [plural(skills, "skill")] : []),
     ...(recipe.helper_agents.length > 0 ? [plural(recipe.helper_agents.length, "helper")] : []),
-  ];
+  ].filter((part) => part !== recipe.name);
 }
 
 const lookup = (table: Readonly<Record<string, string>>, code: string): string | undefined =>

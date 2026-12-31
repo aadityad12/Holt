@@ -1,44 +1,44 @@
 // @vitest-environment jsdom
-import type { ArenaEstimateResponse, ArenaMatchDetailDto } from "@holt/shared";
+import type { ArenaMatchDetailDto } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ArenaPage } from "../src/arena/ArenaPage.js";
 import { ARENA_POLL_MS } from "../src/arena/common.js";
-import { setupModel } from "../src/arena/format.js";
-import { verdictOf } from "../src/arena/verdict.js";
+import { ESTIMATE_DELAY_MS } from "../src/arena/NewMatch.js";
 import {
-  ESTIMATE,
-  failedTests,
-  FEW,
+  answers,
+  BALLOT,
+  BROKEN,
+  estimate,
+  evidence,
   FINISHED,
   hash,
   match,
   matchId,
   MODELS,
-  recipe,
   RECIPES,
-  results,
   run,
   RUNNING,
-  setupResult,
   summary,
   TASKS,
-  waitingRun,
-  WON,
+  unfinished,
+  VOTED,
 } from "./fixtures/arena.js";
 
 type Answer = unknown | ((body: unknown) => Response | Promise<Response>);
 
-/** A server that answers what the test gives it, and the requests it got. */
-function serve(answers: Record<string, Answer> = {}) {
+const IDLE = [VOTED, BROKEN, FINISHED];
+const ESTIMATE = "POST /api/arena/estimate";
+const START = "POST /api/arena/matches";
+const MATCHES = "GET /api/arena/matches";
+
+/** A server with the finished matches of the fixture, what the test adds, and the requests it got. */
+function serve(over: Record<string, Answer> = {}, matches: ArenaMatchDetailDto[] = IDLE) {
   const table: Record<string, Answer> = {
-    "GET /api/arena/tasks": { tasks: TASKS },
-    "GET /api/arena/recipes": { recipes: RECIPES },
-    "GET /api/chat/models": MODELS,
-    "GET /api/arena/matches": { matches: [] },
-    "GET /api/arena/results": { ...FEW, groups: [] },
-    ...answers,
+    ...answers(matches),
+    [ESTIMATE]: (body: never) => Response.json(estimate(body)),
+    ...over,
   };
   const calls: { route: string; body: unknown }[] = [];
   vi.stubGlobal(
@@ -57,22 +57,24 @@ function serve(answers: Record<string, Answer> = {}) {
   return {
     calls,
     count: (route: string) => calls.filter((call) => call.route === route).length,
+    bodies: (route: string) => calls.filter((call) => call.route === route).map(({ body }) => body),
     set: (route: string, answer: Answer) => {
       table[route] = answer;
     },
   };
 }
 
-const matches = (...list: ArenaMatchDetailDto[]): Record<string, Answer> => ({
-  "GET /api/arena/matches": { matches: list.map(summary) },
-  ...Object.fromEntries(
-    list.map((entry) => [`GET /api/arena/matches/${entry.id}`, { match: entry }]),
-  ),
-});
+let place = "";
+function Place() {
+  const { pathname, search } = useLocation();
+  place = pathname + search;
+  return null;
+}
 
 function open(path: string): void {
   render(
     <MemoryRouter initialEntries={[path]}>
+      <Place />
       <Routes>
         <Route path="/arena/*" element={<ArenaPage onUnauthorized={vi.fn()} />} />
       </Routes>
@@ -81,7 +83,13 @@ function open(path: string): void {
 }
 
 const refuse = (status: number, body: object) => () => Response.json(body, { status });
-const START = "POST /api/arena/matches";
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+const follow = (name: string | RegExp) => fireEvent.click(screen.getByRole("link", { name }));
+const type = (label: string | RegExp, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const heading = (name: string | RegExp) => screen.findByRole("heading", { name });
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const href = (name: string | RegExp) => screen.getByRole("link", { name }).getAttribute("href");
 
 afterEach(() => {
   cleanup();
@@ -89,100 +97,81 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Arena verdict", () => {
-  const group = (answer: ReturnType<typeof results>) => answer.groups[0]!;
-
-  it("names a winner only where the server's comparison names it", () => {
-    expect(verdictOf(group(WON), 30)).toMatchObject({
-      decided: true,
-      headline: "Opus on its own wins",
-      facts: ["Sonnet with a Haiku helper costs the least: $0.19 for a typical run."],
-    });
-    // A wide gap that the server does not call a difference is not a win.
-    const open = verdictOf(
-      group(results([setupResult("a", "A", 40, 40), setupResult("b", "B", 40, 20)])),
-      30,
-    );
-    expect(open).toMatchObject({ decided: false, headline: "No clear winner" });
-  });
-
-  it("asks for more runs below the minimum, even with a perfect score", () => {
-    expect(verdictOf(group(FEW), 30)).toMatchObject({
-      decided: false,
-      headline: "Too few runs to name a winner",
-      reason:
-        "So far Opus on its own passed 3 of 3 and Sonnet with a Haiku helper passed 1 of 3. Arena needs 30 runs of each setup on this task.",
-    });
-  });
-
-  it("does not claim more than the pairs that were compared", () => {
-    const setups = [
-      setupResult("a", "A", 40, 38),
-      setupResult("b", "B", 40, 20),
-      setupResult("c", "C", 4, 4),
+describe("Arena results", () => {
+  it("shows what runs, then the answer, the chart, the table and the matches", async () => {
+    const server = serve({}, [RUNNING, ...IDLE]);
+    open("/arena");
+    const answer = await heading("Opus 5.6 is ahead so far: 92% of tests passed at $1.40 a run.");
+    const strip = await screen.findByText("Opus 5.6 working and GPT-6.3 Astra testing the result");
+    const order = [
+      strip,
+      answer,
+      screen.getByRole("figure", { name: "Result against usage" }),
+      screen.getByRole("table", { name: /typical run/ }),
+      screen.getByRole("heading", { name: "Matches" }),
     ];
-    const verdict = verdictOf(group(results(setups, { pass_rate: [["a", "b"]] })), 30);
-    expect(verdict.headline).toBe("A beats B");
-    expect(verdict.facts).toContain("Not compared yet: C (4 runs).");
-
-    const three = [setups[0]!, setups[1]!, setupResult("c", "C", 40, 36)];
-    expect(verdictOf(group(results(three, { pass_rate: [["a", "b"]] })), 30)).toMatchObject({
-      decided: false,
-      headline: "No clear winner",
-      facts: ["A passes more often than B."],
-    });
+    for (const [index, element] of order.slice(1).entries()) {
+      expect(
+        order[index]!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    expect(href("Watch the match")).toBe(`/arena/${RUNNING.id}`);
+    expect(screen.queryByRole("link", { name: "New match" })).toBeNull();
+    // Only the match that runs is asked for by itself.
+    expect(
+      server.calls.filter(({ route }) => route.startsWith(`${MATCHES}/`)).map(({ route }) => route),
+    ).toEqual([`${MATCHES}/${RUNNING.id}`]);
   });
 
-  it("tells two setups of the same name apart", () => {
-    const twins = [setupResult("a", "Same", 3, 1), setupResult("b", "Same", 3, 2)];
-    expect(verdictOf(group(results(twins)), 30).reason).toContain(
-      "Same (a) passed 1 of 3 and Same (b) passed 2 of 3",
-    );
-  });
-});
-
-describe("Arena overview", () => {
-  it("says there are no matches yet and offers one", async () => {
+  it("filters by one task, and names what does not count", async () => {
     serve();
     open("/arena");
-    expect(await screen.findByRole("heading", { name: "No matches yet" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Set up a match" }).getAttribute("href")).toBe(
-      "/arena/new",
+    const filter = await screen.findByLabelText("Show results for");
+    expect(screen.queryByText("Early, 3 runs each")).toBeNull();
+    fireEvent.change(filter, { target: { value: `s-env-template@${hash("a")}` } });
+    expect(screen.getByText("Early, 3 runs each")).toBeTruthy();
+    expect(href("See the task")).toBe("/arena/tasks/s-env-template");
+    fireEvent.change(filter, { target: { value: `s-log-rollup@${hash("b")}` } });
+    expect(screen.getByText(/2 broken runs do not count/)).toBeTruthy();
+    // Nothing to draw where only votes judge.
+    fireEvent.change(filter, { target: { value: `own-settings-page@${hash("e")}` } });
+    expect(screen.queryByRole("figure")).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Result" })).toBeNull();
+  });
+
+  it("draws each setup as a named point, by any usage, and lists those without a reading", async () => {
+    serve();
+    open("/arena");
+    const chart = await screen.findByRole("figure", { name: "Result against usage" });
+    const points = () => within(chart).getAllByRole("img");
+    expect(points()).toHaveLength(4);
+    const codex = within(chart).getByRole("img", {
+      name: "GPT-6.3 Astra: result 77%, $0.92 a run",
+    });
+    expect(codex.getAttribute("data-beaten")).toBe("true");
+    expect(within(chart).getByText(/Another setup does at least as well/)).toBeTruthy();
+    // By keyboard as with the mouse.
+    fireEvent.focus(codex);
+    expect(within(chart).getByText(/result 77%, \$0\.92 a run\./)).toBeTruthy();
+    expect(screen.getAllByRole("row", { name: /^GPT-6\.3 Astra 77%/ })[0]!.dataset["active"]).toBe(
+      "true",
     );
+
+    fireEvent.click(within(chart).getByRole("button", { name: /^5-hour/ }));
+    expect(points()).toHaveLength(3);
+    expect(within(chart).getByText("Not drawn, no reading: Gemini 3.5 Flash")).toBeTruthy();
   });
 
-  it("puts the answer first, then the chart, then the matches, the running one on top", async () => {
-    serve({ ...matches(FINISHED, RUNNING), "GET /api/arena/results": WON });
+  it("starts with three steps and their state", async () => {
+    serve({ "GET /api/arena/recipes": { recipes: [RECIPES[0]] } }, []);
     open("/arena");
-    const verdict = await screen.findByRole("heading", { name: "Opus on its own wins" });
-    const chart = screen.getByRole("region", { name: "Results chart" });
-    const rows = screen.getAllByRole("article");
-    expect(verdict.compareDocumentPosition(chart)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(chart.compareDocumentPosition(rows[0]!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(rows[0]!.textContent).toContain("Running · 2 of 6");
-    expect(rows[1]!.textContent).toContain("Finished");
-    expect(await within(rows[1]!).findByText("Opus on its own: 3 of 3 passed")).toBeTruthy();
-
-    // The best first, with the margin of error in words too.
-    const bars = within(chart).getAllByRole("listitem");
-    expect(bars.map((bar) => bar.querySelector("strong")?.textContent)).toEqual([
-      "Opus on its own",
-      "Sonnet with a Haiku helper",
-      "Codex",
-    ]);
-    expect(bars[0]!.textContent).toContain("94%");
-    expect(bars[0]!.textContent).toContain("Likely between 80% and 100%");
-    fireEvent.click(within(chart).getByRole("button", { name: "Cost" }));
-    expect(within(chart).getAllByRole("listitem")[0]!.textContent).toContain("$0.19");
-  });
-
-  it("names no winner after a few runs", async () => {
-    serve({ ...matches(FINISHED), "GET /api/arena/results": FEW });
-    open("/arena");
-    expect(
-      await screen.findByRole("heading", { name: "Too few runs to name a winner" }),
-    ).toBeTruthy();
-    expect(screen.queryByText(/ wins$/)).toBeNull();
+    await heading("Find out which setup does your work best, and for how much");
+    const [setups, tasks, start] = screen.getAllByRole("listitem");
+    expect(setups!.textContent).toContain("You have one: Opus 5.6.");
+    expect(setups!.dataset["done"]).toBe("false");
+    expect(within(setups!).getByRole("link").className).toBe("btn-primary");
+    expect(tasks!.dataset["done"]).toBe("true");
+    expect(within(start!).getByRole("link", { name: "Set up a match" })).toBeTruthy();
   });
 
   it("says Arena is absent, or offers another try after a failure", async () => {
@@ -191,101 +180,409 @@ describe("Arena overview", () => {
     expect(await screen.findByText("Arena is not available on this Holt.")).toBeTruthy();
     cleanup();
 
-    const server = serve({ "GET /api/arena/matches": refuse(500, { error: "internal" }) });
+    const server = serve({ [MATCHES]: refuse(500, { error: "internal" }) });
     open("/arena");
-    expect(await screen.findByText("Unable to load Arena.")).toBeTruthy();
-    server.set("GET /api/arena/matches", { matches: [] });
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("heading", { name: "No matches yet" })).toBeTruthy();
+    expect(await screen.findByText("Unable to load the matches.")).toBeTruthy();
+    server.set(MATCHES, { matches: [] });
+    press("Try again");
+    await heading(/^Find out which setup/);
+  });
+
+  it("lists the matches that wait, why, and takes one off", async () => {
+    const waiting = {
+      id: matchId("9"),
+      task_id: "m-mini-kv",
+      setup_count: 2,
+      repeats: 3,
+      created_at: new Date().toISOString(),
+      reason: "too_big",
+    };
+    const list = { matches: IDLE.map(summary), waiting: [waiting], leftover: false };
+    const REMOVE = `DELETE /api/arena/waiting/${waiting.id}`;
+    const server = serve({ [MATCHES]: list, [REMOVE]: refuse(500, {}) });
+    open("/arena");
+    const section = await screen.findByRole("region", { name: "Waiting for left over quota" });
+    expect(section.textContent).toContain("It may not fit in what is left.");
+    expect(href("Turn it on in Limits")).toBe("/usage/limits");
+    press(/^Remove/);
+    expect(await within(section).findByText("Unable to remove the match.")).toBeTruthy();
+    server.set(REMOVE, { ...list, waiting: [] });
+    press(/^Remove/);
+    await waitFor(() => expect(section.isConnected).toBe(false));
   });
 });
 
-describe("Arena result labels", () => {
-  const said = (name: string, over: Parameters<typeof recipe>[2] = {}) =>
-    setupModel(
-      { recipe_id: "a", recipe_version: 1 },
-      { tasks: TASKS, recipes: [recipe("a", name, over)], providers: MODELS.providers },
+describe("Arena tasks", () => {
+  it("lists them with the best result, and a filter only when there are many", async () => {
+    const server = serve();
+    open("/arena/tasks");
+    const row = await screen.findByRole("row", { name: /Env file parser/ });
+    await waitFor(() => expect(row.textContent).toContain("92% Opus 5.6"));
+    expect(screen.getByRole("row", { name: /Key-value store/ }).textContent).toContain(
+      "Not run yet",
     );
+    expect(screen.queryByLabelText("Kind")).toBeNull();
+    cleanup();
 
-  it("does not repeat what an automatic name already says", () => {
-    expect(said("Opus 5.5, high effort")).toBeUndefined();
-    expect(said("Opus 5.5", { effort: null })).toBeUndefined();
-    expect(said("Opus 5.5, high effort", { helper_agents: [{ name: "c", model: "haiku" }] })).toBe(
-      "1 helper",
-    );
-  });
-
-  it("keeps the model and effort under any other name", () => {
-    expect(said("Opus on its own")).toBe("Opus 5.5 · High effort");
-    expect(said("Opus 5.5, high effort", { effort: "low" })).toBe("Opus 5.5 · Low effort");
-    expect(said("Opus 5.5")).toBe("Opus 5.5 · High effort");
-  });
-});
-
-describe("Arena chart", () => {
-  it("draws values as bars with their ranges, and an unknown one as empty", async () => {
-    const cost = setupResult("c", "Codex", 32, 16);
-    cost.cost_usd = { ...cost.cost_usd, n: 0, mean: null, median: null, iqr: null };
-    serve({
-      ...matches(FINISHED),
-      "GET /api/arena/results": results([setupResult("opus-high", "Opus", 32, 30), cost]),
+    server.set("GET /api/arena/tasks", {
+      tasks: [
+        ...TASKS,
+        ...["b", "c"].flatMap((copy) =>
+          TASKS.map((task) => ({ ...task, id: `${task.id}-${copy}` })),
+        ),
+      ],
     });
-    open("/arena");
-    const chart = await screen.findByRole("region", { name: "Results chart" });
-    const bars = () => within(chart).getAllByRole("listitem");
-    expect(chart.querySelector("circle")).toBeNull();
-    expect(bars()[1]!.querySelector(".arena-fill")?.getAttribute("width")).toBe("50%");
-    expect(bars()[1]!.querySelector(".arena-range")).toBeTruthy();
+    open("/arena/tasks");
+    fireEvent.change(await screen.findByLabelText("Kind"), { target: { value: "refactor" } });
+    expect(screen.getAllByRole("row")).toHaveLength(4);
+  });
 
-    fireEvent.click(within(chart).getByRole("button", { name: "Cost" }));
-    expect(bars()[1]!.textContent).toContain("Unknown");
-    expect(bars()[1]!.querySelector(".arena-track--unknown")).toBeTruthy();
-    expect(bars()[1]!.querySelector(".arena-fill")).toBeNull();
+  it("shows what the setup is told and how it is judged, and leads back", async () => {
+    serve();
+    open("/arena/tasks");
+    fireEvent.click(await screen.findByRole("link", { name: "Env file parser" }));
+    expect(await screen.findByText(/a tool that reads an env file/)).toBeTruthy();
+    expect(screen.getByText(/Holt runs 16 test cases the setup never saw/)).toBeTruthy();
+    expect(href("Run a match")).toBe("/arena/new?task=s-env-template");
+    // Only the owner's own tasks can go.
+    expect(screen.queryByRole("button", { name: "Delete this task" })).toBeNull();
+    follow("Run a match");
+    await heading("New match");
+    follow("Task");
+    await waitFor(() => expect(place).toBe("/arena/tasks/s-env-template"));
+    follow("Tasks");
+    expect(place).toBe("/arena/tasks");
+  });
+
+  it("deletes the owner's own task after a second step", async () => {
+    const DELETE = "DELETE /api/arena/tasks/own-settings-page";
+    const server = serve({ [DELETE]: { tasks: TASKS.slice(0, 4) } });
+    open("/arena/tasks/own-settings-page");
+    fireEvent.click(await screen.findByRole("button", { name: "Delete this task" }));
+    press("Keep it");
+    expect(document.activeElement?.textContent).toBe("Delete this task");
+    press("Delete this task");
+    expect(server.count(DELETE)).toBe(0);
+    press("Yes, delete it");
+    await waitFor(() => expect(place).toBe("/arena/tasks"));
+    expect(server.count(DELETE)).toBe(1);
+  });
+
+  it("makes a task from the owner's own work", async () => {
+    const CREATE = "POST /api/arena/tasks";
+    const server = serve({
+      [CREATE]: { task: TASKS[4], instructions: "Do it", files: [] },
+    });
+    open("/arena/tasks/new");
+    const save = await screen.findByRole("button", { name: "Save task" });
+    const refused = (text: string) => {
+      fireEvent.click(save);
+      expect(screen.getByRole("alert").textContent).toBe(text);
+    };
+    refused("Give the task a title.");
+    type("Title", " Fix the header ");
+    refused("Say what to do.");
+    type(/^What to do/, "Make it smaller.");
+    refused("Give the command that must succeed, or choose your own votes.");
+    type("Command", 'npm "test');
+    refused("The command has a quote that is not closed.");
+    type("Command", "npm test");
+    type(/^Start at/, "--upload-pack=x");
+    refused("Start at must be a branch, a tag or a commit.");
+    type(/^Start at/, "main");
+    press("Add a hidden file");
+    type("Hidden file, path in the project", "test/new.test.mjs");
+    type("Content", "ok");
+    expect(server.count(CREATE)).toBe(0);
+    fireEvent.click(save);
+    await heading("Rewrite the settings page intro");
+    const task = {
+      title: "Fix the header",
+      summary: "",
+      tier: "S",
+      kind: "bulk-implementation",
+      time_limit_seconds: 600,
+      project_id: "p1",
+      start_at: "main",
+      instructions: "Make it smaller.",
+      check_command: ["npm", "test"],
+      hidden_files: [{ path: "test/new.test.mjs", content: "ok" }],
+    };
+    expect(server.bodies(CREATE)).toEqual([task]);
+    cleanup();
+
+    open("/arena/tasks/new");
+    await screen.findByRole("button", { name: "Save task" });
+    type("Title", "Fix the header");
+    type(/^What to do/, "Make it smaller.");
+    fireEvent.click(screen.getByRole("radio", { name: /Only my own votes/ }));
+    server.set(CREATE, refuse(400, { error: "invalid", message: "This project has no commit." }));
+    press("Save task");
+    expect(await screen.findByText("This project has no commit.")).toBeTruthy();
+    expect(server.bodies(CREATE)[1]).toMatchObject({ check_command: null, hidden_files: [] });
+  });
+});
+
+describe("a new Arena match", () => {
+  const path = "/arena/new?task=s-env-template&setup=opus-high@1&setup=sonnet-team@2&repeats=3";
+  const request = {
+    task_id: "s-env-template",
+    setups: [
+      { recipe_id: "opus-high", recipe_version: 1 },
+      { recipe_id: "sonnet-team", recipe_version: 2 },
+    ],
+    repeats: 3,
+  };
+  const ready = async (name: string | RegExp = "Start 6 runs") => {
+    await waitFor(() => expect(button(name).disabled).toBe(false));
+    return button(name);
+  };
+
+  it("starts nothing before the owner has seen the estimate and presses Start", async () => {
+    const server = serve({
+      [START]: () => Response.json({ match: RUNNING }, { status: 201 }),
+      [`${MATCHES}/${RUNNING.id}`]: { match: RUNNING },
+    });
+    open("/arena/new");
+    // A small task comes first, and is the one chosen.
+    const first = await screen.findByRole<HTMLInputElement>("radio", { name: /^Env file parser/ });
+    expect(first.checked).toBe(true);
+    expect(button("Start").disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Opus 5\.6/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Sonnet 5\.6/ }));
+    expect(button("Start 6 runs").disabled).toBe(true);
+    const start = await ready();
+    expect(screen.getByText("About $5.61")).toBeTruthy();
+    expect(
+      screen.getByText(/^Opus 5\.6 and Sonnet 5\.6 with a reviewer use the same account/),
+    ).toBeTruthy();
+    // 3 runs of 4% and 3 of 1.5%, from the results of this task.
+    expect(screen.getByText("Claude 5-hour limit").nextSibling?.textContent).toBe("About 16.5%");
+    expect(server.count(START)).toBe(0);
+    fireEvent.click(start);
+    await heading("2 of 6 runs done.");
+    expect(server.bodies(START)).toEqual([{ ...request, estimate_hash: hash("e") }]);
+  });
+
+  it("asks for the estimate once the choices stand still, and drops one that is out of date", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const slow: ((response: Response) => void)[] = [];
+    const server = serve();
+    open(path);
+    await ready();
+    const asked = server.count(ESTIMATE);
+    server.set(ESTIMATE, () => new Promise<Response>((resolve) => slow.push(resolve)));
+    const repeats = (meaning: string) =>
+      fireEvent.click(screen.getByRole("radio", { name: new RegExp(meaning) }));
+    for (const meaning of ["steadier", "real", "quick"]) repeats(meaning);
+    // Until the new one is in, the old one starts nothing.
+    expect(button("Start 2 runs").disabled).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(ESTIMATE_DELAY_MS));
+    expect(server.count(ESTIMATE)).toBe(asked + 1);
+    repeats("steadier");
+    await act(() => vi.advanceTimersByTimeAsync(ESTIMATE_DELAY_MS));
+    await act(async () => {
+      slow[1]!(Response.json(estimate({ ...request, repeats: 5 })));
+      slow[0]!(Response.json(estimate({ ...request, repeats: 1 })));
+    });
+    expect(await screen.findByText("About $9.35")).toBeTruthy();
+    expect(button("Start 10 runs").disabled).toBe(false);
+  });
+
+  it("shows a changed estimate and asks again", async () => {
+    const changed = { ...estimate(request), estimate_hash: hash("f"), total_cost_usd: 14.5 };
+    const server = serve({
+      [START]: refuse(409, { error: "estimate_changed", message: "x", estimate: changed }),
+    });
+    open(path);
+    fireEvent.click(await ready());
+    expect(await screen.findByText("About $14.50")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("The estimate has changed");
+    expect(server.count(START)).toBe(1);
+    fireEvent.click(await ready());
+    await waitFor(() => expect(server.count(START)).toBe(2));
+    expect(server.bodies(START)[1]).toMatchObject({ estimate_hash: hash("f") });
+  });
+
+  it("offers to wait for left over quota only when the owner lets Holt use it", async () => {
+    const WAIT = "POST /api/arena/waiting";
+    const LATER = "Start when quota is left over";
+    const server = serve({ [MATCHES]: { matches: IDLE.map(summary), leftover: false } });
+    open(path);
+    await ready();
+    expect(screen.queryByRole("button", { name: LATER })).toBeNull();
+    cleanup();
+
+    const list = { matches: IDLE.map(summary), waiting: [], leftover: true };
+    server.set(MATCHES, list);
+    server.set(WAIT, () => Response.json(list, { status: 201 }));
+    open(path);
+    fireEvent.click(await ready(LATER));
+    await waitFor(() => expect(place).toBe("/arena"));
+    expect(server.bodies(WAIT)).toEqual([{ ...request, estimate_hash: hash("e") }]);
+    expect(server.count(START)).toBe(0);
+  });
+
+  it("says why a setup cannot run, and does not start", async () => {
+    serve({
+      [ESTIMATE]: (body: never) =>
+        Response.json(estimate(body, { "opus-high": "The Claude sign-in has ended." })),
+    });
+    open(path);
+    expect(await screen.findByText("The Claude sign-in has ended.")).toBeTruthy();
+    expect(href("Open the setup")).toBe("/arena/setups/opus-high");
+    expect(button("Start 6 runs").disabled).toBe(true);
+    expect(button("Start when quota is left over").disabled).toBe(true);
+    expect(screen.getByRole("checkbox", { name: /^Opus 5\.6.*Cannot run now/ })).toBeTruthy();
+  });
+
+  it("waits for the match that is running", async () => {
+    serve({}, [RUNNING, ...IDLE]);
+    open(path);
+    await ready("Start when quota is left over");
+    expect(button("Start 6 runs").disabled).toBe(true);
+    expect(href("Watch it")).toBe(`/arena/${RUNNING.id}`);
+  });
+
+  it("says in plain words why the server did not start it", async () => {
+    serve({ [START]: refuse(503, { error: "runner_unavailable", message: "x" }) });
+    open(path);
+    fireEvent.click(await ready());
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Matches are not turned on in this Holt’s server yet.",
+    );
+  });
+
+  it("shows a failed estimate and tries again", async () => {
+    const server = serve({ [ESTIMATE]: refuse(500, {}) });
+    open(path);
+    expect(await screen.findByText("Unable to work out the cost.")).toBeTruthy();
+    expect(button("Start 6 runs").disabled).toBe(true);
+    server.set(ESTIMATE, (body: never) => Response.json(estimate(body)));
+    press("Try again");
+    await ready();
+  });
+
+  it("does not make up a cost it does not know", async () => {
+    serve();
+    open("/arena/new?setup=gemini&setup=opus-high");
+    expect(await screen.findByText("At least $4.20")).toBeTruthy();
+    expect(screen.getByText("Never run")).toBeTruthy();
+    expect(screen.getByText("Not known yet")).toBeTruthy();
+    cleanup();
+    open("/arena/new?setup=gemini");
+    expect(await screen.findByText("Cost not known yet")).toBeTruthy();
+  });
+
+  it("keeps the versions of a link, and leaves out what it does not know", async () => {
+    const server = serve();
+    open("/arena/new?task=nope&setup=sonnet-team@1&setup=gone&setup=%3Cb%3E&repeats=999");
+    const old = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: /^Sonnet 5\.6 with a reviewer \(version 1\)/,
+    });
+    expect(old.checked).toBe(true);
+    await ready("Start 3 runs");
+    expect(server.bodies(ESTIMATE).at(-1)).toEqual({
+      task_id: "s-env-template",
+      setups: [{ recipe_id: "sonnet-team", recipe_version: 1 }],
+      repeats: 3,
+    });
+  });
+
+  it("adds a setup and comes back with it chosen", async () => {
+    const CREATE = "POST /api/arena/recipes";
+    const server = serve({
+      [CREATE]: () => Response.json({ recipe: RECIPES[0] }, { status: 201 }),
+    });
+    open("/arena/new?setup=codex");
+    fireEvent.click(await screen.findByRole("link", { name: "Add a setup" }));
+    // A setup names its model, so that later runs use the same one.
+    expect(screen.queryByRole("option", { name: "Default model" })).toBeNull();
+    type("Effort", "high");
+    press("Save setup");
+    const added = await screen.findByRole<HTMLInputElement>("checkbox", { name: /^Opus 5\.6/ });
+    expect(added.checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^GPT/ }).checked).toBe(true);
+    expect(server.bodies(CREATE)).toEqual([
+      {
+        id: "opus-5-6-high-effort",
+        name: "Opus 5.6, high effort",
+        tool: "claude",
+        provider_account: "claude",
+        model: "opus",
+        effort: "high",
+        skill_files: [],
+        helper_agents: [],
+      },
+    ]);
   });
 });
 
 describe("Arena match page", () => {
-  const path = `/arena/${FINISHED.id}`;
-
-  it("shows the setups side by side with results, cost, time and tests", async () => {
-    serve({ ...matches(FINISHED), "GET /api/arena/results": FEW });
-    open(path);
-    expect(
-      await screen.findByRole("heading", { name: "Opus on its own passed the most runs" }),
-    ).toBeTruthy();
-    expect(await screen.findByText(/too few runs to name a winner/)).toBeTruthy();
-    const opus = screen.getByRole("region", { name: "Opus on its own" });
-    expect(opus.textContent).toContain("Opus 5.5 · High effort");
-    expect(opus.textContent).toContain("3 of 3 passed the hidden tests");
-    expect(opus.textContent).toContain("$1.26");
-    const sonnet = screen.getByRole("region", { name: "Sonnet with a Haiku helper" });
-    expect(sonnet.textContent).toContain("1 of 3 passed the hidden tests");
-    expect(sonnet.textContent).toContain("Known for 2 of 3 runs");
-    expect(sonnet.textContent).toContain("Ran out of time");
-    expect(sonnet.textContent).toContain("Failed (exit code 1)");
-    expect(sonnet.textContent).toContain("Unknown: no reading before the run");
-    expect(screen.getByRole("link", { name: "Run it again" }).getAttribute("href")).toBe(
-      "/arena/new?task=s-env-template&setup=opus-high&setup=sonnet-team&repeats=3",
+  it("shows a column for each setup with its runs, and only claims what this match saw", async () => {
+    serve();
+    open(`/arena/${FINISHED.id}`);
+    await heading("Opus 5.6 is ahead so far: 92% of tests passed at $1.40 a run.");
+    expect(screen.getByText(/This match alone, 3 runs each/)).toBeTruthy();
+    const codex = screen.getByRole("region", { name: "GPT-6.3 Astra" });
+    expect(codex.textContent).toContain("77%");
+    expect(codex.textContent).toContain("Runs passed1 of 3");
+    expect(codex.textContent).toContain("Cost per run$0.92");
+    expect(codex.textContent).toContain("Cost in total$2.81");
+    expect(within(codex).getByRole("link", { name: /Run 2.*Out of time, 9 of 16/ })).toBeTruthy();
+    expect(href("Run again")).toBe(
+      "/arena/new?task=s-env-template&setup=opus-high%401&setup=sonnet-team%402&setup=codex%401&repeats=3",
     );
+    expect(href("Add runs of GPT-6.3 Astra")).toBe(
+      "/arena/new?task=s-env-template&setup=codex%401&repeats=3",
+    );
+    expect(screen.queryByRole("link", { name: /Compare blind/ })).toBeNull();
   });
 
-  it("polls while the match runs and stops when it has finished", async () => {
+  it("sets broken runs apart, with what to do and a way to repeat them", async () => {
+    serve();
+    open(`/arena/${BROKEN.id}`);
+    expect(await screen.findByText("GPT-6.3 Astra: 2 runs broke.")).toBeTruthy();
+    expect(screen.getByText(/Sign in to the tool again, then repeat/)).toBeTruthy();
+    expect(href("Repeat 2 broken runs of GPT-6.3 Astra")).toBe(
+      "/arena/new?task=s-log-rollup&setup=codex%401&repeats=2",
+    );
+    const codex = screen.getByRole("region", { name: "GPT-6.3 Astra" });
+    expect(codex.textContent).toContain("No result yet");
+    expect(codex.querySelectorAll("[data-verdict=broken]")).toHaveLength(2);
+    expect(codex.querySelector("[data-verdict=failed]")).toBeNull();
+    cleanup();
+
+    const broken = { status: "failed", failure: "runner_error" } as const;
+    const none = match("6", [unfinished("opus-high", 1, broken), unfinished("codex", 1, broken)]);
+    serve({}, [none]);
+    open(`/arena/${none.id}`);
+    await heading("No run worked.");
+    expect(href("Repeat broken runs of all 2 setups")).toContain("setup=opus-high%401&setup=codex");
+  });
+
+  it("asks again while the match runs, and stops when it has ended", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const route = `GET /api/arena/matches/${RUNNING.id}`;
-    const server = serve({ ...matches(RUNNING), "GET /api/arena/results": FEW });
+    const route = `${MATCHES}/${RUNNING.id}`;
+    const server = serve({}, [RUNNING]);
     open(`/arena/${RUNNING.id}`);
-    expect(await screen.findByRole("heading", { name: "2 of 6 runs done" })).toBeTruthy();
-    expect(screen.getByRole("progressbar", { name: "Runs finished" })).toBeTruthy();
+    await heading("2 of 6 runs done.");
+    const [opus, codex] = ["Opus 5.6", "GPT-6.3 Astra"].map((name) =>
+      screen.getByRole("region", { name }),
+    );
+    expect(opus!.textContent).toMatch(/Working2 min \d+ s of 5 min/);
+    // The limit is on the work, not on testing it.
+    expect(codex!.textContent).toMatch(/Testing the result4 min(?: \d+ s)?Run 3/);
 
     // A failed poll keeps what is shown and is tried again.
     server.set(route, refuse(500, {}));
     await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
     expect(screen.getByText("Couldn’t refresh. Trying again.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "2 of 6 runs done" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "2 of 6 runs done." })).toBeTruthy();
 
     server.set(route, { match: { ...FINISHED, id: RUNNING.id } });
+    server.set(MATCHES, { matches: [] });
     await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
-    expect(screen.getByText("Finished")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Cancel match" })).toBeNull();
     const asked = server.count(route);
     await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS * 5));
@@ -293,325 +590,340 @@ describe("Arena match page", () => {
   });
 
   it("cancels only after a second step", async () => {
-    const cancel = `POST /api/arena/matches/${RUNNING.id}/cancel`;
-    const server = serve({
-      ...matches(RUNNING),
-      [cancel]: {
-        match: match(
-          [run("opus-high", 1), run("codex", 1, { status: "cancelled", check_passed: null })],
-          { id: RUNNING.id, status: "cancelled" },
-        ),
+    const CANCEL = `${START}/${RUNNING.id}/cancel`;
+    const stopped = unfinished("codex", 1, { status: "cancelled" });
+    const server = serve(
+      {
+        [CANCEL]: {
+          match: { ...match("2", [run("opus-high", 1), stopped]), status: "cancelled" },
+        },
       },
-    });
+      [RUNNING],
+    );
     open(`/arena/${RUNNING.id}`);
     fireEvent.click(await screen.findByRole("button", { name: "Cancel match" }));
-    expect(server.count(cancel)).toBe(0);
+    expect(server.count(CANCEL)).toBe(0);
     expect(document.activeElement?.textContent).toBe("Keep it running");
-    fireEvent.click(screen.getByRole("button", { name: "Yes, cancel it" }));
-    expect(await screen.findByRole("heading", { name: "This match was cancelled" })).toBeTruthy();
-    expect(screen.getByText(/Before that, Opus on its own passed 1 of 1/)).toBeTruthy();
-    expect(server.count(cancel)).toBe(1);
+    press("Yes, cancel it");
+    expect(await screen.findByText(/^Cancelled /)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Opus 5\.6: 100% of tests passed/ })).toBeTruthy();
+    expect(server.count(CANCEL)).toBe(1);
   });
 
-  it("explains a match in which nothing worked, an interrupted one and a missing one", async () => {
-    const broken = { status: "failed", failure: "login_unavailable", check_passed: null } as const;
-    serve(matches(match([run("opus-high", 1, broken), run("codex", 1, broken)])));
-    open(path);
-    expect(await screen.findByRole("heading", { name: "No run worked" })).toBeTruthy();
-    expect(screen.getAllByText(/could not use this account’s sign-in/).length).toBeGreaterThan(0);
-    cleanup();
+  it("deletes only after a second step, and says when it could not", async () => {
+    const DELETE = `DELETE /api/arena/matches/${FINISHED.id}`;
+    const server = serve({ [DELETE]: refuse(500, {}) });
+    open(`/arena/${FINISHED.id}`);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete match" }));
+    expect(server.count(DELETE)).toBe(0);
+    press("Yes, delete it");
+    expect((await screen.findByRole("alert")).textContent).toBe("Unable to delete the match.");
+    server.set(DELETE, { matches: [] });
+    press("Yes, delete it");
+    await waitFor(() => expect(place).toBe("/arena"));
+  });
 
-    const stopped = { ...waitingRun("codex", 1), status: "interrupted" as const };
-    serve(matches(match([run("opus-high", 1), stopped], { status: "interrupted" })));
-    open(path);
-    expect(await screen.findByText(/Holt restarted while it was running/)).toBeTruthy();
-    cleanup();
-
+  it("says when there is no such match", async () => {
     serve();
     open(`/arena/${matchId("9")}`);
-    expect(await screen.findByRole("heading", { name: "Match not found" })).toBeTruthy();
-  });
-
-  it("does not call a tie or a clean sweep of failures a win", async () => {
-    serve(matches(match([run("opus-high", 1, failedTests), run("codex", 1, failedTests)])));
-    open(path);
-    expect(await screen.findByRole("heading", { name: "No setup passed" })).toBeTruthy();
+    await heading("Match not found");
   });
 });
 
-describe("starting an Arena match", () => {
-  const choose = async () => {
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Opus on its own/ }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /Sonnet with a Haiku helper/ }));
-  };
-  const seeCost = () => fireEvent.click(screen.getByRole("button", { name: "See the cost" }));
+describe("Arena run page", () => {
+  const [first, second] = FINISHED.runs as [
+    (typeof FINISHED.runs)[number],
+    (typeof FINISHED.runs)[number],
+  ];
+  const path = `/arena/${FINISHED.id}/runs/${second.id}`;
+  const EVIDENCE = `GET /api/arena/runs/${second.id}/evidence`;
 
-  it("keeps an automatic setup name concise in the match picker", async () => {
-    serve({
-      "GET /api/arena/recipes": { recipes: [recipe("a", "Opus 5.5, high effort"), RECIPES[2]] },
-    });
-    open("/arena/new");
-    expect(await screen.findByRole("checkbox", { name: "Opus 5.5, high effort" })).toBeTruthy();
+  it("shows the code, the tests with the failed ones first, the steps and every number", async () => {
+    serve();
+    open(path);
+    expect(
+      await screen.findByText("Passed 14 of 16 test cases in 2 min 24 s for $0.47."),
+    ).toBeTruthy();
+    expect(await screen.findByText("src/parse.mjs")).toBeTruthy();
+    const tabs = screen.getByRole("tablist");
+    fireEvent.keyDown(tabs, { key: "ArrowRight" });
+    expect(document.activeElement?.textContent).toBe("Tests");
+    expect(
+      screen
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+        .slice(0, 3),
+    ).toEqual([
+      "Failedkeeps a # inside quotes",
+      "Failedrefuses a name that starts with a digit",
+      "Passedreads a plain setting",
+    ]);
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.textContent).toContain("not ok 3");
+    expect(panel.textContent).not.toContain("[31m");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Steps" }));
+    expect(screen.getAllByRole("listitem")[3]!.textContent).toBe("0:58Refusednpm install dotenv");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Numbers" }));
+    const value = (name: string) => screen.getByText(name).nextSibling?.textContent;
+    const parts = [
+      "Read, new",
+      "Read again from cache",
+      "Written to cache",
+      "Written as an answer",
+      "Written while thinking",
+    ].map((name) => Number(value(name)!.replaceAll(",", "")));
+    expect(parts.reduce((sum, part) => sum + part, 0).toLocaleString("en-US")).toBe(
+      value("All tokens"),
+    );
+    expect(value("5-hour limit")).toBe("1.5% (from 20% to 21.5%)");
+    follow("Previous run");
+    await heading("Opus 5.6, run 3");
+    expect(place).toContain("tab=numbers");
   });
 
-  it("starts nothing before the owner confirms the server's estimate", async () => {
-    const server = serve({
-      "POST /api/arena/estimate": ESTIMATE,
-      [START]: () => Response.json({ match: RUNNING }, { status: 201 }),
-      ...matches(),
-      [`GET /api/arena/matches/${RUNNING.id}`]: { match: RUNNING },
-    });
-    open("/arena/new");
-    await choose();
-    seeCost();
-    const heading = await screen.findByRole("heading", { name: "About $1.83" });
-    await waitFor(() => expect(document.activeElement).toBe(heading));
-    expect(server.count(START)).toBe(0);
-    const request = {
-      task_id: "s-env-template",
-      setups: [
-        { recipe_id: "opus-high", recipe_version: 1 },
-        { recipe_id: "sonnet-team", recipe_version: 1 },
-      ],
-      repeats: 3,
-    };
-    expect(server.calls.find(({ route }) => route.endsWith("estimate"))?.body).toEqual(request);
+  it("goes from run to run in the order of the columns, and stops at the ends", async () => {
+    serve();
+    open(`/arena/${FINISHED.id}/runs/${first.id}`);
+    await heading("Opus 5.6, run 1");
+    expect(screen.queryByRole("link", { name: "Previous run" })).toBeNull();
+    follow("Next run");
+    await heading("Opus 5.6, run 2");
+    follow("Match");
+    expect(place).toBe(`/arena/${FINISHED.id}`);
+  });
 
-    // Back to the form and here again: still nothing has started.
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
-    seeCost();
-    fireEvent.click(await screen.findByRole("button", { name: "Start 6 runs" }));
-    expect(await screen.findByRole("heading", { name: "2 of 6 runs done" })).toBeTruthy();
-    expect(server.calls.filter(({ route }) => route === START).map(({ body }) => body)).toEqual([
-      { ...request, estimate_hash: hash("e") },
+  it("says when evidence was cut, is empty, is missing or could not be loaded", async () => {
+    const server = serve({
+      [EVIDENCE]: {
+        ...evidence(second.id),
+        diff_cut: true,
+        steps_cut: true,
+        error: "\u001b[1mout",
+      },
+    });
+    open(path);
+    expect(await screen.findByText(/Only the first part is shown/)).toBeTruthy();
+    expect(screen.getByText("out")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Steps" }));
+    expect(screen.getByText(/Only a part of the steps/)).toBeTruthy();
+    cleanup();
+
+    server.set(EVIDENCE, {
+      ...evidence(second.id),
+      diff: "",
+      steps: [],
+      cases: [],
+      check_output: "",
+    });
+    open(path);
+    expect(await screen.findByText("No file was changed.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Tests" }));
+    expect(screen.getByText("No test ran on this result.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Steps" }));
+    expect(screen.getByText("No step was recorded.")).toBeTruthy();
+    cleanup();
+
+    server.set(EVIDENCE, undefined);
+    open(path);
+    expect(await screen.findByText(/This run left no code, tests or steps/)).toBeTruthy();
+    cleanup();
+
+    server.set(EVIDENCE, refuse(500, {}));
+    open(path);
+    expect(await screen.findByText("Unable to load what this run left.")).toBeTruthy();
+  });
+
+  it("gives the reason of a blank number, never a zero", async () => {
+    const blank = run("gemini", 1, {
+      cost: null,
+      limit_7d: {
+        before_percent: 20,
+        after_percent: 1,
+        delta_percent: null,
+        blank_reason: "window_reset",
+      },
+    });
+    const silent = unfinished("opus-high", 1, { status: "failed", failure: "start_failed" });
+    const entry = match("7", [blank, silent]);
+    serve({}, [entry]);
+    open(`/arena/${entry.id}/runs/${entry.runs[0]!.id}?tab=numbers`);
+    expect(await screen.findByText("Unknown: Holt has no price for this model")).toBeTruthy();
+    expect(screen.getByText("Unknown: Holt has no plan readings for this tool")).toBeTruthy();
+    expect(screen.getByText("Unknown: the plan’s limit reset during the run")).toBeTruthy();
+    follow("Next run");
+    expect(await screen.findByText("Unknown: the tool reported none")).toBeTruthy();
+    expect(screen.getAllByText("Unknown: it could not be read")).toHaveLength(3);
+  });
+
+  it("says when the match has no such run", async () => {
+    serve();
+    open(`/arena/${FINISHED.id}/runs/run-x`);
+    await heading("Run not found");
+  });
+});
+
+describe("a blind vote", () => {
+  const path = `/arena/${VOTED.id}/vote`;
+  const VOTE = `POST /api/arena/ballots/${BALLOT.ballot!.id}/vote`;
+  const names = /Opus|Sonnet|GPT|Gemini|opus-high|sonnet-team|run-4/;
+
+  it("tells nothing about the setups before the vote, and who was who after it", async () => {
+    const server = serve();
+    open(path);
+    await heading("Which result is better?");
+    expect(document.body.innerHTML).not.toMatch(names);
+    expect(document.title + place).not.toMatch(names);
+    press("Answer");
+    expect(screen.getByText(/The tool now reads the file/)).toBeTruthy();
+    expect(document.body.innerHTML).not.toMatch(names);
+    expect(server.count(`${MATCHES}/${VOTED.id}`)).toBe(0);
+
+    fireEvent.keyDown(document.body, { key: "l", ctrlKey: true });
+    expect(server.count(VOTE)).toBe(0);
+    fireEvent.keyDown(document.body, { key: "l" });
+    expect(await screen.findByText("You chose left.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Left: Sonnet 5.6 with a reviewer" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Right: Opus 5.6" })).toBeTruthy();
+    expect(server.bodies(VOTE)).toEqual([{ vote: "left" }]);
+    // One vote for a pair.
+    fireEvent.keyDown(document.body, { key: "r" });
+    expect(server.count(VOTE)).toBe(1);
+
+    const next = { ...BALLOT.ballot!, id: `ballot-${"c".repeat(16)}` };
+    server.set(`${MATCHES}/${VOTED.id}/ballot`, { ballot: next, remaining: 1 });
+    press("Next pair");
+    expect(await screen.findByRole("button", { name: "Left is better" })).toBeTruthy();
+    expect(document.body.innerHTML).not.toMatch(names);
+  });
+
+  it("stays blind when the vote could not be saved", async () => {
+    serve({ [VOTE]: refuse(500, {}) });
+    open(path);
+    fireEvent.click(await screen.findByRole("button", { name: "About the same" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Unable to save your vote.");
+    expect(document.body.innerHTML).not.toMatch(names);
+    expect(button("Left is better").disabled).toBe(false);
+  });
+
+  it("ends when no pair is left", async () => {
+    serve({ [`${MATCHES}/${VOTED.id}/ballot`]: { ballot: null, remaining: 0 } });
+    open(path);
+    await heading("Nothing left to vote on");
+    expect(href("See the match")).toBe(`/arena/${VOTED.id}`);
+  });
+});
+
+describe("Arena setups", () => {
+  const UPDATE = "PUT /api/arena/recipes/opus-high";
+
+  it("asks once whether each can run now", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = serve({
+      [ESTIMATE]: (body: never) => Response.json(estimate(body, { codex: "Sign in again." })),
+    });
+    open("/arena/setups");
+    expect(await screen.findByText("Sign in again.")).toBeTruthy();
+    expect(screen.getAllByText("Ready")).toHaveLength(3);
+    expect(href("Duplicate Opus 5.6")).toBe("/arena/setups/new?copy=opus-high");
+    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS * 5));
+    expect(server.count(ESTIMATE)).toBe(1);
+  });
+
+  it("saves a new version with a skill by its name and a helper, and goes back", async () => {
+    const server = serve({ [UPDATE]: { recipe: { ...RECIPES[0], version: 2 } } });
+    open("/arena/setups");
+    fireEvent.click(await screen.findByRole("link", { name: "Opus 5.6" }));
+    const save = await screen.findByRole("button", { name: "Save version 2" });
+    press("Add a skill");
+    type("Skill name", "../x");
+    type("What it says", "Use strict types");
+    fireEvent.click(save);
+    expect(screen.getByRole("alert").textContent).toContain("Give each skill a name");
+    type("Skill name", "types");
+    press("Add a file to it");
+    type("File in this skill", "list.md");
+    press("Add a helper");
+    type("Helper name", "Bad Name");
+    fireEvent.click(save);
+    expect(screen.getByRole("alert").textContent).toContain("Give each helper a name");
+    type("Helper name", "reviewer");
+    type("Helper model", "haiku");
+    type("Helper effort", "low");
+    expect(server.count(UPDATE)).toBe(0);
+    fireEvent.click(save);
+    await waitFor(() => expect(place).toBe("/arena/setups"));
+    expect(server.bodies(UPDATE)).toEqual([
+      {
+        name: "Opus 5.6",
+        tool: "claude",
+        provider_account: "claude",
+        model: "opus",
+        effort: "high",
+        skill_files: [
+          { path: "types/SKILL.md", content: "Use strict types" },
+          { path: "types/list.md", content: "" },
+        ],
+        helper_agents: [{ name: "reviewer", model: "haiku", effort: "low" }],
+      },
     ]);
   });
 
-  it("asks again when the estimate has changed", async () => {
-    const changed: ArenaEstimateResponse = {
-      ...ESTIMATE,
-      estimate_hash: hash("f"),
-      total_cost_usd: 4.5,
-    };
+  it("keeps a model that is not offered now, and marks it", async () => {
+    const stored = { ...RECIPES[0]!, model: "opus-old", effort: "max" as const };
     const server = serve({
-      "POST /api/arena/estimate": ESTIMATE,
-      [START]: refuse(409, { error: "estimate_changed", message: "x", estimate: changed }),
+      "GET /api/arena/recipes/opus-high": { recipe: stored, versions: [stored] },
+      [UPDATE]: { recipe: stored },
     });
-    open("/arena/new");
-    await choose();
-    seeCost();
-    fireEvent.click(await screen.findByRole("button", { name: "Start 6 runs" }));
-    expect(await screen.findByRole("heading", { name: "About $4.50" })).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain("The cost has changed");
-    expect(server.count(START)).toBe(1);
-    fireEvent.click(screen.getByRole("button", { name: "Start 6 runs" }));
-    await waitFor(() => expect(server.count(START)).toBe(2));
-    expect(server.calls.at(-1)?.body).toMatchObject({ estimate_hash: hash("f") });
+    open("/arena/setups/opus-high");
+    const model = await screen.findByLabelText<HTMLSelectElement>("Model");
+    expect(model.selectedOptions[0]!.textContent).toBe("opus-old (not available now)");
+    expect(screen.getByText(/keeps it until you choose another/)).toBeTruthy();
+    press("Save version 2");
+    await waitFor(() => expect(server.count(UPDATE)).toBe(1));
+    expect(server.bodies(UPDATE)[0]).toMatchObject({ model: "opus-old", effort: "max" });
   });
 
-  it("offers to wait for left over quota only when the owner lets Holt use it", async () => {
-    const WAIT = "POST /api/arena/waiting";
-    const waiting = {
-      id: RUNNING.id,
-      task_id: "s-env-template",
-      setup_count: 2,
-      repeats: 3,
-      created_at: new Date().toISOString(),
-      reason: "too_big",
-    };
-    const REMOVE = `DELETE /api/arena/waiting/${waiting.id}`;
-    const server = serve({ "POST /api/arena/estimate": ESTIMATE });
-    open("/arena/new");
-    await choose();
-    seeCost();
-    await screen.findByRole("button", { name: "Start 6 runs" });
-    expect(screen.queryByRole("button", { name: "Start when quota is left over" })).toBeNull();
+  it("has helpers only for Claude, and says what a copy and a version changed", async () => {
+    const CREATE = "POST /api/arena/recipes";
+    const server = serve({ [CREATE]: refuse(409, { error: "recipe_exists", message: "x" }) });
+    open("/arena/setups/new?copy=sonnet-team");
+    await heading("Copy of Sonnet 5.6 with a reviewer");
+    expect(screen.getByLabelText<HTMLInputElement>("Helper name").value).toBe("reviewer");
+    type("Model", "codex/gpt-6.3-astra");
+    expect(screen.queryByLabelText("Helper name")).toBeNull();
+    expect(screen.getByText(/The ones of this setup are left out/)).toBeTruthy();
+    press("Save setup");
+    expect((await screen.findByRole("alert")).textContent).toContain("already a setup");
+    expect(server.bodies(CREATE)[0]).toMatchObject({
+      tool: "codex",
+      helper_agents: [],
+      skill_files: [{ path: "review/SKILL.md" }],
+    });
     cleanup();
 
-    const list = { matches: [], waiting: [waiting], leftover: true };
-    server.set("GET /api/arena/matches", list);
-    server.set(WAIT, () => Response.json(list, { status: 201 }));
-    server.set(REMOVE, { ...list, waiting: [] });
-    open("/arena/new");
-    await choose();
-    seeCost();
-    fireEvent.click(await screen.findByRole("button", { name: "Start when quota is left over" }));
-    const section = await screen.findByRole("region", { name: "Waiting for left over quota" });
-    expect(within(section).getByText("It may not fit in what is left")).toBeTruthy();
-    expect(server.calls.find(({ route }) => route === WAIT)?.body).toMatchObject({
-      estimate_hash: ESTIMATE.estimate_hash,
-      repeats: 3,
-    });
-    expect(server.count(START)).toBe(0);
-    fireEvent.click(within(section).getByRole("button", { name: /^Remove/ }));
-    await waitFor(() => expect(server.count(REMOVE)).toBe(1));
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Waiting for left over quota" })).toBeNull(),
-    );
+    open("/arena/setups/sonnet-team");
+    expect(
+      await screen.findByText(/Effort: Low → Medium\. Extra instructions added\./),
+    ).toBeTruthy();
+    expect(screen.getByText("First version.")).toBeTruthy();
   });
 
-  it("cannot start where matches are not turned on", async () => {
-    serve({
-      "POST /api/arena/estimate": {
-        ...ESTIMATE,
-        status: "unknown",
-        total_cost_usd: null,
-        total_tokens: null,
-        setups: ESTIMATE.setups.map((setup) => ({
-          ...setup,
-          sample_count: 0,
-          estimated_cost_usd: null,
-          estimated_tokens: null,
-          estimated_duration_ms: null,
-          unavailable_reason: "No Arena runner is configured.",
-        })),
-      },
-    });
-    open("/arena/new");
-    await choose();
-    seeCost();
-    expect(await screen.findByRole("heading", { name: "This match cannot start" })).toBeTruthy();
-    expect(screen.getByText("Matches are not turned on in this Holt’s server yet.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Start/ })).toBeNull();
-  });
-
-  it("waits for the match that is running", async () => {
-    serve({ ...matches(RUNNING), "POST /api/arena/estimate": ESTIMATE });
-    open("/arena/new");
-    await choose();
-    seeCost();
-    expect(await screen.findByText(/Another match is running/)).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start 6 runs" }).disabled).toBe(
-      true,
-    );
-  });
-
-  it("says what is missing, and takes over an earlier match's choices", async () => {
-    const server = serve();
-    open("/arena/new?task=m-mini-kv&setup=codex&repeats=5");
-    expect((await screen.findByLabelText<HTMLSelectElement>("Task")).value).toBe("m-mini-kv");
-    expect(screen.getByLabelText<HTMLInputElement>("Runs for each setup").value).toBe("5");
-    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Codex/ }).checked).toBe(true);
-    seeCost();
-    expect(screen.getByRole("alert").textContent).toBe("Choose at least two setups.");
-    expect(server.count("POST /api/arena/estimate")).toBe(0);
-  });
-
-  it("adds a setup and comes back with it chosen", async () => {
+  it("knows the tool of an account with a name of its own", async () => {
+    const CREATE = "POST /api/arena/recipes";
+    const claude = { ...MODELS.providers[0]!, provider: "claude-work", kind: "claude" };
     const server = serve({
-      "GET /api/arena/recipes": { recipes: [RECIPES[2]] },
-      "POST /api/arena/recipes": () => Response.json({ recipe: RECIPES[0] }, { status: 201 }),
-    });
-    open("/arena/new?setup=codex");
-    fireEvent.click(await screen.findByRole("link", { name: "Add a setup" }));
-    expect(screen.queryByRole("option", { name: "Default model" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("Effort"), { target: { value: "high" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save setup" }));
-    const added = await screen.findByRole<HTMLInputElement>("checkbox", {
-      name: /Opus on its own/,
-    });
-    expect(added.checked).toBe(true);
-    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Codex/ }).checked).toBe(true);
-    expect(server.calls.find(({ route }) => route === "POST /api/arena/recipes")?.body).toEqual({
-      id: "opus-5-5-high-effort",
-      name: "Opus 5.5, high effort",
-      tool: "claude",
-      provider_account: "claude",
-      model: "opus",
-      effort: "high",
-      skill_files: [],
-      helper_agents: [],
-    });
-  });
-
-  it("supports custom provider account names using provider kind when adding a setup", async () => {
-    const server = serve({
-      "GET /api/arena/recipes": { recipes: [] },
-      "GET /api/chat/models": {
-        providers: [
-          {
-            provider: "claude-work",
-            kind: "claude",
-            label: "Claude Work",
-            models: [
-              {
-                id: "opus",
-                display_name: "Opus",
-                supported_efforts: ["high"],
-              },
-            ],
-            default_model: "opus",
-            default_effort: null,
-            source: "cli",
-          },
-        ],
-        last_choice: null,
-      },
-      "POST /api/arena/recipes": () => Response.json({ recipe: RECIPES[0] }, { status: 201 }),
+      "GET /api/chat/models": { providers: [claude], last_choice: null },
+      [CREATE]: () => Response.json({ recipe: RECIPES[0] }, { status: 201 }),
     });
     open("/arena/setups/new");
     fireEvent.click(await screen.findByRole("button", { name: "Save setup" }));
-    await screen.findByRole("heading", { name: "New match" });
-    expect(server.calls.find(({ route }) => route === "POST /api/arena/recipes")?.body).toEqual({
-      id: "opus",
-      name: "Opus",
+    await waitFor(() => expect(place).toBe("/arena/setups"));
+    expect(server.bodies(CREATE)[0]).toMatchObject({
       tool: "claude",
       provider_account: "claude-work",
       model: "opus",
-      skill_files: [],
-      helper_agents: [],
-    });
-  });
-
-  it("renders Overview contenders without N+1 detail fetches when inline contenders are present", async () => {
-    const server = serve({ ...matches(FINISHED, RUNNING), "GET /api/arena/results": WON });
-    open("/arena");
-    expect(await screen.findByText("Opus on its own: 3 of 3 passed")).toBeTruthy();
-    expect(server.count(`GET /api/arena/matches/${FINISHED.id}`)).toBe(0);
-    expect(server.count(`GET /api/arena/matches/${RUNNING.id}`)).toBe(0);
-  });
-
-  it("lists setups and saves edits as a new version with skill files and helper agents", async () => {
-    const existing = RECIPES[0]!;
-    const v2 = {
-      ...existing,
-      version: 2,
-      skill_files: [{ path: "SKILL.md", content: "Use strict types" }],
-      helper_agents: [{ name: "reviewer", model: "haiku", role: "Code review" }],
-    };
-    const server = serve({
-      "GET /api/arena/recipes/opus-high": { recipe: existing, versions: [existing] },
-      "PUT /api/arena/recipes/opus-high": () => Response.json({ recipe: v2 }, { status: 201 }),
-    });
-    open("/arena/setups");
-    expect(await screen.findByRole("heading", { name: "Setups" })).toBeTruthy();
-    const editLinks = screen.getAllByRole("link", { name: "Edit" });
-    fireEvent.click(editLinks[0]!);
-    expect(await screen.findByRole("heading", { name: "Opus on its own (v1)" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Version history" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Add skill file" }));
-    fireEvent.change(screen.getByLabelText("File path"), { target: { value: "SKILL.md" } });
-    fireEvent.change(screen.getByLabelText("Content"), { target: { value: "Use strict types" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add helper agent" }));
-    fireEvent.change(screen.getByLabelText("Helper name"), { target: { value: "reviewer" } });
-    fireEvent.change(screen.getByLabelText("Helper model"), { target: { value: "haiku" } });
-    fireEvent.change(screen.getByLabelText("Role (optional)"), {
-      target: { value: "Code review" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Save as v2" }));
-    expect(await screen.findByRole("heading", { name: "Setups" })).toBeTruthy();
-    expect(
-      server.calls.find(({ route }) => route === "PUT /api/arena/recipes/opus-high")?.body,
-    ).toEqual({
-      name: "Opus on its own",
-      tool: "claude",
-      provider_account: "claude",
-      model: "opus",
-      effort: "high",
-      skill_files: [{ path: "SKILL.md", content: "Use strict types" }],
-      helper_agents: [{ name: "reviewer", role: "Code review", model: "haiku" }],
     });
   });
 });

@@ -64,6 +64,7 @@ export function ResultTable({
   active?: string | undefined;
   onActive?: (key: string | undefined) => void;
 }) {
+  const isTested = rows.some(({ score }) => score !== null);
   const columns = COLUMNS.filter(({ isKnown }) => isKnown === undefined || rows.some(isKnown));
   return (
     <div className="arena-frame">
@@ -72,7 +73,7 @@ export function ResultTable({
         <thead>
           <tr>
             <th scope="col">Setup</th>
-            <th scope="col">Result</th>
+            {isTested ? <th scope="col">Result</th> : null}
             {columns.map(({ label }) => (
               <th key={label} scope="col">
                 {label}
@@ -89,9 +90,11 @@ export function ResultTable({
               onPointerLeave={() => onActive?.(undefined)}
             >
               <th scope="row">{row.name}</th>
-              <td className="arena-result">
-                <Value value={row.score} format={formatRate} />
-              </td>
+              {isTested ? (
+                <td className="arena-result">
+                  <Value value={row.score} format={formatRate} />
+                </td>
+              ) : null}
               {columns.map(({ label, cell }) => (
                 <td key={label} data-label={label}>
                   {cell(row)}

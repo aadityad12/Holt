@@ -39,13 +39,15 @@ export function RunState({ run }: { run: ArenaRunDto }) {
   );
 }
 
-function RunCell({ run, limitMs }: { run: ArenaRunDto; limitMs: number | undefined }) {
+function RunCell({ run, limitMs: allowed }: { run: ArenaRunDto; limitMs: number | undefined }) {
+  // The limit is on the setup's own work, not on testing what it left.
+  const limitMs = run.phase === "checking" ? undefined : allowed;
   const name = `Run ${run.repeat_number}`;
   if (run.status === "queued") {
     return (
       <div className="arena-cell">
         <span className="arena-note">{name}</span>
-        <RunState run={run} />
+        <span className="arena-quiet">{runLabel(run)}</span>
       </div>
     );
   }
@@ -239,13 +241,13 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
           {running ? null : (
             <div className="arena-actions">
               {match.votes_open === 0 ? null : (
-                <ArenaLink to={`/arena/${match.id}/vote`} className="btn-secondary">
+                <ArenaLink to={`/arena/${match.id}/vote`} className="btn-primary">
                   Compare blind ({match.votes_open})
                 </ArenaLink>
               )}
               <ArenaLink
                 to={newMatch(match.task_id, contenders, match.repeats)}
-                className="btn-primary"
+                className={match.votes_open === 0 ? "btn-primary" : "btn-secondary"}
               >
                 Run again
               </ArenaLink>

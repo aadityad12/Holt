@@ -103,7 +103,6 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
       ? undefined
       : { run: found, name: contenders.find(({ key }) => key === setupKey(found))!.name };
   };
-  const left = reveal?.answer.remaining ?? 0;
   return (
     <section className="arena-stack arena-vote" aria-labelledby="arena-vote">
       <div>
@@ -127,7 +126,7 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
         </div>
         <p className="arena-meta">
           Two setups did the same task. You see who made which after your vote.{" "}
-          {plural(data.remaining, "pair")} to go.
+          {plural(reveal?.answer.remaining ?? data.remaining, "pair")} to go.
         </p>
       </div>
       <div className="arena-segments arena-phone-only" role="group" aria-label="Side">
@@ -200,7 +199,7 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
               </ul>
               <p className="arena-note">{DOLLARS_NOTE}</p>
             </div>
-            {left > 0 ? (
+            {reveal.answer.remaining > 0 ? (
               <button type="button" className="btn-primary" onClick={reload}>
                 Next pair
               </button>
