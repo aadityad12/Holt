@@ -2,10 +2,11 @@
 import {
   ARENA_TASK_KINDS,
   ARENA_TASK_TIERS,
+  arenaCreateTaskRequestSchema,
   type ArenaTaskKind,
   type ArenaTaskTier,
 } from "@holt/shared";
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { createArenaTask, fetchProjects } from "../api.js";
 import type { PageProps } from "./ArenaPage.js";
@@ -40,6 +41,35 @@ export function splitCommand(text: string): string[] | undefined {
   return quote === "" ? words : undefined;
 }
 
+/** What is wrong with a field that the server would refuse. */
+function problemText(
+  field: string,
+  {
+    instructions,
+    check_command: words,
+  }: { instructions: string; check_command?: string[] | null | undefined },
+): string {
+  switch (field) {
+    case "title":
+      return "Give the task a title.";
+    case "start_at":
+      return "Start at must be a branch, a tag or a commit.";
+    case "instructions":
+      return instructions === "" ? "Say what to do." : "This text is too long for a task.";
+    case "check_command":
+      if (words == null) return "The command has a quote that is not closed.";
+      if (words.length === 0)
+        return "Give the command that must succeed, or choose your own votes.";
+      return words.length > 32
+        ? `The command has ${words.length} parts, and 32 are the most. Put it in a script of the project.`
+        : "A part of the command is empty or too long.";
+    case "hidden_files":
+      return "The path or the content of a hidden file is too long.";
+    default:
+      return "Holt cannot take this task as it is.";
+  }
+}
+
 type Judge = "command" | "votes";
 
 export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
@@ -62,6 +92,13 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
   const [judge, setJudge] = useState<Judge>("command");
   const [command, setCommand] = useState("");
   const [hidden, setHidden] = useState<{ path: string; content: string }[]>([]);
+  /** The field that kept the task from being saved. */
+  const [problem, setProblem] = useState<{ field: string; text: string }>();
+  const form = useRef<HTMLFormElement | null>(null);
+  useEffect(() => {
+    if (problem !== undefined)
+      form.current?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus();
+  }, [problem]);
   const projectId = picked === "" ? (projects?.[0]?.id ?? "") : picked;
 
   const change = (index: number, over: Partial<(typeof hidden)[number]>) =>
@@ -70,46 +107,39 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
   const save = (event: FormEvent) => {
     event.preventDefault();
     const check = judge === "votes" ? null : splitCommand(command);
-    const files = hidden.filter(({ path }) => path.trim() !== "");
-    const problem =
-      title.trim() === ""
-        ? "Give the task a title."
-        : instructions.trim() === ""
-          ? "Say what to do."
-          : !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(startAt.trim())
-            ? "Start at must be a branch, a tag or a commit."
-            : check === undefined
-              ? "The command has a quote that is not closed."
-              : check?.length === 0
-                ? "Give the command that must succeed, or choose your own votes."
-                : "";
-    if (problem !== "" || check === undefined) {
-      setError(problem);
+    const asked = {
+      title: title.trim(),
+      summary: summary.trim(),
+      tier,
+      kind,
+      time_limit_seconds: minutes * 60,
+      project_id: projectId,
+      start_at: startAt.trim(),
+      instructions: instructions.trim(),
+      check_command: check,
+      hidden_files: judge === "votes" ? [] : hidden.filter(({ path }) => path.trim() !== ""),
+    };
+    const request = arenaCreateTaskRequestSchema.safeParse(asked);
+    if (!request.success) {
+      const field = String(request.error.issues[0]?.path[0]);
+      setError("");
+      setProblem({ field, text: problemText(field, asked) });
       return;
     }
+    setProblem(undefined);
     run(
       () =>
-        createArenaTask(
-          {
-            title: title.trim(),
-            summary: summary.trim(),
-            tier,
-            kind,
-            time_limit_seconds: minutes * 60,
-            project_id: projectId,
-            start_at: startAt.trim(),
-            instructions: instructions.trim(),
-            check_command: check,
-            hidden_files: judge === "votes" ? [] : files,
-          },
-          { onUnauthorized },
-        ).then(({ task }) => {
+        createArenaTask(request.data, { onUnauthorized }).then(({ task }) => {
           reloadCatalog();
           navigate(`/arena/tasks/${task.id}`, { replace: true });
         }),
       "Unable to make the task.",
     );
   };
+  const mark = (field: string) =>
+    problem?.field === field ? { "aria-invalid": true, "aria-describedby": "arena-problem" } : {};
+  const problemOf = (field: string) =>
+    problem?.field === field ? <ErrorText id="arena-problem">{problem.text}</ErrorText> : null;
 
   return (
     <section aria-labelledby="arena-new-task">
@@ -126,7 +156,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
               : "A task starts from one of your projects, and there is none yet. Start a chat in a project first."}
         </p>
       ) : (
-        <form className="arena-form" onSubmit={save} noValidate>
+        <form ref={form} className="arena-form" onSubmit={save} noValidate>
           <fieldset>
             <legend>The work</legend>
             <div className="arena-pair">
@@ -145,6 +175,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
                 <input
                   type="text"
                   value={startAt}
+                  {...mark("start_at")}
                   spellCheck={false}
                   onChange={(event) => setStartAt(event.target.value)}
                 />
@@ -153,15 +184,18 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
                 </span>
               </label>
             </div>
+            {problemOf("start_at")}
             <label className="arena-field">
               <span>Title</span>
               <input
                 type="text"
                 maxLength={120}
                 value={title}
+                {...mark("title")}
                 onChange={(event) => setTitle(event.target.value)}
               />
             </label>
+            {problemOf("title")}
             <label className="arena-field">
               <span>In one sentence (optional)</span>
               <input
@@ -176,12 +210,14 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
               <textarea
                 rows={8}
                 value={instructions}
+                {...mark("instructions")}
                 onChange={(event) => setInstructions(event.target.value)}
               />
               <span className="arena-note">
                 Every setup gets exactly this text, and nobody answers its questions.
               </span>
             </label>
+            {problemOf("instructions")}
             <div className="arena-pair">
               <label className="arena-field">
                 <span>Kind</span>
@@ -251,11 +287,13 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
                     className="arena-code"
                     placeholder="node --test"
                     value={command}
+                    {...mark("check_command")}
                     spellCheck={false}
                     autoCapitalize="off"
                     onChange={(event) => setCommand(event.target.value)}
                   />
                 </label>
+                {problemOf("check_command")}
                 {hidden.map((file, index) => (
                   <div key={index} className="arena-item">
                     <label className="arena-field">
@@ -289,6 +327,7 @@ export function NewTask({ reloadCatalog, onUnauthorized }: PageProps) {
                     </button>
                   </div>
                 ))}
+                {problemOf("hidden_files")}
                 <div className="arena-actions">
                   <button
                     type="button"

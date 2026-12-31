@@ -14,6 +14,7 @@ import { relativeTime } from "../relative-time.js";
 import {
   answerOfGroup,
   bestLine,
+  byResult,
   contendersOf,
   groupKey,
   rowsOfGroup,
@@ -25,7 +26,9 @@ import {
   BackLink,
   ConfirmAction,
   DOLLARS_NOTE,
+  isActive,
   isRunning,
+  isStopping,
   StaleNotice,
   Unloaded,
   useMatch,
@@ -141,7 +144,8 @@ function BrokenRuns({
       ))}
       {broken.length > 1 && taskId !== undefined ? (
         <ArenaLink to={newMatch(taskId, broken, most)} className="btn-secondary">
-          Repeat broken runs of all {broken.length} setups
+          Repeat all {broken.length} setups, {plural(most, "run")} each ({most * broken.length} in
+          total)
         </ArenaLink>
       ) : null}
     </div>
@@ -158,7 +162,7 @@ function SetupColumn({
   task: ArenaTaskSummaryDto | undefined;
 }) {
   const limitMs = task === undefined ? undefined : task.time_limit_seconds * 1000;
-  const { name, runs, score, passed, cost, totalCost, time, all } = contender;
+  const { name, runs, score, passed, cost, totalCost, isTotalWhole, time, all } = contender;
   return (
     <section className="arena-column" aria-label={name}>
       <div className="arena-column-head">
@@ -179,14 +183,17 @@ function SetupColumn({
           </div>
           <div>
             <dt>Cost in total</dt>
-            <dd>{orUnknown(totalCost, formatDollars)}</dd>
+            <dd>
+              {totalCost === null || isTotalWhole ? "" : "At least "}
+              {orUnknown(totalCost, formatDollars)}
+            </dd>
           </div>
           <div>
             <dt>Time per run</dt>
             <dd>{orUnknown(time, formatDuration)}</dd>
           </div>
         </dl>
-        {isRunning(match) || task === undefined ? null : (
+        {isActive(match) || task === undefined ? null : (
           <ArenaLink
             to={newMatch(match.task_id, [contender], match.repeats)}
             aria-label={`Add runs of ${name}`}
@@ -211,16 +218,18 @@ function headlineOf(
   results: ArenaResultsResponse | undefined,
   catalog: Catalog,
 ): { lead: string; rest: string } {
-  const rows = contenders
-    .filter(({ runs }) => runs > 0)
-    .sort(
-      (a, b) => (b.score ?? -1) - (a.score ?? -1) || (a.cost ?? Infinity) - (b.cost ?? Infinity),
-    );
+  const rows = contenders.filter(({ runs }) => runs > 0).sort(byResult);
   const hasCases = match.runs.some((run) => run.cases_total !== null);
   if (match.status === "running") {
     return {
       lead: `${match.completed_runs} of ${plural(match.total_runs, "run")} done.`,
       rest: bestLine(rows, hasCases) || "The first result is on its way.",
+    };
+  }
+  if (isStopping(match)) {
+    return {
+      lead: `Stopping ${plural(match.running_runs, "run")}.`,
+      rest: "Another match can start when this one has ended.",
     };
   }
   if (rows.length === 0) {
@@ -234,15 +243,16 @@ function headlineOf(
   const group = results?.groups.find(
     (entry) => groupKey(entry) === `${match.task_id}@${match.task_version}`,
   );
-  if (results === undefined || group === undefined) return { lead: "Finished.", rest: line };
-  const { lead, rest } = answerOfGroup(
+  if (results === undefined || group === undefined)
+    return { lead: match.status === "completed" ? "Finished." : "Ended early.", rest: line };
+  const { lead, rest, label } = answerOfGroup(
     group,
     rowsOfGroup(group, catalog.recipes).filter(({ key }) => rows.some((row) => row.key === key)),
     results,
     catalog.tasks?.find(({ id }) => id === match.task_id),
   );
   if (line === "") return { lead, rest };
-  if (rows.length > 1) return { lead, rest: line };
+  if (rows.length > 1) return { lead, rest: label?.certainty === "mixed" ? rest : line };
   return {
     lead: line,
     rest: contenders.length > 1 ? "No other setup has a result in this match." : rest,
@@ -253,12 +263,14 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const loaded = useMatch(id, onUnauthorized);
-  const { data: results } = useResults(onUnauthorized);
   const { data: match, failure, setData } = loaded;
+  // Results from before the end are without this match, so they are not asked for until then.
+  const { data: results } = useResults(onUnauthorized, match !== undefined && !isActive(match));
   const back = { to: "/arena", label: "Results" };
   if (match === undefined) return <Unloaded what="match" back={back} loaded={loaded} />;
 
   const running = isRunning(match);
+  const stopping = isStopping(match);
   const contenders = contendersOf(match, catalog.recipes);
   const { lead, rest } = headlineOf(match, contenders, results, catalog);
   const task = catalog.tasks?.find((entry) => entry.id === match.task_id);
@@ -275,7 +287,7 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
           <h1 id="arena-match" className="page-title">
             {taskTitle(match.task_id, catalog.tasks)}
           </h1>
-          {running ? null : (
+          {running || stopping ? null : (
             <div className="arena-actions">
               {match.votes_open === 0 ? null : (
                 <ArenaLink to={`/arena/${match.id}/vote`} className="btn-primary">
@@ -303,7 +315,7 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
           )}
         </p>
       </div>
-      {running ? <StaleNotice failure={failure} /> : null}
+      {running || stopping ? <StaleNotice failure={failure} /> : null}
       <div className="arena-answer" role="status">
         <h2>{lead}</h2>
         {rest === "" ? null : <p className="arena-answer-rest">{rest}</p>}
@@ -313,7 +325,7 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
             max={match.total_runs}
             aria-label="Runs finished"
           />
-        ) : (
+        ) : stopping ? null : (
           <p className="arena-note">
             This match alone, {plural(match.repeats, "run")} each.{" "}
             <ArenaLink to={`/arena?show=${match.task_id}@${match.task_version}`}>
@@ -348,7 +360,7 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
             })
           }
         />
-      ) : (
+      ) : stopping ? null : (
         <ConfirmAction
           key="delete"
           label="Delete match"

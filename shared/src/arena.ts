@@ -385,11 +385,11 @@ export type ArenaBallotResponse = z.infer<typeof arenaBallotResponseSchema>;
 
 export const arenaVoteRequestSchema = z.strictObject({ vote: z.enum(ARENA_VOTES) });
 
-/** Only the answer to a vote names the two. */
+/** Only the answer to a vote names the two; null while a pair with one of them is still open. */
 export const arenaVoteResponseSchema = z.strictObject({
   vote: z.enum(ARENA_VOTES),
-  left_run_id: z.string().min(1),
-  right_run_id: z.string().min(1),
+  left_run_id: z.string().min(1).nullable(),
+  right_run_id: z.string().min(1).nullable(),
   remaining: count,
 });
 export type ArenaVoteResponse = z.infer<typeof arenaVoteResponseSchema>;

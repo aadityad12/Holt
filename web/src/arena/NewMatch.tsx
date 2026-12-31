@@ -15,7 +15,7 @@ import {
   type ArenaSetupRef,
   type ArenaTaskSummaryDto,
 } from "@holt/shared";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   arenaRefusal,
@@ -31,7 +31,8 @@ import {
   BackLink,
   DOLLARS_NOTE,
   ErrorText,
-  isRunning,
+  isActive,
+  isStopping,
   Loading,
   refusalText,
   useAction,
@@ -72,7 +73,11 @@ function parseSetup(text: string): ArenaSetupRef | undefined {
 type Answered<T> = { of: string; data?: T; failure?: unknown };
 
 /** The estimate for `request`, asked when it has stood still for a moment. An older answer is dropped. */
-function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: () => void) {
+function useEstimate(
+  request: ArenaEstimateRequest | undefined,
+  onAnswer: (answer: ArenaEstimateResponse) => void,
+  onUnauthorized: () => void,
+) {
   const of = request === undefined ? "" : JSON.stringify(request);
   const [state, setState] = useState<Answered<ArenaEstimateResponse>>({ of: "" });
   const [attempt, setAttempt] = useState(0);
@@ -86,7 +91,9 @@ function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: 
         onUnauthorized,
       }).then(
         (data) => {
-          if (!signal.aborted) setState({ of, data });
+          if (signal.aborted) return;
+          setState({ of, data });
+          onAnswer(data);
         },
         (failure: unknown) => {
           if (!signal.aborted && !(failure instanceof UnauthorizedError)) setState({ of, failure });
@@ -97,7 +104,7 @@ function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: 
       clearTimeout(timer);
       controller.abort();
     };
-  }, [of, attempt, onUnauthorized]);
+  }, [of, attempt, onAnswer, onUnauthorized]);
   const isCurrent = state.of === of;
   return {
     /** Kept, but not current, while the next one is on its way. */
@@ -108,54 +115,64 @@ function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: 
       setState({ of: "" });
       setAttempt((count) => count + 1);
     },
-    replace: (data: ArenaEstimateResponse) => setState({ of, data }),
+    replace: (data: ArenaEstimateResponse) => {
+      setState({ of, data });
+      onAnswer(data);
+    },
   };
 }
 
-/** Whether each setup can run now, asked once for the page: null when it can, else why not. */
+const readyKey = (taskId: string, setup: string) => `${taskId} ${setup}`;
+
+/**
+ * Whether each setup can run a task now: null when it can, else why not, undefined when not known.
+ * Every setup is asked about once for each task, but for `skip`, which an estimate tells of.
+ */
 export function useReadiness(
-  { recipes, tasks }: Catalog,
+  recipes: Catalog["recipes"],
+  taskId: string,
+  skip: readonly string[],
   onUnauthorized: () => void,
-): ReadonlyMap<string, string | null> | undefined {
-  const [ready, setReady] = useState<ReadonlyMap<string, string | null>>();
-  const taskId = tasks?.[0]?.id;
+) {
+  const [known, setKnown] = useState<ReadonlyMap<string, string | null>>(new Map());
+  const learn = useCallback(
+    ({ task_id, setups }: ArenaEstimateResponse) =>
+      setKnown(
+        (now) =>
+          new Map([
+            ...now,
+            ...setups.map(
+              (setup) => [readyKey(task_id, setupKey(setup)), setup.unavailable_reason] as const,
+            ),
+          ]),
+      ),
+    [],
+  );
+  const missing = (taskId === "" ? [] : (recipes ?? []))
+    .map(({ id, version }) => setupKey({ recipe_id: id, recipe_version: version }))
+    .filter((key) => !skip.includes(key) && !known.has(readyKey(taskId, key)))
+    .join(" ");
   useEffect(() => {
-    if (taskId === undefined || recipes === null) return undefined;
+    if (missing === "") return undefined;
+    const setups = missing.split(" ").flatMap((key) => parseSetup(key) ?? []);
     const controller = new AbortController();
     const { signal } = controller;
-    const parts = Array.from(
-      { length: Math.ceil(recipes.length / ARENA_MAX_SETUPS_PER_MATCH) },
-      (_, index) =>
-        recipes.slice(index * ARENA_MAX_SETUPS_PER_MATCH, (index + 1) * ARENA_MAX_SETUPS_PER_MATCH),
-    );
-    void Promise.all(
-      parts.map((part) =>
-        estimateArenaMatch(
-          {
-            task_id: taskId,
-            repeats: 1,
-            setups: part.map(({ id, version }) => ({ recipe_id: id, recipe_version: version })),
-          },
-          { signal, onUnauthorized },
-        ),
-      ),
-    ).then(
-      (answers) => {
-        if (signal.aborted) return;
-        setReady(
-          new Map(
-            answers.flatMap(({ setups }) =>
-              setups.map((setup) => [setupKey(setup), setup.unavailable_reason] as const),
-            ),
-          ),
-        );
-      },
-      // Starting a match asks again, and says why it cannot.
-      () => undefined,
-    );
+    for (let at = 0; at < setups.length; at += ARENA_MAX_SETUPS_PER_MATCH) {
+      const part = setups.slice(at, at + ARENA_MAX_SETUPS_PER_MATCH);
+      void estimateArenaMatch(
+        { task_id: taskId, repeats: 1, setups: part },
+        { signal, onUnauthorized },
+      ).then(
+        (answer) => {
+          if (!signal.aborted) learn(answer);
+        },
+        // Starting a match asks again, and says why it cannot.
+        () => undefined,
+      );
+    }
     return () => controller.abort();
-  }, [taskId, recipes, onUnauthorized]);
-  return ready;
+  }, [taskId, missing, learn, onUnauthorized]);
+  return { reasonOf: (setup: string) => known.get(readyKey(taskId, setup)), learn };
 }
 
 /** Setups that share an account run one after the other; the longest of these lines is the time. */
@@ -362,7 +379,12 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
       { replace: true, state },
     );
 
-  const ready = useReadiness(catalog, onUnauthorized);
+  const { reasonOf, learn } = useReadiness(
+    catalog.recipes,
+    taskId,
+    [...chosen.keys()],
+    onUnauthorized,
+  );
   const { data: results } = useResults(onUnauthorized);
   const isTooMany = chosen.size > ARENA_MAX_SETUPS_PER_MATCH;
   const request: ArenaEstimateRequest | undefined =
@@ -376,9 +398,13 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
           })),
           repeats,
         };
-  const { estimate, isCurrent, failure, retry, replace } = useEstimate(request, onUnauthorized);
+  const { estimate, isCurrent, failure, retry, replace } = useEstimate(
+    request,
+    learn,
+    onUnauthorized,
+  );
   const { busy, error, setError, run } = useAction();
-  const running = matches.data?.matches.find(isRunning);
+  const running = matches.data?.matches.find(isActive);
   const blocked = isCurrent
     ? (estimate?.setups.filter((setup) => setup.unavailable_reason !== null) ?? [])
     : [];
@@ -439,7 +465,7 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
                       ({ id, version }) =>
                         id === entry.recipe_id && version === entry.recipe_version,
                     );
-                    const reason = ready?.get(key);
+                    const reason = reasonOf(key);
                     return (
                       <label key={key} className="arena-option">
                         <input
@@ -533,7 +559,10 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
             ))}
             {running === undefined ? null : (
               <div className="arena-notice">
-                <p>Another match is running. This one can start when it ends.</p>
+                <p>
+                  Another match is {isStopping(running) ? "stopping" : "running"}. This one can
+                  start when it has ended.
+                </p>
                 <ArenaLink to={`/arena/${running.id}`}>Watch it</ArenaLink>
               </div>
             )}

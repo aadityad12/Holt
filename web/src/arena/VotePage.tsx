@@ -2,8 +2,13 @@
  * `/arena/:id/vote`: two results side by side. Which setup made which is not asked of the server,
  * nor shown, before the vote is in.
  */
-import type { ArenaMatchDetailDto, ArenaVote, ArenaVoteResponse } from "@holt/shared";
-import { useCallback, useEffect, useState } from "react";
+import type {
+  ArenaMatchDetailDto,
+  ArenaMatchSummaryDto,
+  ArenaVote,
+  ArenaVoteResponse,
+} from "@holt/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   ApiResponseError,
@@ -30,7 +35,10 @@ import { formatDollars, orUnknown, plural, runCost, setupKey, taskTitle } from "
 import { RunState } from "./MatchPage.js";
 
 /** What both were asked to do: without it, nobody can say which did it better. */
-function Request({ taskId, onUnauthorized }: AuthProps & { taskId: string }) {
+function Request({
+  match: { task_id: taskId, task_version: version },
+  onUnauthorized,
+}: AuthProps & { match: ArenaMatchSummaryDto }) {
   const load = useCallback(
     (signal: AbortSignal) => fetchArenaTask(taskId, { signal, onUnauthorized }),
     [taskId, onUnauthorized],
@@ -39,7 +47,11 @@ function Request({ taskId, onUnauthorized }: AuthProps & { taskId: string }) {
   return (
     <details className="arena-request">
       <summary>What they were told to do</summary>
-      {data !== undefined ? (
+      {data !== undefined && data.task.version !== version ? (
+        <p className="arena-note">
+          The task has changed since this match, and Holt no longer has the text they got.
+        </p>
+      ) : data !== undefined ? (
         <div className="arena-paper">
           <SafeMarkdown showHtml>{data.instructions}</SafeMarkdown>
         </div>
@@ -56,6 +68,7 @@ function Request({ taskId, onUnauthorized }: AuthProps & { taskId: string }) {
   );
 }
 
+/** A letter moves to its button, and Enter votes. A vote cannot be taken back. */
 const VOTES: readonly { vote: ArenaVote; label: string; key: string }[] = [
   { vote: "left", label: "Left is better", key: "L" },
   { vote: "tie", label: "About the same", key: "S" },
@@ -83,22 +96,41 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
     answer: ArenaVoteResponse;
     match: ArenaMatchDetailDto;
   }>();
-  const { busy, error, setError, run } = useAction();
+  /** The pair voted on last, where who made which stays open or could not be loaded. */
+  const [saved, setSaved] = useState<{ ballot: string; note: string }>();
+  const { busy, error, run } = useAction();
   const ballot = data?.ballot ?? undefined;
   const reveal = told !== undefined && told.ballot === ballot?.id ? told : undefined;
-  const taskId = matches.data?.matches.find((match) => match.id === id)?.task_id;
-  const isOpen = ballot !== undefined && reveal === undefined && !busy;
+  const isSaved = saved !== undefined && saved.ballot === ballot?.id;
+  const match = matches.data?.matches.find((entry) => entry.id === id);
+  const isOpen = ballot !== undefined && reveal === undefined && !isSaved && !busy;
+  const title = useRef<HTMLHeadingElement | null>(null);
+  const lastBallot = useRef(ballot?.id);
+  useEffect(() => {
+    // The next pair starts from the top, so that a second Enter does not vote on it.
+    if (lastBallot.current !== undefined) title.current?.focus();
+    lastBallot.current = ballot?.id;
+  }, [ballot?.id]);
 
   const cast = (vote: ArenaVote) => {
     if (!isOpen) return;
     run(async () => {
       const answer = await voteArenaBallot(ballot.id, vote, { onUnauthorized });
       matches.reload();
-      const names = await fetchArenaMatch(id, { onUnauthorized }).catch(() => undefined);
+      const isNamed = answer.left_run_id !== null && answer.right_run_id !== null;
+      const names = isNamed
+        ? await fetchArenaMatch(id, { onUnauthorized }).catch(() => undefined)
+        : undefined;
       if (names === undefined) {
-        setError("Your vote is saved, but Holt could not load which setups these were.");
+        const note = isNamed
+          ? "Holt could not load which setups these were."
+          : "You see who made which after the last vote on these results.";
+        setSaved({ ballot: ballot.id, note: `Your vote is saved. ${note}` });
         reload();
-      } else setTold({ ballot: ballot.id, answer, match: names.match });
+      } else {
+        setSaved(undefined);
+        setTold({ ballot: ballot.id, answer, match: names.match });
+      }
     }, "Unable to save your vote.");
   };
   useEffect(() => {
@@ -111,7 +143,7 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
       )
         return;
       const picked = VOTES.find(({ key }) => key === event.key.toUpperCase());
-      if (picked !== undefined) cast(picked.vote);
+      if (picked !== undefined) document.getElementById(`arena-vote-${picked.vote}`)?.focus();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -147,7 +179,7 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
       <div>
         <BackLink {...back} />
         <div className="arena-head">
-          <h1 id="arena-vote" className="page-title">
+          <h1 id="arena-vote" className="page-title" ref={title} tabIndex={-1}>
             Which result is better?
           </h1>
           <div className="arena-segments" role="group" aria-label="What to compare">
@@ -164,11 +196,13 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
           </div>
         </div>
         <p className="arena-meta">
-          {taskId === undefined ? null : <strong>{taskTitle(taskId, catalog.tasks)}. </strong>}
-          Two setups did this task. You see who made which after your vote.{" "}
+          {match === undefined ? null : (
+            <strong>{taskTitle(match.task_id, catalog.tasks)}. </strong>
+          )}
+          Two setups did this task. You see who made which after your last vote on these results.{" "}
           {plural(reveal?.answer.remaining ?? data.remaining, "pair")} to go.
         </p>
-        {taskId === undefined ? null : <Request taskId={taskId} onUnauthorized={onUnauthorized} />}
+        {match === undefined ? null : <Request match={match} onUnauthorized={onUnauthorized} />}
       </div>
       <div className="arena-segments arena-phone-only" role="group" aria-label="Side">
         {SIDES.map((which) => (
@@ -205,11 +239,19 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
       </div>
       <div className="arena-vote-bar">
         <ErrorText>{error}</ErrorText>
-        {reveal === undefined ? (
+        <p className="arena-note" role="status">
+          {reveal === undefined ? saved?.note : null}
+        </p>
+        {isSaved ? (
+          <button type="button" className="btn-primary" onClick={reload}>
+            Next pair
+          </button>
+        ) : reveal === undefined ? (
           <div className="arena-votes" role="group" aria-label="Your vote">
             {VOTES.map(({ vote, label, key }) => (
               <button
                 key={vote}
+                id={`arena-vote-${vote}`}
                 type="button"
                 className="btn-secondary"
                 disabled={busy}
@@ -217,7 +259,9 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
                 onClick={() => cast(vote)}
               >
                 {label}
-                <kbd aria-hidden="true">{key}</kbd>
+                <kbd aria-hidden="true" title={`Press ${key}, then Enter`}>
+                  {key}
+                </kbd>
               </button>
             ))}
           </div>

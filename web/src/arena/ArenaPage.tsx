@@ -12,7 +12,7 @@ import {
 import { LoadError } from "../components/LoadError.js";
 import {
   ArenaLink,
-  isRunning,
+  isActive,
   Loading,
   refusalText,
   useLoad,
@@ -57,9 +57,9 @@ async function loadCatalog(options: {
   };
 }
 
-/** A running match changes by itself, and a waiting one may start by itself. */
+/** A match that runs or stops changes by itself, and a waiting one may start by itself. */
 const isChanging = ({ matches, waiting = [] }: ArenaMatchesResponse) =>
-  waiting.length > 0 || matches.some(isRunning);
+  waiting.length > 0 || matches.some(isActive);
 
 export function ArenaPage({ onUnauthorized }: AuthProps) {
   const { pathname } = useLocation();
@@ -80,7 +80,7 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
     lastPath.current = pathname;
   }, [pathname, reloadMatches]);
 
-  const running = matches.data?.matches.find(isRunning);
+  const running = matches.data?.matches.find(isActive);
   const isTab = /^\/arena(?:\/tasks|\/setups)?\/?$/.test(pathname);
   if (catalog === undefined) {
     const isAbsent = failure instanceof ApiResponseError && failure.status === 404;

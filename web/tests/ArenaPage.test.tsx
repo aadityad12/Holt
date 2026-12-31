@@ -301,6 +301,12 @@ describe("Arena tasks", () => {
     refused("Give the command that must succeed, or choose your own votes.");
     type("Command", 'npm "test');
     refused("The command has a quote that is not closed.");
+    type("Command", `node ${"x ".repeat(32)}`);
+    refused("The command has 33 parts, and 32 are the most. Put it in a script of the project.");
+    expect(document.activeElement).toBe(screen.getByLabelText("Command"));
+    expect(button("Save task").disabled).toBe(false);
+    type("Command", `npm ""`);
+    refused("A part of the command is empty or too long.");
     type("Command", "npm test");
     type(/^Start at/, "--upload-pack=x");
     refused("Start at must be a branch, a tag or a commit.");
@@ -338,6 +344,11 @@ describe("Arena tasks", () => {
   });
 });
 
+const ready = async (name: string | RegExp = "Start 6 runs") => {
+  await waitFor(() => expect(button(name).disabled).toBe(false));
+  return button(name);
+};
+
 describe("a new Arena match", () => {
   const path = "/arena/new?task=s-env-template&setup=opus-high@1&setup=sonnet-team@2&repeats=3";
   const request = {
@@ -348,11 +359,6 @@ describe("a new Arena match", () => {
     ],
     repeats: 3,
   };
-  const ready = async (name: string | RegExp = "Start 6 runs") => {
-    await waitFor(() => expect(button(name).disabled).toBe(false));
-    return button(name);
-  };
-
   it("starts nothing before the owner has seen the estimate and presses Start", async () => {
     const server = serve({
       [START]: () => Response.json({ match: RUNNING }, { status: 201 }),
@@ -449,6 +455,37 @@ describe("a new Arena match", () => {
     expect(button("Start 6 runs").disabled).toBe(true);
     expect(button("Start when quota is left over").disabled).toBe(true);
     expect(screen.getByRole("checkbox", { name: /^Opus 5\.6.*Cannot run now/ })).toBeTruthy();
+  });
+
+  it("asks for the chosen task, and about each setup once", async () => {
+    const server = serve({
+      [ESTIMATE]: (body: { task_id: string }) =>
+        Response.json(
+          estimate(
+            body as never,
+            body.task_id === "m-mini-kv" ? { codex: "The sign-in ends too soon." } : {},
+          ),
+        ),
+    });
+    const asked = () =>
+      (server.bodies(ESTIMATE) as { task_id: string; setups: { recipe_id: string }[] }[]).map(
+        ({ task_id, setups }) => [task_id, ...setups.map(({ recipe_id }) => recipe_id)],
+      );
+    open("/arena/new?task=m-mini-kv&setup=opus-high");
+    await screen.findByRole("checkbox", { name: /^GPT.*Cannot run now/ });
+    await screen.findByRole("checkbox", { name: /^Opus.*Ready/ });
+    expect(asked()).toEqual([
+      ["m-mini-kv", "sonnet-team", "codex", "gemini"],
+      ["m-mini-kv", "opus-high"],
+    ]);
+    // What was said of one task is not shown for another.
+    fireEvent.click(screen.getByRole("radio", { name: /^Env file parser/ }));
+    expect(screen.queryByText("Cannot run now")).toBeNull();
+    await screen.findByRole("checkbox", { name: /^Opus.*Ready/ });
+    expect(asked()).toHaveLength(4);
+    fireEvent.click(screen.getByRole("radio", { name: /^Key-value/ }));
+    await waitFor(() => expect(asked()).toHaveLength(5));
+    expect(asked()[4]).toEqual(["m-mini-kv", "opus-high"]);
   });
 
   it("waits for the match that is running", async () => {
@@ -614,7 +651,99 @@ describe("Arena match page", () => {
     serve({}, [none]);
     open(`/arena/${none.id}`);
     await heading("No run worked.");
-    expect(href("Repeat broken runs of all 2 setups")).toContain("setup=opus-high%401&setup=codex");
+    expect(href("Repeat all 2 setups, 1 run each (2 in total)")).toContain(
+      "setup=opus-high%401&setup=codex%401&repeats=1",
+    );
+    cleanup();
+
+    // A match gives each setup the same number of runs, so the real number is said.
+    const uneven = match("7", [
+      unfinished("opus-high", 1, broken),
+      ...[1, 2, 3, 4, 5].map((repeat) => unfinished("codex", repeat, broken)),
+    ]);
+    serve({}, [uneven]);
+    open(`/arena/${uneven.id}`);
+    await screen.findByRole("link", { name: "Repeat all 2 setups, 5 runs each (10 in total)" });
+  });
+
+  it("says that a cancelled match still stops, and asks until it has ended", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const over = { status: "cancelled" as const, ended_at: "2026-12-22T10:14:20.000Z" };
+    const stopping = { ...RUNNING, ...over };
+    const route = `${MATCHES}/${RUNNING.id}`;
+    const server = serve({}, [stopping]);
+    open(`/arena/${RUNNING.id}`);
+    await heading("Stopping 2 runs.");
+    expect(screen.queryByRole("button", { name: /match/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Run again|Add runs/ })).toBeNull();
+    const ended = match("2", [
+      RUNNING.runs[0]!,
+      unfinished("codex", 1, { of: TASKS[3]!, status: "cancelled" }),
+    ]);
+    server.set(route, { match: { ...ended, ...over } });
+    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
+    expect(await screen.findByRole("button", { name: "Delete match" })).toBeTruthy();
+    cleanup();
+
+    // The lists wait for it too, and no other match can start.
+    open("/arena/new?setup=codex");
+    expect(await screen.findByText(/^Another match is stopping/)).toBeTruthy();
+    await ready("Start when quota is left over");
+    expect(button("Start 3 runs").disabled).toBe(true);
+    const asked = server.count(MATCHES);
+    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
+    expect(server.count(MATCHES)).toBeGreaterThan(asked);
+    cleanup();
+    open("/arena");
+    expect(await screen.findByText(/^Stopping\. Another match can start/)).toBeTruthy();
+  });
+
+  it("names no winner from results that are older than the end of the match", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wide = many(95, 60);
+    const going = { ...wide, status: "running" as const, running_runs: 1, ended_at: null };
+    const RESULT = "GET /api/arena/results";
+    const before = results([wide], { score: [["sonnet-team", "opus-high"]] });
+    const server = serve({ [RESULT]: before }, [going]);
+    open(`/arena/${wide.id}`);
+    await heading("64 of 64 runs done.");
+    let answer: (response: Response) => void = () => undefined;
+    server.set(RESULT, () => new Promise<Response>((resolve) => (answer = resolve)));
+    server.set(`${MATCHES}/${wide.id}`, { match: wide });
+    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
+    await heading("Finished.");
+    expect(screen.queryByRole("heading", { name: /is better/ })).toBeNull();
+    await act(async () =>
+      answer(Response.json(results([wide], { score: [["opus-high", "sonnet-team"]] }))),
+    );
+    await heading(/^Opus 5\.6 is better/);
+  });
+
+  it("says at least where a cost is not known", async () => {
+    const entry = match("8", [
+      run("opus-high", 1, { cost: 1 }),
+      run("opus-high", 2, { cost: null }),
+    ]);
+    serve({}, [entry]);
+    open(`/arena/${entry.id}`);
+    const column = await screen.findByRole("region", { name: "Opus 5.6" });
+    expect(column.textContent).toContain("Cost in totalAt least $1.00");
+  });
+
+  it("says both where the two measures disagree", async () => {
+    const wide = many(90, 50);
+    serve(
+      {
+        "GET /api/arena/results": results([wide], {
+          score: [["opus-high", "sonnet-team"]],
+          pass_rate: [["sonnet-team", "opus-high"]],
+        }),
+      },
+      [wide],
+    );
+    open(`/arena/${wide.id}`);
+    await heading("No clear winner: it depends on what you count.");
+    expect(screen.getByText(/^Opus 5\.6 has the better score, 90% against 50%/)).toBeTruthy();
   });
 
   it("asks again while the match runs, and stops when it has ended", async () => {
@@ -662,7 +791,7 @@ describe("Arena match page", () => {
     expect(document.activeElement?.textContent).toBe("Keep it running");
     press("Yes, cancel it");
     expect(await screen.findByText(/^Cancelled /)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /^Opus 5\.6 passed 100% of tests/ })).toBeTruthy();
+    await heading(/^Opus 5\.6 passed 100% of tests/);
     expect(server.count(CANCEL)).toBe(1);
   });
 
@@ -776,7 +905,8 @@ describe("Arena run page", () => {
     open(path);
     expect(await screen.findByText("No file was changed.")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Tests" }));
-    expect(screen.getByText("No test ran on this result.")).toBeTruthy();
+    // Silence is not absence: this run was tested.
+    expect(screen.getByText("The check failed, and printed nothing.")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Steps" }));
     expect(screen.getByText("No step was recorded.")).toBeTruthy();
     cleanup();
@@ -789,6 +919,24 @@ describe("Arena run page", () => {
     server.set(EVIDENCE, refuse(500, {}));
     open(path);
     expect(await screen.findByText("Unable to load what this run left.")).toBeTruthy();
+  });
+
+  it("loads what a run left once it has ended", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const going = RUNNING.runs[2]!;
+    const LEFT = `GET /api/arena/runs/${going.id}/evidence`;
+    const server = serve({}, [RUNNING]);
+    open(`/arena/${RUNNING.id}/runs/${going.id}`);
+    expect(await screen.findByText("This shows once the run has ended.")).toBeTruthy();
+    expect(server.count(LEFT)).toBe(0);
+    const done = { ...run("opus-high", 2, { of: TASKS[3]! }), id: going.id };
+    server.set(LEFT, evidence(going.id));
+    server.set(`${MATCHES}/${RUNNING.id}`, {
+      match: { ...RUNNING, runs: RUNNING.runs.map((entry) => (entry === going ? done : entry)) },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(ARENA_POLL_MS));
+    expect(await screen.findByText("src/parse.mjs")).toBeTruthy();
+    expect(server.count(LEFT)).toBe(1);
   });
 
   it("gives the reason of a blank number, never a zero", async () => {
@@ -842,32 +990,75 @@ describe("a blind vote", () => {
     expect(server.count(`${MATCHES}/${VOTED.id}`)).toBe(0);
 
     fireEvent.keyDown(document.body, { key: "l", ctrlKey: true });
-    expect(server.count(VOTE)).toBe(0);
+    expect(document.activeElement).toBe(document.body);
+    // A letter only moves to the button, for a vote cannot be taken back.
     fireEvent.keyDown(document.body, { key: "l" });
+    expect(document.activeElement).toBe(button("Left is better"));
+    expect(server.count(VOTE)).toBe(0);
+    fireEvent.click(document.activeElement!);
     expect(await screen.findByText("You chose left.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Left: Sonnet 5.6 with a reviewer" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Right: Opus 5.6" })).toBeTruthy();
     expect(server.bodies(VOTE)).toEqual([{ vote: "left" }]);
     // One vote for a pair.
-    fireEvent.keyDown(document.body, { key: "r" });
-    expect(server.count(VOTE)).toBe(1);
+    expect(screen.queryByRole("group", { name: "Your vote" })).toBeNull();
 
     const next = { ...BALLOT.ballot!, id: `ballot-${"c".repeat(16)}` };
     server.set(`${MATCHES}/${VOTED.id}/ballot`, { ballot: next, remaining: 1 });
     press("Next pair");
     expect(await screen.findByRole("button", { name: "Left is better" })).toBeTruthy();
     expect(document.body.innerHTML).not.toMatch(names);
+    // A second Enter does not vote on a pair nobody has read.
+    expect(document.activeElement?.tagName).toBe("H1");
   });
 
-  it("says that a vote is saved when it cannot say who was who", async () => {
+  it("goes on without names while a result is in another open pair", async () => {
+    const BALLOTS = `${MATCHES}/${VOTED.id}/ballot`;
+    const server = serve({
+      [VOTE]: { vote: "left", left_run_id: null, right_run_id: null, remaining: 1 },
+    });
+    open(path);
+    const left = await screen.findByRole("button", { name: "Left is better" });
+    server.set(BALLOTS, refuse(500, {}));
+    fireEvent.click(left);
+    expect(
+      await screen.findByText(
+        "Your vote is saved. You see who made which after the last vote on these results.",
+      ),
+    ).toBeTruthy();
+    // The pair that was voted on cannot be voted on again, also when the next one does not come.
+    await waitFor(() => expect(server.count(BALLOTS)).toBe(2));
+    expect(screen.queryByRole("button", { name: "Left is better" })).toBeNull();
+    server.set(BALLOTS, {
+      ballot: { ...BALLOT.ballot!, id: `ballot-${"c".repeat(16)}` },
+      remaining: 1,
+    });
+    press("Next pair");
+    expect(await screen.findByRole("button", { name: "Left is better" })).toBeTruthy();
+    expect(screen.getByText(/^Your vote is saved/)).toBeTruthy();
+    expect(server.count(`${MATCHES}/${VOTED.id}`)).toBe(0);
+    expect(document.body.innerHTML).not.toMatch(names);
+  });
+
+  it("says that a vote is saved when it cannot load who was who", async () => {
     const server = serve({ [`${MATCHES}/${VOTED.id}`]: refuse(500, {}) });
     open(path);
     fireEvent.click(await screen.findByRole("button", { name: /Left is better/ }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Your vote is saved, but Holt could not load which setups these were.",
-    );
+    expect(
+      await screen.findByText("Your vote is saved. Holt could not load which setups these were."),
+    ).toBeTruthy();
     // The next pair is asked for, not the same one again.
     await waitFor(() => expect(server.count(`${MATCHES}/${VOTED.id}/ballot`)).toBe(2));
+  });
+
+  it("does not show the text of a newer version of the task as the one they got", async () => {
+    const own = { ...TASKS[4]!, version: hash("f") };
+    serve({
+      "GET /api/arena/tasks/own-settings-page": { task: own, instructions: "New text", files: [] },
+    });
+    open(path);
+    expect(await screen.findByText(/^The task has changed since this match/)).toBeTruthy();
+    expect(screen.queryByText("New text")).toBeNull();
   });
 
   it("stays blind when the vote could not be saved", async () => {
