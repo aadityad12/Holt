@@ -52,8 +52,8 @@ Subcommands:
                                     grades it
     arena-check                     have that service start the sandboxes of a run;
                                     print "ready", or fail when they cannot start
-    arena-ready <tool> <seconds>    whether a run of that length could start now,
-                                    as JSON: a fixed code, never a login
+    arena-ready <tool>              whether a run could start now, as JSON: a
+                                    fixed code, never a login
     stop <name>                     end a session (fine when it is gone)
     list                            print the holt-* sessions as JSON
     status <name>                   print one session's state as JSON
@@ -132,7 +132,7 @@ USAGE = (
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> [--general] | "
     "agentctl chat-cleanup <name> [--delete-files] | agentctl chat-work | "
     "agentctl chat-work-stop <name> <id> | "
-    "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl arena-check | agentctl arena-ready <tool> <seconds> | agentctl stop <name> | agentctl list | "
+    "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl arena-check | agentctl arena-ready <tool> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
@@ -3006,9 +3006,9 @@ def cmd_arena_check(args: list[str], runner, root: str) -> int:
 
 
 def cmd_arena_ready(args: list[str], runner, root: str) -> int:
-    if len(args) != 2 or args[0] not in ("claude", "codex", "gemini") or not re.fullmatch(r"[1-9][0-9]{1,3}", args[1]):
-        return fail("arena-ready takes <claude|codex|gemini> <seconds>")
-    print(ask_arena({"ready": args[0], "seconds": int(args[1])}).decode().strip())
+    if len(args) != 1 or args[0] not in ("claude", "codex", "gemini"):
+        return fail("arena-ready takes <claude|codex|gemini>")
+    print(ask_arena({"ready": args[0]}).decode().strip())
     return 0
 
 

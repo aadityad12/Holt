@@ -27,7 +27,7 @@ export const ARENA_RUN_STATUSES = [
 ] as const;
 export type ArenaRunStatus = (typeof ARENA_RUN_STATUSES)[number];
 
-export const ARENA_RUN_PHASES = ["signing_in", "working", "checking"] as const;
+export const ARENA_RUN_PHASES = ["working", "checking"] as const;
 export type ArenaRunPhase = (typeof ARENA_RUN_PHASES)[number];
 
 export const ARENA_LIMIT_BLANK_REASONS = [
@@ -120,7 +120,7 @@ export const arenaCreateTaskRequestSchema = z.strictObject({
     .trim()
     .min(1)
     .max(64 * 1024),
-  /** The program and its arguments, run offline after the agent has ended. Null: nothing is graded. */
+  /** The program and its arguments, run after the agent has ended. Null: nothing is graded. */
   check_command: z.array(z.string().min(1).max(1000)).min(1).max(32).nullable(),
   /** Files added only for the check, which the agent never sees. */
   hidden_files: z

@@ -1,9 +1,7 @@
 #!/usr/bin/python3 -I
 """Arena run broker, run only by holt-arena.service, with a separate mount and PID namespace per phase."""
 
-import base64
 import contextlib
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -41,8 +39,43 @@ CODEX_POLICY = Path(RUNNER_GUARD)
 CODEX_REQUIREMENTS = Path("/etc/codex")
 GEMINI_GUARD = "/usr/local/lib/holt/gemini"
 GEMINI_POLICY = Path(GEMINI_GUARD)
-# Run in every sandbox by check_sandbox: nothing but itself in /proc, no tasks in sight, and what
-# holds the tool in place.
+# Where a run finds the folder that Claude or Codex keeps its live sign-in in.
+LOGIN = "/login"
+# That folder, and the sign-in and its locks in it. Temporary copies have longer names.
+SIGN_INS = {
+    "claude": (".claude", (".credentials.json", ".oauth_refresh.lock", ".storage-write")),
+    "codex": (".codex", ("auth.json", "auth.lock")),
+    "gemini": (".gemini/antigravity-cli", ("antigravity-oauth-token", "antigravity-oauth-token-unified")),
+}
+# What else a later chat reads there and does what it says, or runs. The names are those that the
+# CLIs of provision.sh open or have in their code; "/" marks a folder. Codex's .env and
+# environments.toml are not here: a chat refuses to start when they exist (chat-codex.mjs).
+STEERING = {
+    "claude": """
+        agent-memory/ agents/ backups/ cache/ ccr/ chrome/ commands/ cowork_plugins/ daemon/ dev-mods/
+        file-history/ hooks/ ide/ jobs/ local/ mcp-discovery-cache/ mcp-skill-archives/ memory/
+        output-styles/ plans/ plugins/ projects/ remote/ remote-control/ routines/ rules/ seed-admin/
+        session-env/ sessions/ shell-snapshots/ skills/ state/ tasks/ teams/ workflows/
+        .config.json CLAUDE.md daemon.json keybindings.json launch.json loop.md policy-limits.json
+        policy-limits.json.stamp.json remote-settings-consent.json remote-settings-helper-consent
+        remote-settings.json scheduled_tasks.json settings.json settings.local.json
+    """.split(),
+    "codex": [
+        *"""
+        .claude-plugin/ .codex-plugin/ .cursor-plugin/ .tmp/ agents/ app-server-control/
+        app-server-daemon/ archived_sessions/ cache/ memories/ memories_extensions/ packages/ plugins/
+        rules/ sessions/ shell_snapshots/ skills/ tmp/
+        .credentials.json AGENTS.md AGENTS.override.md cloud-config-bundle-cache.json config.toml
+        hooks.json models_cache.json
+        """.split(),
+        # SQLite takes over what it finds in the two files beside a database.
+        *(f"{name}.sqlite{end}" for end in ("", "-journal", "-wal") for name in (
+            "goals_1", "memories_1", "memories_v2_1", "queue_1", "state_5", "thread_history_1"
+        )),
+    ],
+}
+# Run in every sandbox by check_sandbox: nothing but itself in /proc, no tasks in sight, what
+# holds the tool in place, and a sign-in that the tool can renew.
 PROBE = """
 const { accessSync, constants, existsSync, readdirSync, readFileSync } = require("node:fs");
 const pids = readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name));
@@ -58,11 +91,11 @@ if (process.argv[1] === "gemini") {
   held &&= readFileSync(hooks, "utf8").includes("PreToolUse");
   try { accessSync(hooks, constants.W_OK); held = false; } catch {}
 }
+if (existsSync("/login")) accessSync("/login", constants.W_OK);
 process.exit(held ? 0 : 1);
 """
 TOOLS = ("claude", "codex", "gemini")
 MAX_REQUEST = 10 * 1024 * 1024
-LOGIN_MARGIN = 600
 # What a tool gets at the time limit to stop and to write down its usage, before it is killed.
 STOP_SECONDS = 15
 DIFF_SECONDS = 30
@@ -88,12 +121,6 @@ EFFORTS = (None, "low", "medium", "high", "xhigh", "max")
 
 class Disconnected(Exception):
     pass
-
-
-class LoginUnavailable(Exception):
-    def __init__(self, reason, left=None):
-        super().__init__(reason)
-        self.left = left
 
 
 def reply(conn, kind, **fields):
@@ -184,33 +211,102 @@ def start_request(msg):
 
 
 def check_request(msg):
-    if not isinstance(msg, dict) or set(msg) != {"check", "seconds", "hidden"}:
+    if not isinstance(msg, dict) or set(msg) != {"check", "seconds", "hidden", "network"}:
         raise ValueError("bad check")
     argv = msg["check"]
     if (
-        type(msg["hidden"]) != bool
+        type(msg["hidden"]) != bool or type(msg["network"]) != bool
         or type(msg["seconds"]) != int or not 1 <= msg["seconds"] <= 60
         or not isinstance(argv, list) or not 1 <= len(argv) <= 32
         or not all(safe_text(arg, 4096) for arg in argv)
         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", argv[0])
     ):
         raise ValueError("bad check")
-    return [f"/usr/bin/{argv[0]}", *argv[1:]], msg["seconds"], msg["hidden"]
+    return [f"/usr/bin/{argv[0]}", *argv[1:]], msg["seconds"], msg["hidden"], msg["network"]
 
 
-def login_tokens(login):
-    """Finds the tokens of a run's login in a text, and what is left of one that was cut."""
-    found = []
+def fill(tool):
+    """Makes what is missing of STEERING, with nothing in it: only what is there can be covered."""
+    with contextlib.ExitStack() as stack:
+        parent = os.open(LOGIN_HOME / SIGN_INS[tool][0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, parent)
+        for entry in STEERING[tool]:
+            name = entry.rstrip("/")
+            with contextlib.suppress(FileExistsError):
+                if name != entry:
+                    os.mkdir(name, 0o700, dir_fd=parent)
+                    continue
+                # Claude Code passes over an empty .config.json only when nobody may write it.
+                mode = 0o400 if name == ".config.json" else 0o600
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=parent)
+                with os.fdopen(fd, "w") as handle:
+                    handle.write("{}" if name.endswith(".json") and mode == 0o600 else "")
+            if stat.S_ISLNK(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+                raise ValueError(f"{name} of {tool} is a link, which a run could replace")
+
+
+def sign_in(tool):
+    """bwrap's arguments that give a run the live sign-in of its tool. The tool renews it there, as
+    in a chat, so it gets the folder; whatever else is in that is covered."""
+    folder, own = SIGN_INS[tool]
+    live = LOGIN_HOME / folder
+    args = []
+    if live.is_symlink() or not live.is_dir():
+        return args
+    if tool != "gemini":
+        fill(tool)
+        args += ["--bind", str(live), LOGIN]
+    for entry in os.scandir(live):
+        path = f"{LOGIN}/{entry.name}"
+        if tool == "gemini":
+            # It renews in memory, and needs only to read.
+            if entry.name.startswith(own):
+                args += ["--ro-bind", entry.path, str(HOME / folder / entry.name)]
+        elif entry.name.startswith(own) or entry.is_symlink():
+            # A mount would follow a link, and what it leads to is not in the sandbox.
+            continue
+        elif entry.is_dir():
+            args += ["--tmpfs", path, "--remount-ro", path]
+        else:
+            args += ["--ro-bind", "/dev/null", path]
+    return args
+
+
+def tidy(tool):
+    """bwrap makes the file it is to cover when that has gone since it was listed: an empty one
+    that nobody may write, which could stop a chat. Removing it also ends its cover."""
+    folder, own = SIGN_INS[tool]
+    for path in (LOGIN_HOME / folder).glob("*"):
+        with contextlib.suppress(FileNotFoundError):
+            info = path.lstat()
+            if info.st_mode == stat.S_IFREG | 0o444 and info.st_size == 0 and not path.name.startswith(own):
+                if path.name in STEERING.get(tool, ()):
+                    path.chmod(0o600)
+                else:
+                    path.unlink()
+
+
+def read_tokens(tool):
+    """The secrets of a tool's sign-in as it is now; none when it is not signed in."""
+    folder, own = SIGN_INS[tool]
+    found = set()
 
     def look(value, name=""):
         if isinstance(value, (dict, list)):
             for key, item in value.items() if isinstance(value, dict) else enumerate(value):
                 look(item, str(key).lower())
-        elif isinstance(value, str) and name.endswith(("token", "secret")) and len(value) > TOKEN_START:
-            found.append(re.escape(value[:TOKEN_START]) + r"[\w.~+/=-]*")
+        elif isinstance(value, str) and name.endswith(("token", "secret", "key")) and len(value) > TOKEN_START:
+            found.add(value)
 
-    look(login)
-    return re.compile("|".join(found) or r"(?!)")
+    for name in own:
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            look(read_login(LOGIN_HOME / folder, name))
+    return found
+
+
+def finder(tokens):
+    """Finds these tokens in a text, and what is left of one that was cut."""
+    return re.compile("|".join(re.escape(token[:TOKEN_START]) + r"[\w.~+/=-]*" for token in tokens) or r"(?!)")
 
 
 def plain(text, limit, tokens, end=False):
@@ -226,8 +322,7 @@ class Story:
     """What arena-runner.mjs says of a run. The agent can write to its pipe, so all of it is
     checked, and too much of it cuts the story short but never fails the run."""
 
-    def __init__(self, tokens):
-        self.tokens = tokens
+    def __init__(self):
         self.begun = time.monotonic()
         self.line = bytearray()
         self.steps = []
@@ -264,23 +359,25 @@ class Story:
         if kind not in ("text", "tool", "refused", "error"):
             return
         if kind == "text":
-            self.answer = plain(text, MAX_ANSWER, self.tokens)[0]
+            self.answer = text[:MAX_ANSWER]
         if kind == "error":
-            self.error = plain(text, MAX_ERROR, self.tokens)[0]
+            self.error = text[:MAX_ANSWER]
         if len(self.steps) == MAX_STEPS:
             # The start says what was planned and the end why it stopped: the middle goes.
             del self.steps[MAX_STEPS // 4]
             self.steps_cut = True
         self.steps.append({
-            "at": round(time.monotonic() - self.begun, 1), "kind": kind,
-            "text": plain(text, MAX_STEP, self.tokens)[0],
+            "at": round(time.monotonic() - self.begun, 1), "kind": kind, "text": text[:MAX_ANSWER],
         })
 
-    def report(self):
+    def report(self, tokens):
         return {
             "questions": self.counts["question"], "refusals": self.counts["refused"],
             "stops": self.counts["stop"] + self.late,
-            "answer": self.answer, "steps": self.steps, "steps_cut": self.steps_cut, "error": self.error,
+            "answer": plain(self.answer, MAX_ANSWER, tokens)[0],
+            "steps": [{**step, "text": plain(step["text"], MAX_STEP, tokens)[0]} for step in self.steps],
+            "steps_cut": self.steps_cut,
+            "error": None if self.error is None else plain(self.error, MAX_ERROR, tokens)[0],
         }
 
 
@@ -346,8 +443,9 @@ def env(agent):
     }
 
 
-def sandbox(workspace, program, *, home=None, logs=None, tool=None):
+def sandbox(workspace, program, *, home=None, logs=None, tool=None, network=False):
     agent = home is not None
+    network |= agent
     args = [
         BWRAP, "--unshare-all", "--unshare-user", "--new-session", "--die-with-parent", "--as-pid-1",
         "--cap-drop", "ALL", "--clearenv", "--proc", "/proc", "--dev", "/dev",
@@ -356,10 +454,9 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
         "--chdir", WORKSPACE,
     ]
     if agent:
-        args += ["--share-net", "--bind", str(home), str(HOME)]
+        args += ["--bind", str(home), str(HOME)]
         args += ["--ro-bind", str(CLI), "/opt/holt/agent-cli"]
-        for path in ("/etc/ssl/certs", GUARD):
-            args += ["--ro-bind", str(path), str(path)]
+        args += ["--ro-bind", str(GUARD), str(GUARD), *sign_in(tool)]
         if tool == "gemini":
             args += ["--ro-bind", str(GEMINI_POLICY), GEMINI_GUARD,
                      "--ro-bind", str(GEMINI_POLICY / "hooks.json"), str(HOME / ".gemini/config/hooks.json")]
@@ -370,9 +467,6 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
         if tool == "claude":
             for path in (CLAUDE_SETTINGS, LIBEXEC / "holt-hook"):
                 args += ["--ro-bind", str(path), str(path)]
-        for name in ("hosts", "resolv.conf"):
-            dest = f"/etc/{name}"
-            args += ["--ro-bind", os.path.realpath(dest), dest]
         for filename in (
             "arena-runner.mjs", "chat-common.mjs", "chat-commands.mjs",
             "chat-claude.mjs", "chat-codex.mjs", "chat-gemini-tools.mjs", "chat-gemini.mjs",
@@ -389,6 +483,10 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
         args += ["--bind", str(logs), str(HOME / logdir)]
     else:
         args += ["--disable-userns", "--tmpfs", str(HOME)]
+    if network:
+        args += ["--share-net", "--ro-bind", "/etc/ssl/certs", "/etc/ssl/certs"]
+        for dest in ("/etc/hosts", "/etc/resolv.conf"):
+            args += ["--ro-bind", os.path.realpath(dest), dest]
     for path in ("/usr/bin", "/usr/lib", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf"):
         args += ["--ro-bind", path, path]
     for path in ("/bin", "/sbin", "/lib", "/lib64"):
@@ -418,109 +516,15 @@ def read_login(directory, name):
     return json.loads(data)
 
 
-def jwt_expiry(token):
-    # The provider verifies the token. We read exp only to bound its local lifetime.
-    header, claims, sig = token.split(".")
-    if not header or not sig or not re.fullmatch(r"[A-Za-z0-9_-]+", claims):
-        raise ValueError("invalid access token")
-    return json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["exp"]
-
-
-def lasting(expires, seconds):
-    left = expires - time.time()
-    if not seconds + LOGIN_MARGIN < left < float("inf"):
-        raise LoginUnavailable("login_too_close_to_expiry", max(0, min(int(left), 30 * 86400)) if left == left else 0)
-
-
-def access_login(tool, seconds):
-    """Keep the real rotating grant outside the sandbox, including on an early 401."""
-    try:
-        if tool == "claude":
-            data = read_login(LOGIN_HOME / ".claude", ".credentials.json")["claudeAiOauth"]
-            access = {key: data[key] for key in ("accessToken", "expiresAt", "scopes")}
-            if (
-                not isinstance(access["scopes"], list)
-                or "user:inference" not in access["scopes"]
-                or type(access["expiresAt"]) not in (float, int)
-            ):
-                raise ValueError("not an OAuth login")
-            token = access["accessToken"]
-            expires = access["expiresAt"] / 1000
-            login = {"claudeAiOauth": {
-                **access, "refreshToken": None,
-                **{key: data[key] for key in ("subscriptionType", "rateLimitTier") if key in data},
-            }}
-        else:
-            data = read_login(LOGIN_HOME / ".codex", "auth.json")
-            if data.get("auth_mode") not in (None, "chatgpt") or data.get("OPENAI_API_KEY"):
-                raise ValueError("not a ChatGPT OAuth login")
-            tokens = {key: data["tokens"][key] for key in ("access_token", "id_token", "account_id")}
-            token = tokens["access_token"]
-            expires = jwt_expiry(token)
-            login = {"auth_mode": "chatgpt", "tokens": {**tokens, "refresh_token": ""},
-                     "last_refresh": datetime.now(timezone.utc).isoformat()}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
-        raise LoginUnavailable("login_unavailable") from None
-    if not safe_text(token, 64 * 1024) or not token or type(expires) not in (float, int):
-        raise LoginUnavailable("login_unavailable")
-    lasting(expires, seconds)
-    return {f".{tool}/{'.credentials.json' if tool == 'claude' else 'auth.json'}": login}
-
-
-GEMINI_ACCESS_KEYS = ("access_token", "accessToken")
-GEMINI_EXPIRY_KEYS = ("expiry_date", "expires_at", "expiresAt", "exp")
-
-
-def without_refresh(value, expiries):
-    """A login's JSON without refresh tokens. Adds when each access token in it ends to `expiries`."""
-    if isinstance(value, list):
-        return [without_refresh(item, expiries) for item in value]
-    if not isinstance(value, dict):
-        return value
-    if any(key in value for key in GEMINI_ACCESS_KEYS):
-        ends = [value[key] for key in GEMINI_EXPIRY_KEYS if type(value.get(key)) in (int, float)]
-        if not ends:
-            raise ValueError("an access token without an end")
-        expiries += [end / 1000 if end > 10_000_000_000 else end for end in ends]
-    return {
-        key: None if re.sub(r"[^a-z]", "", key.lower()) == "refreshtoken" else without_refresh(item, expiries)
-        for key, item in value.items()
-    }
-
-
-def gemini_login(seconds):
-    """The JSON files right in the folders `agy` keeps its login and settings in: no history, no
-    hooks and MCP servers of the owner, and nothing whose refresh token could not be found."""
-    root = LOGIN_HOME / ".gemini"
-    files, expiries = {}, []
-    try:
-        for folder in (root, *(root / name for name in ("antigravity", "antigravity-cli", "config"))):
-            for path in sorted(folder.glob("*.json")) if folder.is_dir() and not folder.is_symlink() else ():
-                if path.name not in ("hooks.json", "mcp_config.json"):
-                    data = without_refresh(read_login(folder, path.name), expiries)
-                    files[str(path.relative_to(LOGIN_HOME))] = data
-        if not expiries:
-            raise ValueError("no login")
-    except (OSError, ValueError, TypeError, RecursionError):
-        raise LoginUnavailable("login_unavailable") from None
-    lasting(min(expiries), seconds)
-    return files
-
-
-def login_files(tool, seconds):
-    return gemini_login(seconds) if tool == "gemini" else access_login(tool, seconds)
-
-
 def prepare_home(home, msg):
     tool = msg["tool"]
     home.mkdir(mode=0o700)
     config = home / f".{tool}"
     config.mkdir(mode=0o700)
-    login = login_files(tool, msg["seconds"])
     skills = home / ".agents/skills"
     if tool == "claude":
         skills = config / "skills"
-        # Keep the OAuth profile metadata, omitting all project and MCP state.
+        # Keep the profile of the sign-in, omitting all project and MCP state.
         with contextlib.suppress(FileNotFoundError):
             original = read_login(LOGIN_HOME, ".claude.json")
             profile = {key: original[key] for key in ("oauthAccount", "hasCompletedOnboarding")
@@ -534,19 +538,15 @@ def prepare_home(home, msg):
             (config / "arena-agents.json").write_text(json.dumps(agents))
     elif tool == "codex":
         (config / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
+        for name in SIGN_INS["codex"][1]:
+            (config / name).symlink_to(f"{LOGIN}/{name}")
     else:
         (config / "holt-usage").mkdir(mode=0o700)
         (config / "config").mkdir(mode=0o700)
-    for name, data in login.items():
-        path = home / name
-        path.parent.mkdir(mode=0o700, exist_ok=True)
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-            json.dump(data, out)
     for file in msg["skills"]:
         path = skills / file["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(file["content"])
-    return login_tokens(login)
 
 
 def terminate(proc, pidfd):
@@ -851,16 +851,20 @@ def run_workspace(conn, session, folder, base, msg):
         raise ValueError("bad starter directory")
     shutil.copytree(source, workspace, symlinks=True)
     home = base / "home"
-    tokens = prepare_home(home, msg)
-    if msg["tool"] == "claude":
+    prepare_home(home, msg)
+    tool = msg["tool"]
+    tokens = read_tokens(tool)
+    if not tokens:
+        return {"type": "failed", "reason": "login_unavailable"}
+    if tool == "claude":
         check_claude_guard()
     logs = LOGS / session
     logs.mkdir(mode=0o700)
     logs = logs / (
         "projects"
-        if msg["tool"] == "claude"
+        if tool == "claude"
         else "holt-usage"
-        if msg["tool"] == "gemini"
+        if tool == "gemini"
         else "sessions"
     )
     logs.mkdir(mode=0o700)
@@ -868,24 +872,38 @@ def run_workspace(conn, session, folder, base, msg):
     payload = {key: msg[key] for key in ("tool", "model", "effort", "instructions", "prompt", "seconds")}
     payload["helpers"] = bool(msg["helpers"])
     payload["session_id"] = session
-    story = Story(tokens)
-    started, timeout, code = phase(
-        conn,
-        sandbox(workspace, [NODE, str(LIBEXEC / "arena-runner.mjs")],
-                home=home, logs=logs, tool=msg["tool"]),
-        msg["seconds"] + STOP_SECONDS, payload=payload, output=story,
-    )
+    story = Story()
+    is_up = False
+
+    def heard(data):
+        nonlocal is_up
+        if not is_up:
+            tidy(tool)
+        is_up = True
+        story(data)
+
+    try:
+        started, timeout, code = phase(
+            conn,
+            sandbox(workspace, [NODE, str(LIBEXEC / "arena-runner.mjs")],
+                    home=home, logs=logs, tool=tool),
+            msg["seconds"] + STOP_SECONDS, payload=payload, output=heard,
+        )
+    finally:
+        tidy(tool)
     if not started:
         return {"type": "failed", "reason": "sandbox_unavailable"}
     story.late |= timeout
     duration = round((time.monotonic() - story.begun) * 1000)
-    report = {"duration_ms": duration, **story.report(), **read_changes(conn, folder, base, tokens)}
+    # The run may have renewed its sign-in.
+    tokens = finder(tokens | read_tokens(tool))
+    report = {"duration_ms": duration, **story.report(tokens), **read_changes(conn, folder, base, tokens)}
     if not story.late and code != 0:
         limited = story.error is not None and LIMIT.search(story.error)
         return {"type": "failed", "reason": "usage_limit" if limited else "agent_failed", **report}
     reply(conn, "timed_out" if story.late else "finished", **report)
-    check, seconds, hidden = check_request(request(conn, 256 * 1024))
-    args, program = sandbox(workspace, check)
+    check, seconds, hidden, network = check_request(request(conn, 256 * 1024))
+    args, program = sandbox(workspace, check, network=network)
     if hidden:
         if not copy_tests(folder, workspace):
             return {"type": "failed", "reason": "hidden_tests"}
@@ -911,9 +929,6 @@ def handle(conn, session):
             stack.callback(remove_tree, base)
             result = run_workspace(conn, session, folder, base, msg)
         reply(conn, result.pop("type"), **result)
-    except LoginUnavailable as error:
-        with contextlib.suppress(OSError):
-            reply(conn, "failed", reason=str(error))
     except Disconnected:
         with contextlib.suppress(OSError):
             reply(conn, "failed")
@@ -934,11 +949,17 @@ def check_sandbox(names=(*TOOLS, "grading")):
             path.mkdir()
         for name in names:
             tool = {} if name == "grading" else {"home": home, "logs": logs, "tool": name}
-            args, program = sandbox(workspace, [NODE, "-e", PROBE, name], **tool)
+            try:
+                args, program = sandbox(workspace, [NODE, "-e", PROBE, name], **tool)
+            except (OSError, ValueError) as error:
+                print(f"the {name} sandbox failed: {error}", file=sys.stderr, flush=True)
+                return False
             result = subprocess.run(
                 [*args, "--", *program], env={}, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10, check=False,
             )
+            if tool:
+                tidy(name)
             if result.returncode:
                 error = result.stderr[:500].decode(errors="replace").strip()
                 print(f"the {name} sandbox failed: {error or result.returncode}", file=sys.stderr, flush=True)
@@ -946,15 +967,12 @@ def check_sandbox(names=(*TOOLS, "grading")):
     return True
 
 
-def readiness(tool, seconds):
-    """Whether a run of `tool` could start now: a fixed code, and how long the login still lasts."""
+def readiness(tool):
+    """Whether a run of `tool` could start now, as a fixed code."""
     if not check_sandbox((tool, "grading")):
         return {"type": "not_ready", "reason": "sandbox_unavailable"}
-    try:
-        login_files(tool, seconds)
-    except LoginUnavailable as error:
-        left = {} if error.left is None else {"seconds": error.left}
-        return {"type": "not_ready", "reason": str(error), **left}
+    if not read_tokens(tool):
+        return {"type": "not_ready", "reason": "login_unavailable"}
     return {"type": "ready"}
 
 
@@ -971,11 +989,8 @@ def serve(conn):
         msg = json.loads(header)
         if msg == {"check_sandbox": True}:
             reply(conn, "ready" if check_sandbox() else "failed")
-        elif (
-            isinstance(msg, dict) and set(msg) == {"ready", "seconds"} and msg["ready"] in TOOLS
-            and type(msg["seconds"]) == int and 30 <= msg["seconds"] <= 7200
-        ):
-            answer = readiness(msg["ready"], msg["seconds"])
+        elif isinstance(msg, dict) and set(msg) == {"ready"} and msg["ready"] in TOOLS:
+            answer = readiness(msg["ready"])
             reply(conn, answer.pop("type"), **answer)
         elif isinstance(msg, dict) and set(msg) == {"session_id"} and safe_text(msg["session_id"], 64):
             handle(conn, msg["session_id"])

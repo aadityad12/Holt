@@ -7594,7 +7594,7 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
                 self.assertEqual(json.loads(theirs.recv(4096)), {"check_sandbox": True})
         with mock.patch.object(agentctl, "arena_socket") as connect:
             self.assertEqual(self.call(["arena-check", SESSION], runner=None)[0], 2)
-            for argv in ([], ["claude"], ["pi", "600"], ["claude", "0600"], ["claude", "9 9"], ["claude", "600", "x"]):
+            for argv in ([], ["pi"], ["claude", "600"]):
                 self.assertEqual(self.call(["arena-ready", *argv], runner=None)[0], 2, argv)
             connect.assert_not_called()
         with mock.patch.object(agentctl, "ARENA_BROKER", "/nonexistent"), \
@@ -7602,13 +7602,13 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
             self.assertEqual(self.call(["arena-check"], runner=None)[0], 1)
 
     def test_arena_ready_passes_the_services_answer_on(self) -> None:
-        answer = b'{"type": "not_ready", "reason": "login_too_close_to_expiry", "seconds": 90}\n'
+        answer = b'{"type": "not_ready", "reason": "login_unavailable"}\n'
         mine, theirs = socket.socketpair()
         with mine, theirs, mock.patch.object(agentctl, "set_no_new_privs"), \
                 mock.patch.object(agentctl, "arena_socket", return_value=contextlib.nullcontext(mine)):
             theirs.sendall(answer)
-            self.assertEqual(self.call(["arena-ready", "codex", "600"], runner=None)[:2], (0, answer.decode()))
-            self.assertEqual(json.loads(theirs.recv(4096)), {"ready": "codex", "seconds": 600})
+            self.assertEqual(self.call(["arena-ready", "codex"], runner=None)[:2], (0, answer.decode()))
+            self.assertEqual(json.loads(theirs.recv(4096)), {"ready": "codex"})
 
     def test_refuses_bad_names_directories_and_argument_counts(self) -> None:
         os.symlink(self.root + "/o__r", self.root + "/linked")
@@ -7929,6 +7929,29 @@ class CodexChatDeployTest(unittest.TestCase):
         self.assertIn("for module in " + " ".join(CHAT_RUNNER_MODULES) + "; do", bridge)
         self.assertLess(bridge.index("for module in"), bridge.index("agent-chat-runner root"))
 
+    def test_the_folders_that_the_services_mount_are_made_as_agent(self) -> None:
+        step = bash_functions(PROVISION, "step_gemini_chat")
+        self.assertLess(PROVISION.read_text().index("\nstep gemini-chat "), PROVISION.read_text().index("\nstep holt-service "))
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            script = f"""set -euo pipefail
+FILES_DIR=; GEMINI_CHAT_DIR=; AGENT_HOME={home}
+ensure_dir() {{ :; }}; ensure_file() {{ :; }}
+die() {{ echo "died: $*"; exit 1; }}
+changed() {{ echo changed; }}
+runuser() {{ [[ "$1 $2 $3" == "-u agent --" ]] || die "$*"; shift 3; "$@"; }}
+{step}
+step_gemini_chat
+"""
+            run = lambda: subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(run().stdout, "changed\n")
+            for name in (".claude", ".codex", ".gemini/config"):
+                self.assertEqual((home / name).stat().st_mode & 0o7777, 0o700, name)
+            self.assertEqual((run().returncode, run().stdout), (0, ""))
+            (home / ".codex").rmdir()
+            (home / ".codex").symlink_to(home / ".claude")
+            self.assertEqual(run().returncode, 1)
+
     def test_only_arena_gets_the_external_sandbox_and_nothing_else_differs(self) -> None:
         step = bash_functions(PROVISION, "step_codex_chat")
         with tempfile.TemporaryDirectory() as directory:
@@ -8008,11 +8031,15 @@ class ChatHardeningTest(unittest.TestCase):
         self.assertNotIn("ProtectKernelTunables", arena)
         self.assertEqual(arena["ReadOnlyPaths"], ["/sys/devices /sys/fs /sys/kernel /sys/module -/sys/firmware -/sys/power"])
         self.assertNotIn("SupplementaryGroups", arena)
-        self.assertNotIn("BindPaths", arena)
+        # The sign-ins that its runs share with chats; nothing else of agent's home.
+        self.assertEqual(arena["BindPaths"], ["-/home/agent/.claude -/home/agent/.codex"])
         self.assertEqual(
             arena["BindReadOnlyPaths"], ["/home/agent", "-/usr/local/lib/holt/arena/codex:/etc/codex"]
         )
-        self.assertEqual(arena["ReadWritePaths"], ["/srv/holt/arena /srv/holt/arena-logs"])
+        self.assertEqual(
+            arena["ReadWritePaths"],
+            ["/srv/holt/arena /srv/holt/arena-logs -/home/agent/.claude -/home/agent/.codex"],
+        )
         self.assertLessEqual(set(chat["InaccessiblePaths"][0].split()), set(arena["InaccessiblePaths"][0].split()))
 
     def test_verify_boundary_asks_the_arena_service_itself_for_the_sandbox(self) -> None:

@@ -40,8 +40,6 @@ export interface DocumentRunOptions {
   effort?: ChatEffort | null;
   /** Ends the run, with the reason `interrupted`. */
   signal?: AbortSignal;
-  /** The caller has a session slot already, so a full server does not refuse the run. */
-  holdsSlot?: boolean;
 }
 
 export interface DocumentSessions {
@@ -158,11 +156,7 @@ export class PrivateDocumentSessions implements DocumentSessions {
     }
     const args =
       options?.model === undefined ? launch?.args : choiceArgs(options.model, options.effort);
-    if (
-      launch === undefined ||
-      args === undefined ||
-      (options?.holdsSlot !== true && !this.hasCapacity())
-    ) {
+    if (launch === undefined || args === undefined || !this.hasCapacity()) {
       throw new DocumentRunError("provider");
     }
 

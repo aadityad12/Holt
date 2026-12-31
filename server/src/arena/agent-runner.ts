@@ -7,7 +7,7 @@ import { arenaRunEvidenceSchema, isSafeModelName, isSessionId } from "@holt/shar
 import { z } from "zod";
 import { type Providers, chatKind, chatLaunch } from "../sessions/providers.js";
 import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
-import { type ReadinessOptions, createReadiness } from "./ready.js";
+import { toolNotReady } from "./ready.js";
 import { type StoredRecipe, recipeRunProblems } from "./recipes.js";
 import type { ArenaRunRequest, ArenaRunResult, ArenaRunner } from "./runner.js";
 import { copyHiddenTests, createTaskWorkspace, loadArenaTask } from "./tasks.js";
@@ -32,7 +32,6 @@ const eventSchema = z.discriminatedUnion("type", [
       .enum([
         "agent_failed",
         "hidden_tests",
-        "login_too_close_to_expiry",
         "login_unavailable",
         "sandbox_unavailable",
         "usage_limit",
@@ -48,10 +47,8 @@ const eventSchema = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("check"), code: count.max(255).nullable(), passed: count }),
 ]);
 
-/** What the server hands the runner of Arena matches. */
-export type ArenaRunnerParts = Pick<ReadinessOptions, "providers" | "documents" | "launcher">;
-
-interface AgentRunnerOptions extends ArenaRunnerParts {
+interface AgentRunnerOptions {
+  providers: Providers;
   /** A root:holt private deployment tree containing tasks and reference solutions. */
   taskRoot?: string;
   stagingRoot?: string;
@@ -188,9 +185,13 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
     () => false,
   );
 
+  const isStarterTask = ({ dir, id }: ArenaRunRequest["task"]) =>
+    dir === join(taskRoot, "tasks", id);
+
   /** The starter tasks are root's; the owner's own tasks are this user's. */
-  const loadTrusted = async ({ dir, id, version }: ArenaRunRequest["task"]) => {
-    if (dir === join(taskRoot, "tasks", id)) await trustedTree(taskRoot, 0, process.getgid?.());
+  const loadTrusted = async (wanted: ArenaRunRequest["task"]) => {
+    const { dir, version } = wanted;
+    if (isStarterTask(wanted)) await trustedTree(taskRoot, 0, process.getgid?.());
     else await trustedTree(dir, process.getuid?.() ?? -1);
     const task = await loadArenaTask(dir);
     if (task.version !== version) throw new Error("Task version changed");
@@ -199,7 +200,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
 
   return {
     unavailable,
-    notReady: createReadiness(options),
+    notReady: ({ tool }) => toolNotReady(tool),
     async run({ sessionId, task, recipe, onPhase }, signal) {
       const result: ArenaRunResult = {
         outcome: "failed",
@@ -361,7 +362,12 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
             await staged;
           }
           failure = "check_failed";
-          publish({ check: command, seconds: CHECK_SECONDS, hidden: hasHidden });
+          publish({
+            check: command,
+            seconds: CHECK_SECONDS,
+            hidden: hasHidden,
+            network: !isStarterTask(task),
+          });
           onPhase?.("checking");
         }
         throw new Error("Arena did not complete");

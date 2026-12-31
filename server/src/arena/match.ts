@@ -611,7 +611,7 @@ export class ArenaService {
     const asked = new Map<string, Promise<string | null>>();
     for (const [index, recipe] of recipes.entries()) {
       if (estimate.setups[index]!.unavailable_reason === null && !asked.has(recipe.tool)) {
-        asked.set(recipe.tool, this.askReady(recipe, task));
+        asked.set(recipe.tool, this.askReady(recipe));
       }
     }
     for (const [index, recipe] of recipes.entries()) {
@@ -621,9 +621,9 @@ export class ArenaService {
     return { ok: true, estimate };
   }
 
-  private async askReady(recipe: StoredRecipe, task: LoadedArenaTask): Promise<string | null> {
+  private async askReady(recipe: StoredRecipe): Promise<string | null> {
     try {
-      return await this.runner!.notReady(recipe, task.manifest.time_limit_seconds);
+      return await this.runner!.notReady(recipe);
     } catch (error) {
       this.logger?.warn({ err: error }, "an Arena tool could not be checked");
       return "Holt could not check whether this tool is ready.";
@@ -1147,7 +1147,7 @@ export class ArenaService {
       };
     };
     this.store.markRunRunning(run.id, new Date(startedMs).toISOString());
-    state.inFlight.set(run.id, "signing_in");
+    state.inFlight.set(run.id, "working");
     try {
       // Lets `pump` finish its round first, so that a runner that throws at once does not re-enter it.
       await null;
@@ -1156,9 +1156,7 @@ export class ArenaService {
       // This run's readings may replace the ones that the runs before it need.
       this.store.measureLimits(this.kindOf, this.now());
       const { signal } = state.controller;
-      const notReady = signal.aborted
-        ? null
-        : await this.runner!.notReady(recipe, task.manifest.time_limit_seconds, signal);
+      const notReady = signal.aborted ? null : await this.runner!.notReady(recipe);
       let result: ArenaRunResult | undefined;
       if (notReady === null && state.stopReason === null) {
         const onPhase = (phase: ArenaRunPhase) => {

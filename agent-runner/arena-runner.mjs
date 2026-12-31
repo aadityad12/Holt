@@ -66,10 +66,11 @@ export async function runArena(request, cli = CLI) {
               : []),
           ]
         : [],
-    env:
-      typeof request.session_id === "string" && request.session_id !== ""
-        ? { HOLT_SESSION_ID: request.session_id }
-        : {},
+    env: {
+      ...(request.session_id ? { HOLT_SESSION_ID: request.session_id } : {}),
+      // Where the broker puts the live sign-in; Codex finds it by the links in its home.
+      ...(request.tool === "claude" ? { CLAUDE_SECURESTORAGE_CONFIG_DIR: "/login" } : {}),
+    },
   };
   /** The calls the guard refused, by id, until the reason follows. */
   const guarded = new Map();
@@ -144,6 +145,7 @@ export async function runArena(request, cli = CLI) {
 
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   let ok = false;
+  say("started");
   try {
     ok = await runArena(JSON.parse(readFileSync(0, "utf8")));
   } catch (error) {

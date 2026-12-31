@@ -448,6 +448,15 @@ if [[ $(sudo systemctl show -p BindReadOnlyPaths --value holt-arena) == *"$arena
 else
   fail "holt-arena sees Arena's Codex requirements as /etc/codex (restart holt-arena after provision.sh)"
 fi
+# As the running service has it: a run shares the sign-ins of Claude and Codex, and nothing else.
+arena_pid=$(sudo systemctl show -p MainPID --value holt-arena)
+# shellcheck disable=SC2016 # awk's own fields
+writable=$(sudo awk '$5 ~ "^/home(/|$)" && $6 ~ /(^|,)rw(,|$)/ { print $5 }' "/proc/$arena_pid/mountinfo" 2>/dev/null | sort -u | xargs)
+if [[ $writable == "/home/agent/.claude /home/agent/.codex" ]]; then
+  pass "holt-arena can write to the sign-in folders of Claude and Codex, and to nothing else in /home"
+else
+  fail "holt-arena can write to the sign-in folders of Claude and Codex, and to nothing else in /home (restart holt-arena after provision.sh; it found: ${writable:-none})"
+fi
 for unit in holt-chat holt-tmux; do
   if [[ $(sudo systemctl show -p BindReadOnlyPaths --value "$unit") != *"$arena_codex"* ]]; then
     pass "$unit does not see Arena's Codex requirements"
@@ -456,8 +465,8 @@ for unit in holt-chat holt-tmux; do
   fi
 done
 for tool in claude codex gemini; do
-  answer=$(as_agent "$AGENTCTL" arena-ready "$tool" 600 2>/dev/null)
-  if [[ $answer =~ ^\{\"type\":\ \"(ready|not_ready)\"(,\ \"reason\":\ \"[a-z_]+\")?(,\ \"seconds\":\ [0-9]+)?\}$ ]]; then
+  answer=$(as_agent "$AGENTCTL" arena-ready "$tool" 2>/dev/null)
+  if [[ $answer =~ ^\{\"type\":\ \"(ready|not_ready)\"(,\ \"reason\":\ \"[a-z_]+\")?\}$ ]]; then
     pass "Arena says whether $tool is ready, and nothing of its login"
   else
     fail "Arena says whether $tool is ready, and nothing of its login"

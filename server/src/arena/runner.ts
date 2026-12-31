@@ -50,13 +50,7 @@ export interface ArenaRunResult {
 export interface ArenaRunner {
   /** Why this recipe cannot run here whatever the login, or null when it can. */
   unavailable(recipe: StoredRecipe): string | null;
-  /**
-   * Whether the recipe's tool can start here now: its sandbox and its login, for a run of
-   * `seconds`. Null when ready, else a sentence for the owner. Only for a run that starts, and
-   * so holds a session slot, does it renew a login that is too close to its end, with no more
-   * than one short message; `starting` is that run's signal, and ends the wait at once. Without
-   * it nothing is spent, and a login that a start will renew counts as ready.
-   */
-  notReady(recipe: StoredRecipe, seconds: number, starting?: AbortSignal): Promise<string | null>;
+  /** Why the recipe's tool cannot start here now, for the owner to read, or null when it can. */
+  notReady(recipe: StoredRecipe): Promise<string | null>;
   run(request: ArenaRunRequest, signal: AbortSignal): Promise<ArenaRunResult>;
 }
