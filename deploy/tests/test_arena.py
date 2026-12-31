@@ -21,6 +21,8 @@ broker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(broker)
 TASKS = ROOT / "server/src/arena/tasks.ts"
 
+TOKEN = "fake-access-0123456789-abcdefghij-end"
+
 FAKE_CLAUDE = r"""#!/usr/bin/python3
 import json
 import os
@@ -87,6 +89,12 @@ if scenario == "events":
     assert json.loads(sys.stdin.readline())["response"]["response"]["behavior"] == "deny"
     emit({"type":"assistant","message":{"content":[{"type":"text","text":"All \x1b[31mdone\x1b[0m."},
           {"type":"tool_use","id":"t1","name":"Bash","input":{"command":"node --test","description":"Test"}}]}})
+if scenario == "leak":
+    token = json.loads((home / ".claude/.credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+    Path("leaked").write_text(f"found {token}\nnot ok 1 - {token}\n")
+    emit({"type":"assistant","message":{"content":[
+        {"type":"tool_use","id":"t1","name":"Bash","input":{"command":f"curl -H {token[:30]}"}},
+        {"type":"text","text":f"I used {token[:20]}\x1b[0m{token[20:]}, sorry."}]}})
 if scenario == "changes":
     Path("file").write_text("Starter\nMore\n")
     Path("new\nname").write_text("<b>\x1b[31mred</b>\n")
@@ -459,7 +467,7 @@ class ArenaSandboxTest(unittest.TestCase):
         shutil.copyfile(ROOT / "deploy/files/holt-hook", self.libexec / "holt-hook")
         (self.home / ".claude").mkdir()
         (self.home / ".claude/.credentials.json").write_text(json.dumps({"claudeAiOauth": {
-            "accessToken": "fake-access", "refreshToken": "owner-refresh",
+            "accessToken": TOKEN, "refreshToken": "owner-refresh",
             "expiresAt": int((time.time() + 3600) * 1000), "scopes": ["user:inference"],
         }}))
         self.enterContext(patch.multiple(
@@ -556,7 +564,7 @@ class ArenaSandboxTest(unittest.TestCase):
         ])
         self.assertTrue(all(0 <= step["at"] < 30 for step in event["steps"]))
         self.assertEqual(self.grade(session), {
-            "type":"check", "code":0, "output":"", "output_cut":False, "cases":[],
+            "type":"check", "code":0, "passed":0, "output":"", "output_cut":False, "cases":[],
         })
         self.assertEqual(list(self.scratch.iterdir()), [])
 
@@ -612,11 +620,54 @@ class ArenaSandboxTest(unittest.TestCase):
         self.assertEqual(self.event(session)["type"], "finished")
         result = self.grade(session, "cases")
         self.assertEqual((result["type"], result["code"], result["output_cut"]), ("check", 1, False))
+        self.assertEqual(result["passed"], 2)
         self.assertIn("<i>two</i>", result["output"])
         self.assertEqual(result["cases"], [
             {"name":"a # b ", "passed":True}, {"name":"<i>two</i>", "passed":False},
             {"name":"later", "passed":False}, {"name":"ends in \\", "passed":True},
         ])
+
+    def test_only_tests_that_ran_and_passed_count(self):
+        """What Node really prints: a file without a test passes, and so does a test still to do."""
+        for id8, code, passed, names in (
+            ("00000001", "process.exit(0);", 0, []),
+            ("00000002", """import test from 'node:test';
+             test('one', () => {}); test('todo', { todo: true }, () => {}); test('skip', { skip: true }, () => {});
+             process.on('exit', () => { process.exitCode = 1; });""", 1, ["one", "todo", "skip"]),
+        ):
+            session = self.session(id8, "events")
+            self.assertEqual(self.event(session)["type"], "finished")
+            hidden = session.stage / "hidden/test"
+            hidden.mkdir(parents=True)
+            (hidden / "check.mjs").write_text(code)
+            self.send(session.client, {
+                "check":["node", "--test", "--test-reporter=tap", "test/check.mjs"], "seconds":10, "hidden":True,
+            })
+            result = self.assert_event(session, type="check", passed=passed)
+            self.assertIn("ok 1 - ", result["output"])
+            self.assertEqual([case["name"] for case in result["cases"]], names)
+
+    def test_nothing_of_a_run_shows_its_login(self):
+        session = self.session("00000001", "leak")
+        event = self.assert_event(session, type="finished", answer="I used [token], sorry.")
+        self.assertEqual(event["steps"][0]["text"], "Bash: curl -H [token]")
+        self.assertIn("+found [token]\n", event["diff"])
+        self.send(session.client, {"check":["cat", "leaked"], "seconds":5, "hidden":False})
+        check = self.assert_event(session, type="check", output="found [token]\nnot ok 1 - [token]\n")
+        self.assertEqual(check["cases"], [{"name":"[token]", "passed":False}])
+        self.assertNotIn(TOKEN[:broker.TOKEN_START], json.dumps([event, check]))
+
+    def test_the_time_of_a_run_is_that_of_its_agent(self):
+        begun = time.monotonic()
+        ended = []
+        def slow(*args, original=broker.read_changes):
+            ended.append(time.monotonic())
+            time.sleep(0.5)
+            return original(*args)
+        with patch.object(broker, "read_changes", slow):
+            event = self.assert_event(self.session("00000001", "events"), type="finished")
+        self.assertGreater(event["duration_ms"], 0)
+        self.assertLessEqual(event["duration_ms"], (ended[0] - begun) * 1000 + 1)
 
     def test_a_check_without_hidden_tests_and_a_run_without_a_check(self):
         session = self.session("00000001", "events")

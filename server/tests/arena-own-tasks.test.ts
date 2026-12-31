@@ -175,6 +175,8 @@ describe("a task from a project", () => {
     await refused({ check_command: null }, invalid);
     // A hidden file may not replace one the agent sees.
     await refused({ hidden_files: [{ path: "src/a.js", content: "" }] }, invalid);
+    await refused({ hidden_files: [{ path: "src/a.js/b.js", content: "" }] }, invalid);
+    await refused({ hidden_files: [{ path: "src", content: "" }] }, invalid);
     start_at = start_([]);
     await refused({}, invalid);
     start_at = new ArenaTaskError(["The project has no branch, tag or commit of that name."]);

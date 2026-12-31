@@ -15,6 +15,8 @@ export interface ArenaCheckResult {
   passed: boolean;
   /** Null when the check was killed, for example at its time limit. */
   exitCode: number | null;
+  /** How many tests it reported as passed, whatever became of the evidence. */
+  casesPassed: number;
 }
 
 export interface ArenaChangeSize {
@@ -29,6 +31,8 @@ export interface ArenaRunResult {
   failure: string | null;
   startedAt: string;
   endedAt: string;
+  /** How long the agent worked, without what Holt does before and after. Null when it never began. */
+  durationMs: number | null;
   /** How many times the agent asked a question and got the scripted answer. */
   questions: number;
   /** How many commands or tools Arena refused the agent. */
@@ -48,9 +52,11 @@ export interface ArenaRunner {
   unavailable(recipe: StoredRecipe): string | null;
   /**
    * Whether the recipe's tool can start here now: its sandbox and its login, for a run of
-   * `seconds`. Renews a login that is too close to its end. Null when ready, else a sentence for
-   * the owner. Spends no more than one short message.
+   * `seconds`. Null when ready, else a sentence for the owner. Only for a run that starts, and
+   * so holds a session slot, does it renew a login that is too close to its end, with no more
+   * than one short message; `starting` is that run's signal, and ends the wait at once. Without
+   * it nothing is spent, and a login that a start will renew counts as ready.
    */
-  notReady(recipe: StoredRecipe, seconds: number): Promise<string | null>;
+  notReady(recipe: StoredRecipe, seconds: number, starting?: AbortSignal): Promise<string | null>;
   run(request: ArenaRunRequest, signal: AbortSignal): Promise<ArenaRunResult>;
 }

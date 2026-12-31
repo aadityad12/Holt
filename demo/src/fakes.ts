@@ -79,10 +79,14 @@ export const demoArenaRunner: ArenaRunner = {
       failure: isStopped ? "aborted" : null,
       startedAt,
       endedAt: new Date().toISOString(),
+      durationMs: Date.now() - Date.parse(startedAt),
       questions: 0,
       refusals: 0,
       stops: 0,
-      check: isStopped || !task.manifest.check_command ? null : { passed: true, exitCode: 0 },
+      check:
+        isStopped || !task.manifest.check_command
+          ? null
+          : { passed: true, exitCode: 0, casesPassed: task.manifest.cases ?? 0 },
       changes: { files: 0, added: 0, removed: 0 },
       evidence: {
         diff: "",

@@ -8,7 +8,7 @@ import { type RunAgentctl, runAgentctl } from "../workspaces/editor.js";
 import type { ArenaRunner } from "./runner.js";
 
 const RENEW_MS = 60_000;
-/** The tools renew a sign-in only once this little of it is left. */
+/** Claude renews its sign-in only once this little of it is left; Codex whenever it is asked. */
 const RENEWAL_WINDOW_MS = 5 * 60_000;
 
 const LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
@@ -39,10 +39,8 @@ export interface ReadinessOptions {
 export function createReadiness(options: ReadinessOptions): ArenaRunner["notReady"] {
   const agentctl = options.agentctl ?? runAgentctl;
   const now = options.now ?? Date.now;
-  /** The last check of each tool: a sign-in is renewed by one at a time. */
+  /** The last start of each tool: a sign-in is renewed by one at a time. */
   const queues = new Map<string, Promise<unknown>>();
-  /** When the sign-in ends that a renewal left as it was, by tool. */
-  const unmoved = new Map<string, number>();
 
   const ask = async (tool: string, seconds: number) => {
     const answer = answerSchema.parse(
@@ -53,49 +51,52 @@ export function createReadiness(options: ReadinessOptions): ArenaRunner["notRead
   };
 
   /** Codex renews when it is asked about its account, without a model. */
-  const renewCodex = async (command: string) => {
+  const renewCodex = async (command: string, signal: AbortSignal) => {
     const runner = options.launcher.launch({
       id: `holt-${randomBytes(4).toString("hex")}`,
       dir: null,
       config: { mode: "renew", command, args: [], env: {} },
     });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      new Promise<void>((resolve) => runner.onExit(() => resolve())),
-      new Promise<void>((resolve) => (timer = setTimeout(resolve, RENEW_MS))),
-    ]);
-    clearTimeout(timer);
+    const over = AbortSignal.any([signal, AbortSignal.timeout(RENEW_MS)]);
+    await new Promise<void>((resolve) => {
+      runner.onExit(() => resolve());
+      over.addEventListener("abort", () => resolve(), { once: true });
+    });
     await runner.stop();
   };
 
-  const renew = async (tool: string, account: string) => {
+  const renew = async (tool: string, account: string, signal: AbortSignal) => {
     if (tool === "claude") {
       await options.documents.run(
         account,
         { instruction: "Answer with OK.", files: [{ name: "note.md", text: "OK" }] },
         "arena",
-        { model: "haiku", timeoutMs: RENEW_MS, holdsSlot: true },
+        { model: "haiku", timeoutMs: RENEW_MS, holdsSlot: true, signal },
       );
     } else if (tool === "codex") {
       const provider = options.providers.get(account);
       const launch = provider && chatLaunch(provider);
-      if (launch?.ok) await renewCodex(launch.command);
+      if (launch?.ok) await renewCodex(launch.command, signal);
     }
   };
 
-  const check = async (tool: string, account: string, seconds: number): Promise<string | null> => {
+  const canRenew = (tool: string, endsAt: number) =>
+    tool === "codex" || (tool === "claude" && endsAt - now() < RENEWAL_WINDOW_MS);
+
+  const check = async (
+    tool: string,
+    account: string,
+    seconds: number,
+    starting?: AbortSignal,
+  ): Promise<string | null> => {
     const label = LABELS[tool] ?? tool;
     let problem = await ask(tool, seconds);
-    if (problem?.reason === "login_too_close_to_expiry" && tool !== "gemini") {
-      const { endsAt } = problem;
-      const isUnmoved = Math.abs(endsAt - (unmoved.get(tool) ?? 0)) < 60_000;
-      if (!isUnmoved || endsAt - now() < RENEWAL_WINDOW_MS) {
-        // What it did shows in the next answer.
-        await renew(tool, account).catch(() => undefined);
-        problem = await ask(tool, seconds);
-        if (problem === undefined) unmoved.delete(tool);
-        else unmoved.set(tool, problem.endsAt);
-      }
+    if (problem?.reason === "login_too_close_to_expiry" && canRenew(tool, problem.endsAt)) {
+      if (starting === undefined || starting.aborted) return null;
+      // What it did shows in the next answer.
+      await renew(tool, account, starting).catch(() => undefined);
+      if (starting.aborted) return null;
+      problem = await ask(tool, seconds);
     }
     if (problem === undefined) return null;
     if (problem.reason === "sandbox_unavailable")
@@ -104,22 +105,31 @@ export function createReadiness(options: ReadinessOptions): ArenaRunner["notRead
       return `${label} is not signed in on this server, or Arena cannot read its sign-in.`;
     if (tool === "gemini")
       return "Gemini's sign-in ends too soon for this task. Use Gemini in a chat to renew it, then start the match again.";
-    const renewsAt = problem.endsAt - RENEWAL_WINDOW_MS;
-    if (renewsAt <= now())
+    if (canRenew(tool, problem.endsAt))
       return `${label}'s sign-in could not be renewed. Send ${label} a message in a chat, then start the match again.`;
     const time = new Intl.DateTimeFormat("en-GB", {
       hour: "2-digit",
       minute: "2-digit",
       timeZoneName: "short",
-    }).format(renewsAt);
+    }).format(problem.endsAt - RENEWAL_WINDOW_MS);
     return `${label}'s sign-in renews at about ${time}. Start the match after that.`;
   };
 
-  return ({ tool, provider_account: account }, seconds) => {
+  const noAnswer = () => "Arena's service does not answer. The log of holt-arena says why.";
+
+  return ({ tool, provider_account: account }, seconds, starting) => {
+    if (starting === undefined) return check(tool, account, seconds).catch(noAnswer);
     const checked = (queues.get(tool) ?? Promise.resolve())
-      .then(() => check(tool, account, seconds))
-      .catch(() => "Arena's service does not answer. The log of holt-arena says why.");
+      .then(() => (starting.aborted ? null : check(tool, account, seconds, starting)))
+      .catch(noAnswer);
     queues.set(tool, checked);
-    return checked;
+    return new Promise((resolve) => {
+      const stop = () => resolve(null);
+      starting.addEventListener("abort", stop, { once: true });
+      void checked.then((answer) => {
+        starting.removeEventListener("abort", stop);
+        resolve(answer);
+      });
+    });
   };
 }

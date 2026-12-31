@@ -126,7 +126,7 @@ const refuse = (
 const MATCH_IN_PROGRESS = refuse(
   409,
   "match_in_progress",
-  "Another Arena match is already running.",
+  "Another Arena match is running or still stopping.",
 );
 const AUDIT_UNAVAILABLE = refuse(503, "audit_unavailable", "Unable to record audit entry.");
 const matchNotFound = (id: string) =>
@@ -1109,7 +1109,7 @@ export class ArenaService {
     if (ballot.vote !== null) {
       return refuse(409, "already_voted", "You voted on this pair already.");
     }
-    const { match_id, left_run_id, right_run_id } = ballot;
+    const { match_id } = ballot;
     const audited = this.audit({
       ...context,
       action: "arena.vote",
@@ -1118,12 +1118,8 @@ export class ArenaService {
       detail: { match_id },
     });
     if (!audited.ok) return AUDIT_UNAVAILABLE;
-    this.store.castVote(ballotId, vote, new Date(this.now()).toISOString());
-    const { length: remaining } = openPairs(
-      this.store.listRuns({ match_id }),
-      this.store.ballots(match_id),
-    );
-    return { ok: true, result: { vote, left_run_id, right_run_id, remaining } };
+    const at = new Date(this.now()).toISOString();
+    return { ok: true, result: this.store.castVote(ballotId, vote, at) };
   }
 
   // --- results -------------------------------------------------------------
@@ -1237,16 +1233,18 @@ export class ArenaService {
       await null;
       const { recipe, session_id: sessionId } = run;
       const { task } = state;
-      const notReady = await this.runner!.notReady(recipe, task.manifest.time_limit_seconds);
+      // This run's readings may replace the ones that the runs before it need.
+      this.store.measureLimits(this.kindOf, this.now());
+      const { signal } = state.controller;
+      const notReady = signal.aborted
+        ? null
+        : await this.runner!.notReady(recipe, task.manifest.time_limit_seconds, signal);
       let result: ArenaRunResult | undefined;
       if (notReady === null && state.stopReason === null) {
         const onPhase = (phase: ArenaRunPhase) => {
           if (state.inFlight.has(run.id)) state.inFlight.set(run.id, phase);
         };
-        result = await this.runner!.run(
-          { sessionId, task, recipe, onPhase },
-          state.controller.signal,
-        );
+        result = await this.runner!.run({ sessionId, task, recipe, onPhase }, signal);
         await this.collectUsage?.(sessionId, run.provider_account).catch(() => undefined);
       }
       if (!this.db.open) return;
@@ -1290,35 +1288,28 @@ export class ArenaService {
 
   private outcomeOf(
     { manifest }: LoadedArenaTask,
-    { check, changes, evidence, ...result }: ArenaRunResult,
+    { check, changes, ...result }: ArenaRunResult,
     launchedMs: number,
   ): Partial<EndedRun> {
     const startedMs = parseTimestampMs(result.startedAt, launchedMs);
     const endedMs = Math.max(startedMs, parseTimestampMs(result.endedAt, this.now()));
-    const total = manifest.cases;
-    const cases = evidence?.cases;
-    // No case at all with a check that passed means its report was not understood.
-    const isCounted =
-      total !== undefined &&
-      check !== null &&
-      cases !== undefined &&
-      (cases.length > 0 || !check.passed);
-    const passed = isCounted ? cases.filter((one) => one.passed).length : null;
-    const count = (value: number | undefined) =>
-      value === undefined ? null : Math.max(0, Math.trunc(value));
+    const total = check === null ? null : (manifest.cases ?? null);
+    const passed = total === null ? null : Math.min(check!.casesPassed, total);
+    const count = (value: number | null | undefined) =>
+      value == null ? null : Math.max(0, Math.trunc(value));
     return {
       failure: result.outcome === "failed" ? sanitizeFailureCode(result.failure) : null,
-      // Code that ends the test program early must not pass by the tests that never ran.
-      check_passed: check && check.passed && (passed === null || passed >= total!),
+      // Code that ends the test program early must not pass by an exit code of 0.
+      check_passed: check && check.passed && passed === total,
       check_exit_code: check?.exitCode ?? null,
       cases_passed: passed,
-      cases_total: passed === null ? null : total!,
+      cases_total: total,
       files_changed: count(changes?.files),
       lines_added: count(changes?.added),
       lines_removed: count(changes?.removed),
       started_at: new Date(startedMs).toISOString(),
       ended_at: new Date(endedMs).toISOString(),
-      duration_ms: endedMs - startedMs,
+      duration_ms: count(result.durationMs) ?? endedMs - startedMs,
       questions: count(result.questions)!,
       refusals: count(result.refusals)!,
       stops: count(result.stops)!,

@@ -70,6 +70,8 @@ DIFF_SECONDS = 30
 MAX_DIFF, MAX_CHECK_OUTPUT, MAX_ANSWER, MAX_STEP, MAX_ERROR, MAX_CASE = 400_000, 64_000, 20_000, 2_000, 1_000, 300
 MAX_STEPS, MAX_CASES = 400, 500
 MAX_LINE = 256 * 1024
+# So much of a token gives it away; what follows it goes too.
+TOKEN_START = 24
 # What the diff reads: more entries or bytes cut it, and a larger file is only named.
 DIFF_ENTRIES, DIFF_FILES, DIFF_BYTES, DIFF_FILE_BYTES = 200_000, 5_000, 64 * 1024 * 1024, 1024 * 1024
 ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
@@ -196,9 +198,26 @@ def check_request(msg):
     return [f"/usr/bin/{argv[0]}", *argv[1:]], msg["seconds"], msg["hidden"]
 
 
-def plain(text, limit, end=False):
-    """(text without control codes and at most `limit` long, whether it was cut). `end`: keep the end."""
-    units = CONTROL.sub("\ufffd", ESCAPES.sub("", text)).encode("utf-16-le", "replace")
+def login_tokens(login):
+    """Finds the tokens of a run's login in a text, and what is left of one that was cut."""
+    found = []
+
+    def look(value, name=""):
+        if isinstance(value, (dict, list)):
+            for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+                look(item, str(key).lower())
+        elif isinstance(value, str) and name.endswith(("token", "secret")) and len(value) > TOKEN_START:
+            found.append(re.escape(value[:TOKEN_START]) + r"[\w.~+/=-]*")
+
+    look(login)
+    return re.compile("|".join(found) or r"(?!)")
+
+
+def plain(text, limit, tokens, end=False):
+    """(text without control codes and `tokens` and at most `limit` long, whether it was cut).
+    `end`: keep the end."""
+    text = tokens.sub("[token]", CONTROL.sub("\ufffd", ESCAPES.sub("", text)))
+    units = text.encode("utf-16-le", "replace")
     kept = units if len(units) <= 2 * limit else units[-2 * limit:] if end else units[:2 * limit]
     return kept.decode("utf-16-le", "ignore"), len(kept) < len(units)
 
@@ -207,7 +226,8 @@ class Story:
     """What arena-runner.mjs says of a run. The agent can write to its pipe, so all of it is
     checked, and too much of it cuts the story short but never fails the run."""
 
-    def __init__(self):
+    def __init__(self, tokens):
+        self.tokens = tokens
         self.begun = time.monotonic()
         self.line = bytearray()
         self.steps = []
@@ -244,15 +264,16 @@ class Story:
         if kind not in ("text", "tool", "refused", "error"):
             return
         if kind == "text":
-            self.answer = plain(text, MAX_ANSWER)[0]
+            self.answer = plain(text, MAX_ANSWER, self.tokens)[0]
         if kind == "error":
-            self.error = plain(text, MAX_ERROR)[0]
+            self.error = plain(text, MAX_ERROR, self.tokens)[0]
         if len(self.steps) == MAX_STEPS:
             # The start says what was planned and the end why it stopped: the middle goes.
             del self.steps[MAX_STEPS // 4]
             self.steps_cut = True
         self.steps.append({
-            "at": round(time.monotonic() - self.begun, 1), "kind": kind, "text": plain(text, MAX_STEP)[0],
+            "at": round(time.monotonic() - self.begun, 1), "kind": kind,
+            "text": plain(text, MAX_STEP, self.tokens)[0],
         })
 
     def report(self):
@@ -266,7 +287,10 @@ class Story:
 class CheckOutput:
     """The end of what a check prints, and the cases of its TAP lines that are not nested."""
 
-    def __init__(self):
+    def __init__(self, workspace, tokens):
+        self.workspace = workspace
+        self.tokens = tokens
+        self.passed = 0
         self.end = bytearray()
         self.line = bytearray()
         self.cut = False
@@ -281,18 +305,22 @@ class CheckOutput:
         for part in ended:
             self.line += part[:MAX_STEP - len(self.line)]
             case = CASE.fullmatch(self.line.rstrip(b"\r"))
-            if case and len(self.cases) < MAX_CASES:
-                name = re.sub(r"\\([\\#])", r"\1", case[2].decode(errors="replace"))
-                self.cases.append({
-                    "name": plain(name, MAX_CASE)[0],
-                    "passed": case[1] is None and (case[3] or b"").upper() != b"SKIP",
-                })
             self.line.clear()
+            if not case:
+                continue
+            name = re.sub(r"\\([\\#])", r"\1", case[2].decode(errors="replace"))
+            # Node reports a file that ran no test as one that passed, by its path.
+            if os.path.isfile(self.workspace / os.path.relpath(os.path.join(WORKSPACE, name), WORKSPACE)):
+                continue
+            passed = case[1] is None and (case[3] or b"").upper() not in (b"SKIP", b"TODO")
+            self.passed += passed
+            if len(self.cases) < MAX_CASES:
+                self.cases.append({"name": plain(name, MAX_CASE, self.tokens)[0], "passed": passed})
         self.line += rest[:MAX_STEP - len(self.line)]
 
     def report(self):
-        text, cut = plain(self.end.decode(errors="replace").replace("\r\n", "\n"), MAX_CHECK_OUTPUT, end=True)
-        return {"output": text, "output_cut": self.cut or cut, "cases": self.cases}
+        text, cut = plain(self.end.decode(errors="replace").replace("\r\n", "\n"), MAX_CHECK_OUTPUT, self.tokens, end=True)
+        return {"passed": self.passed, "output": text, "output_cut": self.cut or cut, "cases": self.cases}
 
 
 class Start:
@@ -518,6 +546,7 @@ def prepare_home(home, msg):
         path = skills / file["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(file["content"])
+    return login_tokens(login)
 
 
 def terminate(proc, pidfd):
@@ -713,7 +742,7 @@ def write_diff(start="/start", work=WORKSPACE, repo="/tmp/repo"):
     subprocess.run([*diff, "a", "b", "--"], check=True)
 
 
-def read_changes(conn, folder, base):
+def read_changes(conn, folder, base, tokens):
     """The diff of a run whose agent has ended. A run counts without it."""
     nothing = {"diff": "", "diff_cut": False, "changes": None}
     try:
@@ -727,7 +756,7 @@ def read_changes(conn, folder, base):
         if code != 0:
             return nothing
         sizes = json.loads(head)
-        text, cut = plain(diff.decode(errors="replace"), MAX_DIFF)
+        text, cut = plain(diff.decode(errors="replace"), MAX_DIFF, tokens)
         cut = cut or not sizes["whole"] or len(output.data) == output.limit
         return {"diff": text, "diff_cut": cut, "changes": sizes["changes"]}
     except (OSError, ValueError, KeyError, shutil.Error) as error:
@@ -822,7 +851,7 @@ def run_workspace(conn, session, folder, base, msg):
         raise ValueError("bad starter directory")
     shutil.copytree(source, workspace, symlinks=True)
     home = base / "home"
-    prepare_home(home, msg)
+    tokens = prepare_home(home, msg)
     if msg["tool"] == "claude":
         check_claude_guard()
     logs = LOGS / session
@@ -839,7 +868,7 @@ def run_workspace(conn, session, folder, base, msg):
     payload = {key: msg[key] for key in ("tool", "model", "effort", "instructions", "prompt", "seconds")}
     payload["helpers"] = bool(msg["helpers"])
     payload["session_id"] = session
-    story = Story()
+    story = Story(tokens)
     started, timeout, code = phase(
         conn,
         sandbox(workspace, [NODE, str(LIBEXEC / "arena-runner.mjs")],
@@ -849,7 +878,8 @@ def run_workspace(conn, session, folder, base, msg):
     if not started:
         return {"type": "failed", "reason": "sandbox_unavailable"}
     story.late |= timeout
-    report = {**story.report(), **read_changes(conn, folder, base)}
+    duration = round((time.monotonic() - story.begun) * 1000)
+    report = {"duration_ms": duration, **story.report(), **read_changes(conn, folder, base, tokens)}
     if not story.late and code != 0:
         limited = story.error is not None and LIMIT.search(story.error)
         return {"type": "failed", "reason": "usage_limit" if limited else "agent_failed", **report}
@@ -863,7 +893,7 @@ def run_workspace(conn, session, folder, base, msg):
         for name in tree(f"/proc/self/fd/{folder}/hidden")[0]:
             name = os.fsdecode(name)
             args += ["--ro-bind", str(workspace / name), f"{WORKSPACE}/{name}"]
-    output = CheckOutput()
+    output = CheckOutput(workspace, tokens)
     started, timeout, code = phase(conn, (args, program), seconds, output=output, errors=True)
     if not started:
         return {"type": "failed", "reason": "sandbox_unavailable"}

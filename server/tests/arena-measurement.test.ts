@@ -82,7 +82,8 @@ describe("what a run is recorded as", () => {
       {
         runner: runnerOf(() =>
           finished({
-            check: { passed: false, exitCode: 1 },
+            check: { passed: false, exitCode: 1, casesPassed: 3 },
+            durationMs: 1234,
             refusals: 3,
             changes: { files: 2, added: 40, removed: 5 },
             evidence: evidence({ cases: cases(true, true, true, false) }),
@@ -99,6 +100,7 @@ describe("what a run is recorded as", () => {
       check_passed: false,
       cases_passed: 3,
       cases_total: 4,
+      duration_ms: 1234,
       files_changed: 2,
       lines_added: 40,
       lines_removed: 5,
@@ -121,26 +123,45 @@ describe("what a run is recorded as", () => {
   });
 
   it.each([
-    ["a check that passed without its cases", cases(true), true, false, 1],
-    ["every case and a check that failed", cases(true, true), false, false, 2],
-    ["more cases than the task counts", cases(true, true, true), true, true, 3],
-    ["a check that failed before any case", [], false, false, 0],
-    ["a passed check whose report is not known", [], true, true, null],
-  ])("grades %s", async (_name, reported, passed, isPassed, count) => {
-    const result = finished({
-      check: { passed, exitCode: passed ? 0 : 1 },
-      evidence: evidence({ cases: reported }),
-    });
+    ["a check that passed without its cases", 1, true, false, 1],
+    ["every case and a check that failed", 2, false, false, 2],
+    ["more cases than the task counts", 3, true, true, 2],
+    ["a check that failed before any case", 0, false, false, 0],
+    ["a passed check that reports no case", 0, true, false, 0],
+  ])("grades %s by the cases", async (_name, casesPassed, passed, isPassed, count) => {
+    // Without evidence: a score does not hang on whether that could be kept.
+    const result = finished({ check: { passed, exitCode: passed ? 0 : 1, casesPassed } });
     const h = harness({ runner: runnerOf(() => result) }, { cases: 2 });
     const [run] = (await play(h, ["setup-a"])).runs;
     expect(run).toMatchObject({
       check_passed: isPassed,
       cases_passed: count,
-      cases_total: count === null ? null : 2,
+      cases_total: 2,
+      has_evidence: false,
     });
     const { groups } = await h.service.results();
-    const share = count === null ? 1 : Math.min(count, 2) / 2;
-    expect(groups[0]!.setups[0]!.score.mean).toBe(share);
+    expect(groups[0]!.setups[0]!.score.mean).toBe(count / 2);
+  });
+
+  it("is free again at once when a match is cancelled while it signs in", async () => {
+    const run = vi.fn(() => finished());
+    let isHeld = true;
+    const notReady = vi.fn<ArenaRunner["notReady"]>((_recipe, _seconds, starting) =>
+      starting === undefined || !isHeld
+        ? Promise.resolve(null)
+        : new Promise((resolve) => starting.addEventListener("abort", () => resolve(null))),
+    );
+    const h = harness({ runner: runnerOf(run, notReady) });
+    const id = await start(h, ["setup-a"]);
+    // The estimate may not renew a sign-in, so it hands over no signal.
+    expect(notReady.mock.calls[0]).toEqual([expect.anything(), 120]);
+    expect(h.service.getMatch(id)!.runs[0]!.phase).toBe("signing_in");
+    expect(await h.service.cancelMatch(id, ACTOR)).toMatchObject({
+      match: { status: "cancelled", runs: [{ status: "cancelled" }] },
+    });
+    expect(run).not.toHaveBeenCalled();
+    isHeld = false;
+    expect(await play(h, ["setup-a"])).toMatchObject({ status: "completed" });
   });
 
   it("shows what a running run does, in memory only", async () => {
@@ -178,7 +199,7 @@ describe("what a run is recorded as", () => {
   it("counts by one rule everywhere", async () => {
     const results: Partial<ArenaRunResult>[] = [
       {},
-      { check: { passed: false, exitCode: 1 } },
+      { check: { passed: false, exitCode: 1, casesPassed: 0 } },
       // Out of time is failed, whatever the check says of what it left.
       { outcome: "timed_out" },
       { outcome: "failed", failure: "agent_error", check: null },
@@ -276,7 +297,7 @@ describe("a tool that is not ready", () => {
     const match = h.service.getMatch(created.match.id)!;
     expect(started).toEqual(["setup-b", "setup-b", "setup-b"]);
     expect(notReady.mock.calls.filter(([recipe]) => recipe.id === "setup-a")).toHaveLength(1);
-    expect(notReady).toHaveBeenCalledWith(expect.anything(), 120);
+    expect(notReady).toHaveBeenCalledWith(expect.anything(), 120, expect.any(AbortSignal));
     expect(match.status).toBe("completed");
     const broken = match.runs.filter((run) => run.recipe_id === "setup-a");
     expect(broken).toHaveLength(3);
@@ -596,6 +617,41 @@ describe("percent of plan", () => {
     expect(blank.runs[0]!.limit_5h.blank_reason).toBe("other_account_usage");
   });
 
+  it("takes a run between its two readings for other use, unless a third shows it used nothing", async () => {
+    const t = limitHarness("codex-main");
+    t.read(10, base - 1_000);
+    const { id } = await play(t.h, ["setup-a"], 2);
+    t.read(15);
+    const reasons = () => t.h.service.getMatch(id)!.runs.map((run) => run.limit_5h.blank_reason);
+    expect(reasons()).toEqual(["other_account_usage", "other_account_usage"]);
+
+    // A reading in the second run says that the first moved nothing.
+    const idle = limitHarness("codex-main", undefined, (index) => {
+      if (index === 0) return;
+      idle.read(10, idle.now() - 30_000);
+      idle.read(13);
+    });
+    idle.read(10, base - 1_000);
+    const { runs } = await play(idle.h, ["setup-a"], 2);
+    expect(runs.map((run) => run.limit_5h.delta_percent)).toEqual([null, 3]);
+  });
+
+  it("counts an earlier run that a reading from its last use already has", async () => {
+    // Each run ends a moment after its last use, and no reading comes between that and the next.
+    for (const [age, first] of [
+      [1_000, 10],
+      [20 * MINUTE, null],
+    ] as const) {
+      const t = limitHarness("codex-main", undefined, (index) =>
+        t.read(20 + index, t.now() - 1_000),
+      );
+      t.read(10, base - age);
+      const { runs } = await play(t.h, ["setup-a"], 2);
+      expect(runs.map((run) => run.limit_5h.delta_percent)).toEqual([first, 1]);
+      if (first === null) expect(runs[0]!.limit_5h.blank_reason).toBe("stale_before_reading");
+    }
+  });
+
   it("resolves an account by its provider, whatever its name", async () => {
     const read = () => t.read(12);
     const kindOf = (name: string) => (name === "work" ? ("codex" as const) : undefined);
@@ -681,6 +737,66 @@ describe("blind votes", () => {
     const votes = new Map(groups[0]!.setups.map((setup) => [setup.recipe_id, setup.votes]));
     expect(votes.get(left.recipe_id)).toEqual({ won: 1, lost: 0, tied: 1 });
     expect(votes.get(right.recipe_id)).toEqual({ won: 0, lost: 1, tied: 1 });
+  });
+
+  it("name nobody while one of the two is in a pair still to be voted on", async () => {
+    const h = harness({
+      runner: runnerOf(({ sessionId }) =>
+        finished({ check: null, evidence: evidence({ diff: `+${sessionId}\n` }) }),
+      ),
+    });
+    h.service.createRecipe("setup-c", makeRecipe({ name: "Name of setup-c" }), ACTOR);
+    const match = await play(h, ["setup-a", "setup-b", "setup-c"]);
+    const vote = () => {
+      const { ballot } = h.service.ballot(match.id)!;
+      const outcome = h.service.vote(ballot!.id, "left", ACTOR);
+      if (!outcome.ok) throw new Error(outcome.message);
+      return outcome.result;
+    };
+    const unnamed = { left_run_id: null, right_run_id: null };
+    expect(vote()).toMatchObject({ ...unnamed, remaining: 2 });
+    expect(vote()).toMatchObject({ ...unnamed, remaining: 1 });
+    const ids = match.runs.map(({ id }) => id);
+    const { left_run_id, right_run_id, remaining } = vote();
+    expect(ids).toContain(left_run_id);
+    expect(ids).toContain(right_run_id);
+    expect(remaining).toBe(0);
+  });
+
+  it.each([
+    ["is still at work", null],
+    ["was cancelled", "cancelled"],
+  ] as const)("name the two by whether a third run %s", async (_name, status) => {
+    let release = () => {};
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    const h = harness({
+      runner: runnerOf(async ({ recipe }) => {
+        if (recipe.id === "setup-c") await blocked;
+        return finished({ check: null, evidence: evidence() });
+      }),
+    });
+    h.service.createRecipe(
+      "setup-c",
+      makeRecipe({ name: "Name of setup-c", provider_account: "codex-other" }),
+      ACTOR,
+    );
+    const id = await start(h, ["setup-a", "setup-b", "setup-c"]);
+    await vi.waitFor(() => expect(h.service.getMatch(id)!.votes_open).toBe(1));
+    const { ballot } = h.service.ballot(id)!;
+    if (status !== null) {
+      const cancelled = h.service.cancelMatch(id, ACTOR);
+      release();
+      await cancelled;
+      await h.service.waitForIdle();
+    }
+    const outcome = h.service.vote(ballot!.id, "tie", ACTOR);
+    release();
+    if (!outcome.ok) throw new Error(outcome.message);
+    const { left_run_id, right_run_id, remaining } = outcome.result;
+    expect(remaining).toBe(0);
+    expect([left_run_id, right_run_id].map((run) => run === null)).toEqual(
+      status === null ? [true, true] : [false, false],
+    );
   });
 
   it("put each setup on both sides over many pairs", async () => {
