@@ -140,7 +140,7 @@ export const taskManifestSchema = z
       .max(7200, { error: "must be a whole number of seconds from 30 to 7200" }),
     starting_point: safeRelativePathSchema().default("starting-point"),
     instructions: safeRelativePathSchema().default("instructions.md"),
-    /** Left out together with `check_command` when only votes judge the task. */
+    /** Left out together with `check_command` when nothing grades the task. */
     hidden_tests: safeRelativePathSchema().optional(),
     check_command: z
       .array(checkArgSchema(), { error: "must be a list of command arguments" })

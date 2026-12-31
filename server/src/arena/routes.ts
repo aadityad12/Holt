@@ -7,7 +7,6 @@
 import {
   ARENA_ID_RE,
   ARENA_SHA256_RE,
-  arenaBallotResponseSchema,
   arenaCreateMatchRequestSchema,
   arenaCreateTaskRequestSchema,
   arenaEstimateRequestSchema,
@@ -21,8 +20,6 @@ import {
   arenaRunEvidenceSchema,
   arenaTaskDetailResponseSchema,
   arenaTasksResponseSchema,
-  arenaVoteRequestSchema,
-  arenaVoteResponseSchema,
 } from "@holt/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
@@ -207,24 +204,6 @@ export function registerArenaApi(api: FastifyInstance, options: ArenaRouteOption
     if (evidence === undefined) return reply.code(404).send({ error: "evidence_not_found" });
     return arenaRunEvidenceSchema.parse(evidence);
   });
-
-  api.get<ById>("/arena/matches/:id/ballot", { onRequest }, async (request, reply) => {
-    const ballot = service.ballot(request.params.id);
-    if (ballot === undefined) return reply.code(404).send({ error: "match_not_found" });
-    return arenaBallotResponseSchema.parse(ballot);
-  });
-
-  api.post<ById>(
-    "/arena/ballots/:id/vote",
-    { onRequest, bodyLimit: 1024 },
-    async (request, reply) => {
-      const parsed = arenaVoteRequestSchema.safeParse(request.body);
-      if (!parsed.success) return reply.code(400).send({ error: "invalid_vote" });
-      const outcome = service.vote(request.params.id, parsed.data.vote, actorContextOf(request));
-      if (!outcome.ok) return sendRefusal(reply, outcome);
-      return arenaVoteResponseSchema.parse(outcome.result);
-    },
-  );
 
   api.get<{ Querystring: { task_id?: string; task_version?: string } }>(
     "/arena/results",

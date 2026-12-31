@@ -1,11 +1,6 @@
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  arenaRunVerdict,
-  type ArenaBallotResponse,
-  type ArenaRunPhase,
-  type LimitProvider,
-} from "@holt/shared";
+import { arenaRunVerdict, type ArenaRunPhase, type LimitProvider } from "@holt/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArenaRunResult, ArenaRunner } from "../src/arena/runner.js";
 import { storeCodexReadings } from "../src/limits/store.js";
@@ -673,175 +668,8 @@ describe("percent of plan", () => {
   });
 });
 
-describe("blind votes", () => {
-  async function voted(repeats = 1) {
-    const h = harness({
-      runner: runnerOf(({ recipe, sessionId }) =>
-        finished({
-          check: null,
-          evidence: evidence({
-            diff: `+${sessionId}\n`,
-            answer: recipe.id === "setup-a" ? "A!" : "B!",
-          }),
-        }),
-      ),
-    });
-    const match = await play(h, ["setup-a", "setup-b"], repeats);
-    return { h, match };
-  }
-  type Open = NonNullable<ArenaBallotResponse["ballot"]>;
-
-  it("show two results of one repeat without a word on who made them", async () => {
-    const { h, match } = await voted(2);
-    expect(match.votes_open).toBe(2);
-    const answer = h.service.ballot(match.id)!;
-    expect(answer.remaining).toBe(2);
-    const ballot = answer.ballot as Open;
-    expect(Object.keys(ballot).sort()).toEqual(["id", "left", "right"]);
-    expect(Object.keys(ballot.left).sort()).toEqual(["answer", "diff", "diff_cut"]);
-    const text = JSON.stringify(answer);
-    for (const run of match.runs) expect(text).not.toContain(run.id);
-    expect(text).not.toMatch(/setup-|Name of|codex/);
-
-    // The same again on a reload.
-    expect(h.service.ballot(match.id)).toEqual(answer);
-    const pair = match.runs.filter(({ session_id }) => text.includes(session_id));
-    expect(pair).toHaveLength(2);
-    expect(pair[0]!.repeat_number).toBe(pair[1]!.repeat_number);
-
-    const outcome = h.service.vote(ballot.id, "left", ACTOR);
-    if (!outcome.ok) throw new Error(outcome.message);
-    const left = pair.find(({ session_id }) => ballot.left.diff.includes(session_id))!;
-    const right = pair.find((run) => run !== left)!;
-    expect(outcome.result).toEqual({
-      vote: "left",
-      left_run_id: left.id,
-      right_run_id: right.id,
-      remaining: 1,
-    });
-    expect(h.service.vote(ballot.id, "right", ACTOR)).toMatchObject({
-      status: 409,
-      error: "already_voted",
-    });
-    expect(auditOf(h, "arena.vote")).toEqual([
-      { actor: ACTOR.actor, target: ballot.id, detail: JSON.stringify({ match_id: match.id }) },
-    ]);
-
-    const second = h.service.ballot(match.id)!.ballot as Open;
-    expect(second.id).not.toBe(ballot.id);
-    expect(h.service.vote(second.id, "tie", ACTOR)).toMatchObject({ result: { remaining: 0 } });
-    expect(h.service.ballot(match.id)).toEqual({ ballot: null, remaining: 0 });
-    expect(h.service.getMatch(match.id)!.votes_open).toBe(0);
-
-    const { groups } = await h.service.results();
-    const votes = new Map(groups[0]!.setups.map((setup) => [setup.recipe_id, setup.votes]));
-    expect(votes.get(left.recipe_id)).toEqual({ won: 1, lost: 0, tied: 1 });
-    expect(votes.get(right.recipe_id)).toEqual({ won: 0, lost: 1, tied: 1 });
-  });
-
-  it("name nobody while one of the two is in a pair still to be voted on", async () => {
-    const h = harness({
-      runner: runnerOf(({ sessionId }) =>
-        finished({ check: null, evidence: evidence({ diff: `+${sessionId}\n` }) }),
-      ),
-    });
-    h.service.createRecipe("setup-c", makeRecipe({ name: "Name of setup-c" }), ACTOR);
-    const match = await play(h, ["setup-a", "setup-b", "setup-c"]);
-    const vote = () => {
-      const { ballot } = h.service.ballot(match.id)!;
-      const outcome = h.service.vote(ballot!.id, "left", ACTOR);
-      if (!outcome.ok) throw new Error(outcome.message);
-      return outcome.result;
-    };
-    const unnamed = { left_run_id: null, right_run_id: null };
-    expect(vote()).toMatchObject({ ...unnamed, remaining: 2 });
-    expect(vote()).toMatchObject({ ...unnamed, remaining: 1 });
-    const ids = match.runs.map(({ id }) => id);
-    const { left_run_id, right_run_id, remaining } = vote();
-    expect(ids).toContain(left_run_id);
-    expect(ids).toContain(right_run_id);
-    expect(remaining).toBe(0);
-  });
-
-  it.each([
-    ["is still at work", null],
-    ["was cancelled", "cancelled"],
-  ] as const)("name the two by whether a third run %s", async (_name, status) => {
-    let release = () => {};
-    const blocked = new Promise<void>((resolve) => (release = resolve));
-    const h = harness({
-      runner: runnerOf(async ({ recipe }) => {
-        if (recipe.id === "setup-c") await blocked;
-        return finished({ check: null, evidence: evidence() });
-      }),
-    });
-    h.service.createRecipe(
-      "setup-c",
-      makeRecipe({ name: "Name of setup-c", provider_account: "codex-other" }),
-      ACTOR,
-    );
-    const id = await start(h, ["setup-a", "setup-b", "setup-c"]);
-    await vi.waitFor(() => expect(h.service.getMatch(id)!.votes_open).toBe(1));
-    const { ballot } = h.service.ballot(id)!;
-    if (status !== null) {
-      const cancelled = h.service.cancelMatch(id, ACTOR);
-      release();
-      await cancelled;
-      await h.service.waitForIdle();
-    }
-    const outcome = h.service.vote(ballot!.id, "tie", ACTOR);
-    release();
-    if (!outcome.ok) throw new Error(outcome.message);
-    const { left_run_id, right_run_id, remaining } = outcome.result;
-    expect(remaining).toBe(0);
-    expect([left_run_id, right_run_id].map((run) => run === null)).toEqual(
-      status === null ? [true, true] : [false, false],
-    );
-  });
-
-  it("put each setup on both sides over many pairs", async () => {
-    const { h, match } = await voted(40);
-    const sides = new Set<string>();
-    for (;;) {
-      const { ballot } = h.service.ballot(match.id)!;
-      if (ballot === null) break;
-      sides.add(ballot.left.answer);
-      h.service.vote(ballot.id, "tie", ACTOR);
-    }
-    expect([...sides].sort()).toEqual(["A!", "B!"]);
-  });
-
-  it("leave out runs that broke, left nothing or belong to one setup", async () => {
-    const results: Partial<ArenaRunResult>[] = [
-      { evidence: evidence() },
-      { outcome: "failed", failure: "agent_error", evidence: evidence() },
-      { evidence: evidence() },
-      { evidence: null },
-      { evidence: evidence() },
-      { outcome: "timed_out", evidence: evidence() },
-    ];
-    let next = 0;
-    const h = harness({ runner: runnerOf(() => finished(results[next++])) });
-    const match = await play(h, ["setup-a", "setup-b"], 3);
-    expect(match.votes_open).toBe(1);
-
-    // Its file is gone: the pair is no longer offered.
-    const last = match.runs.at(-1)!;
-    const { ballot } = h.service.ballot(match.id)!;
-    writeFileSync(join(h.dataDir, "arena", "runs", `${last.id}.json`), "");
-    expect(h.service.ballot(match.id)).toEqual({ ballot: null, remaining: 0 });
-    expect(h.service.getMatch(match.id)!.runs.at(-1)!.has_evidence).toBe(false);
-    expect(ballot).not.toBeNull();
-    expect(h.service.ballot("match-0000000000000000")).toBeUndefined();
-    expect(h.service.vote("ballot-0000000000000000", "left", ACTOR)).toMatchObject({
-      status: 404,
-      error: "ballot_not_found",
-    });
-  });
-});
-
 describe("deleting a match", () => {
-  it("takes its runs, evidence and votes, and keeps the usage", async () => {
+  it("takes its runs and evidence, and keeps the usage", async () => {
     const h = harness({
       runner: runnerOf(({ sessionId }) => {
         h.db
@@ -856,12 +684,10 @@ describe("deleting a match", () => {
     });
     const match = await play(h, ["setup-a", "setup-b"]);
     const kept = await play(h, ["setup-a"]);
-    h.service.vote(h.service.ballot(match.id)!.ballot!.id, "tie", ACTOR);
     expect(h.service.deleteMatch(match.id, ACTOR)).toEqual({ ok: true });
     expect(h.service.getMatch(match.id)).toBeUndefined();
     expect(h.service.listMatches().map(({ id }) => id)).toEqual([kept.id]);
     expect(readdirSync(join(h.dataDir, "arena", "runs"))).toEqual([`${kept.runs[0]!.id}.json`]);
-    expect(h.db.prepare("SELECT COUNT(*) AS n FROM arena_ballots").get()).toEqual({ n: 0 });
     expect(h.db.prepare("SELECT COUNT(*) AS n FROM usage_events").get()).toEqual({ n: 3 });
     expect(auditOf(h, "arena.match_delete")).toMatchObject([
       { target: match.id, detail: JSON.stringify({ run_count: 2 }) },
@@ -896,18 +722,16 @@ describe("deleting a match", () => {
 });
 
 describe("without the audit log", () => {
-  it("nothing is deleted or voted", async () => {
+  it("nothing is deleted", async () => {
     let isBroken = false;
     const h = harness({
       runner: runnerOf(() => finished({ evidence: evidence() })),
       audit: () => (isBroken ? { ok: false } : { ok: true }) as never,
     });
     const match = await play(h, ["setup-a", "setup-b"]);
-    const { id } = h.service.ballot(match.id)!.ballot!;
     isBroken = true;
     const refused = { status: 503, error: "audit_unavailable" };
-    expect(h.service.vote(id, "left", ACTOR)).toMatchObject(refused);
     expect(h.service.deleteMatch(match.id, ACTOR)).toMatchObject(refused);
-    expect(h.service.getMatch(match.id)!.votes_open).toBe(1);
+    expect(h.service.getMatch(match.id)!.runs).toHaveLength(2);
   });
 });

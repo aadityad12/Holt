@@ -106,7 +106,7 @@ Validation rules:
 - `kind`: one of `ARENA_TASK_KINDS` in `@holt/shared`.
 - `time_limit_seconds`: integer from `30` to `7200`.
 - `starting_point`, `instructions`, and `hidden_tests`: safe relative POSIX paths inside the task folder that do not overlap each other and contain no `.`, `..`, or `.git` segments.
-- `check_command`: non-empty argument list (never run through a shell); `check_command[0]` must be a bare program name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`). A task without one is judged by votes only, and has no `hidden_tests` or `cases`.
+- `check_command`: non-empty argument list (never run through a shell); `check_command[0]` must be a bare program name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`). A task without one is not graded: the owner compares the results, and has no `hidden_tests` or `cases`.
 - `cases` (optional): how many top-level tests the check reports. The score is out of them, so the check must list them (`--test-reporter=tap`).
 - `source` (own tasks only): the commit the starting point is from, and how many of its files were left out.
 - No file inside `hidden_tests` may have the path of a file or folder in `starting_point`, or lie below one of its files.
@@ -232,7 +232,7 @@ starter tasks. A task never changes: make a new one instead.
 - **The check** is a program and its arguments, with up to 16 hidden files of up to 256 KiB each. A
   hidden file cannot replace a file of the starting point.
 - **Without a check** nothing says passed or failed: such runs are `ungraded`, and only your
-  blind votes judge them.
+  the owner compares the results.
 - `requirePrivateTaskTree` in `tasks.ts` is what the runner asks before it uses such a folder:
   all of it must belong to the server's user and be closed to everybody else.
 
@@ -247,7 +247,7 @@ A match runs one task version with one or more recipe versions for `N` repeats (
 - **Shared session limit:** Active Arena runs count toward `sessions.max_sessions` alongside Work sessions and Applier drafts. When capacity is full, queued Arena runs wait for a free slot rather than exceeding the limit.
 - **Ready first:** Before each run Holt asks whether the tool can start and its login lasts (`runner.notReady`). If not, the run ends `failed` with `not_ready` and the reason, and so do the other runs of that setup, without asking again. Other setups go on.
 - **Cancel and restart:** Cancelling a match aborts active runs and marks queued and active runs `cancelled`. After a server restart, any match or run left in progress becomes `interrupted`; it is never silently repeated and never counted as passed or failed.
-- **Deleting:** An ended match can be deleted with its runs, what they left and its votes. Usage records stay.
+- **Deleting:** An ended match can be deleted with its runs and what they left. Usage records stay.
 - **No runner configured:** Holt sets up the runner in production only (`NODE_ENV=production`, which the systemd unit sets). Without it, all read endpoints and recipe edits still work, while `POST /api/arena/matches` refuses with `503`.
 
 ### What a run counts as
@@ -305,16 +305,6 @@ With **Use quota up** turned on in Usage → Limits, a confirmed match can wait 
   - `run_not_finished` — the run was cancelled, interrupted, or broke
 - **Other counts:** files and lines changed, wall-clock duration of the agent (`duration_ms`), `questions`, `refusals` and `stops`.
 
-### Blind votes
-
-Two results of one match with the same repeat number, from two setups, make a pair to vote on
-once both have ended and left something. `GET /api/arena/matches/:id/ballot` gives one pair:
-only the two diffs and last messages, on random sides. It has no names, run ids, times or
-order. The same pair comes back on a reload until it is voted on, with
-`POST /api/arena/ballots/:id/vote` and `left`, `right` or `tie`. Only that answer says which
-runs they were, and not while either of them is in a pair still to be voted on, or a run of the same
-repeat is still at work: then `left_run_id` and `right_run_id` are `null`. A pair is voted on once. What an agent wrote about itself is not removed.
-
 ### Results and statistical rules (`server/src/arena/results.ts`)
 
 Results are grouped strictly by `(task_id, task_version)`. Two versions of a task are never mixed. Every reported metric carries its own sample count `n`.
@@ -358,8 +348,6 @@ All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and ag
 - `POST /api/arena/matches/:id/cancel` — cancel a running match.
 - `DELETE /api/arena/matches/:id` — delete an ended match.
 - `GET /api/arena/runs/:id/evidence` — what one run left.
-- `GET /api/arena/matches/:id/ballot` — the next pair to vote on, and how many remain.
-- `POST /api/arena/ballots/:id/vote` — vote on it.
 - `GET /api/arena/results` — results, comparisons and rankings (optional `task_id` and `task_version` query filters).
 
 ## Web pages (`web/src/arena/`)

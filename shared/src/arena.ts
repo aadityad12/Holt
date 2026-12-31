@@ -77,7 +77,7 @@ export const arenaTaskSummarySchema = z.strictObject({
   kind: z.enum(ARENA_TASK_KINDS),
   /** `own`: made by the owner from a project. */
   source: z.enum(["starter", "own"]),
-  /** Whether tests check the result. Without them only the owner's blind votes judge it. */
+  /** Whether tests check the result. Without them the owner compares the results. */
   has_check: z.boolean(),
   /** How many test cases the score is out of; null when only pass or fail is known. */
   cases: z.number().int().positive().nullable(),
@@ -120,7 +120,7 @@ export const arenaCreateTaskRequestSchema = z.strictObject({
     .trim()
     .min(1)
     .max(64 * 1024),
-  /** The program and its arguments, run offline after the agent has ended. Null: votes only. */
+  /** The program and its arguments, run offline after the agent has ended. Null: nothing is graded. */
   check_command: z.array(z.string().min(1).max(1000)).min(1).max(32).nullable(),
   /** Files added only for the check, which the agent never sees. */
   hidden_files: z
@@ -303,7 +303,7 @@ export type ArenaRunVerdict = "passed" | "failed" | "ungraded" | "broken" | "act
 /**
  * What a run counts as, for the server and the pages alike. Only `passed` and `failed` are in a
  * pass rate. `broken`: Holt or the tool failed, which says nothing about the setup. `ungraded`:
- * the task has no check, so only votes judge it. A run out of time is graded for what it left,
+ * the task has no check, so the owner compares the results. A run out of time is graded for what it left,
  * but never counts as passed.
  */
 export function arenaRunVerdict(
@@ -359,44 +359,6 @@ export const arenaRunEvidenceSchema = z.strictObject({
 });
 export type ArenaRunEvidenceDto = z.infer<typeof arenaRunEvidenceSchema>;
 
-export const ARENA_BALLOT_ID_RE = /^ballot-[0-9a-f]{16}$/;
-export const ARENA_VOTES = ["left", "right", "tie"] as const;
-export type ArenaVote = (typeof ARENA_VOTES)[number];
-
-const arenaBallotSideSchema = z.strictObject({
-  diff: z.string().max(ARENA_MAX_DIFF_CHARS),
-  diff_cut: z.boolean(),
-  answer: z.string().max(20_000),
-});
-
-/** Two results of a match to choose between. It never says which setup made which. */
-export const arenaBallotResponseSchema = z.strictObject({
-  ballot: z
-    .strictObject({
-      id: z.string().regex(ARENA_BALLOT_ID_RE),
-      left: arenaBallotSideSchema,
-      right: arenaBallotSideSchema,
-    })
-    .nullable(),
-  /** Pairs of this match still to vote on, this one included. */
-  remaining: count,
-});
-export type ArenaBallotResponse = z.infer<typeof arenaBallotResponseSchema>;
-
-export const arenaVoteRequestSchema = z.strictObject({ vote: z.enum(ARENA_VOTES) });
-
-/**
- * Only the answer to a vote names the two, and not while either is in a pair that is still to be
- * voted on: then both are null.
- */
-export const arenaVoteResponseSchema = z.strictObject({
-  vote: z.enum(ARENA_VOTES),
-  left_run_id: z.string().min(1).nullable(),
-  right_run_id: z.string().min(1).nullable(),
-  remaining: count,
-});
-export type ArenaVoteResponse = z.infer<typeof arenaVoteResponseSchema>;
-
 export const arenaMatchContenderSummarySchema = z.strictObject({
   recipe_id: z.string().regex(ARENA_ID_RE),
   recipe_version: z.number().int().min(1),
@@ -428,8 +390,6 @@ export const arenaMatchSummarySchema = z.strictObject({
   cancelled_runs: count,
   interrupted_runs: count,
   contenders: z.array(arenaMatchContenderSummarySchema),
-  /** Pairs the owner can still vote on. */
-  votes_open: count,
 });
 export type ArenaMatchSummaryDto = z.infer<typeof arenaMatchSummarySchema>;
 
@@ -513,9 +473,6 @@ export const arenaSetupKeySchema = z.strictObject({
 });
 export type ArenaSetupKeyDto = z.infer<typeof arenaSetupKeySchema>;
 
-export const arenaVoteCountsSchema = z.strictObject({ won: count, lost: count, tied: count });
-export type ArenaVoteCountsDto = z.infer<typeof arenaVoteCountsSchema>;
-
 export const arenaSetupResultSchema = z.strictObject({
   recipe_id: z.string().regex(ARENA_ID_RE),
   recipe_version: z.number().int().min(1),
@@ -526,7 +483,6 @@ export const arenaSetupResultSchema = z.strictObject({
   pass_rate: arenaPassRateSchema,
   /** The share of test cases passed per run, 0 to 1. A run without cases counts as 0 or 1. */
   score: arenaMetricSummarySchema,
-  votes: arenaVoteCountsSchema,
   lines_changed: arenaMetricSummarySchema,
   tokens: arenaMetricSummarySchema,
   cost_usd: arenaMetricSummarySchema,
@@ -591,7 +547,6 @@ export const arenaRankingRowSchema = z.strictObject({
   runs: count,
   score: z.number().min(0).max(1).nullable(),
   pass_rate: z.number().min(0).max(1).nullable(),
-  votes: arenaVoteCountsSchema,
   /** The mean over tasks of the task's median run; null unless known for each of its tasks. */
   tokens: z.number().nonnegative().nullable(),
   cost_usd: z.number().nonnegative().nullable(),

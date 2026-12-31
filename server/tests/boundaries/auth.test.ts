@@ -42,7 +42,6 @@ const ROUTES = [
   "GET /api/applier/templates/:part/:format",
   "GET /api/arena/matches",
   "GET /api/arena/matches/:id",
-  "GET /api/arena/matches/:id/ballot",
   "GET /api/arena/recipes",
   "GET /api/arena/recipes/:id",
   "GET /api/arena/results",
@@ -125,7 +124,6 @@ const ROUTES = [
   "POST /api/arena/matches/:id/cancel",
   "POST /api/arena/recipes",
   "POST /api/arena/waiting",
-  "POST /api/arena/ballots/:id/vote",
   "POST /api/arena/tasks",
   "DELETE /api/arena/matches/:id",
   "DELETE /api/arena/tasks/:id",
@@ -305,7 +303,6 @@ describe("the Origin rule", () => {
     const privateGets = [
       "/api/arena/matches",
       "/api/arena/matches/:id",
-      "/api/arena/matches/:id/ballot",
       "/api/arena/recipes",
       "/api/arena/recipes/:id",
       "/api/arena/results",
