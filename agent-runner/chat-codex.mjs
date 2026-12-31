@@ -41,6 +41,7 @@ import {
   safeImagePaths,
   stderrTail,
   validateChoice,
+  readableCommand,
 } from "./chat-common.mjs";
 
 /** The hook command of the managed requirements: any failure of the guard blocks. */
@@ -145,25 +146,6 @@ export function parseCodexModels(data) {
         .filter((e) => EFFORTS.includes(e)),
     };
   });
-}
-
-/**
- * `/bin/bash -c script` as the script, for the guard to judge and the owner to read. Only when
- * the quoting can be undone exactly; anything else stays as Codex has it.
- */
-export function readableCommand(command) {
-  const [start] = command.match(/^(?:\/usr)?(?:\/bin\/)?(?:bash|sh) -l?c (?=.)/s) ?? [];
-  if (start === undefined) return command;
-  // The parts of one word in which the outer shell fills nothing in.
-  const parts = /'([^']*)'|"((?:[^"\\$`]|\\["\\$`])*)"|\\([^\n])|([A-Za-z0-9_@%+=:,./-]+)/y;
-  parts.lastIndex = start.length;
-  let script = "";
-  while (parts.lastIndex < command.length) {
-    const found = parts.exec(command);
-    if (found === null) return command;
-    script += found[1] ?? found[2]?.replace(/\\(.)/gs, "$1") ?? found[3] ?? found[4];
-  }
-  return script;
 }
 
 /**
@@ -557,10 +539,9 @@ export function createCodexDriver(config, host, paths = {}) {
     if (level === "read" || !arenaHeld) return decline(rpcId);
     let events;
     let request;
-    /** Whether Can edit and Full access have nothing to ask the owner. */
+    /** Whether Can edit has nothing to ask the owner. */
     let edit = false;
-    let full;
-    /** Why Full access asks, for Arena's record. @type {string | undefined} */
+    /** Why Full access asks the owner, if it does. @type {string | undefined} */
     let why;
     if (method === "item/commandExecution/requestApproval") {
       const command = params.command;
@@ -583,8 +564,7 @@ export function createCodexDriver(config, host, paths = {}) {
         (params.networkApprovalContext ?? null) === null &&
         (params.additionalPermissions ?? null) === null;
       why = plainly ? askReason(command, cwd, at) : "it asks for more rights";
-      full = why === undefined;
-      edit = full && editRuns(command, cwd, config.mode, at);
+      edit = why === undefined && editRuns(command, cwd, config.mode, at);
     } else {
       const item = items.get(params.itemId);
       const changes = Array.isArray(item?.changes) ? item.changes : [];
@@ -603,7 +583,6 @@ export function createCodexDriver(config, host, paths = {}) {
               .map(({ tool_name: tool, tool_input: input }) => callReason(tool, input, cwd))
               .find((reason) => reason !== undefined)
           : "it asks for more rights";
-      full = why === undefined;
       request = {
         tool: changes.every((c) => c?.kind?.type === "add") ? "Write" : "Edit",
         input_summary: cap(paths.map(shown).join("\n")),
@@ -611,6 +590,7 @@ export function createCodexDriver(config, host, paths = {}) {
         diff: diffOfChanges(changes),
       };
     }
+    const full = why === undefined;
     for (const event of events) {
       const verdict = await askGuard(guard, { hook_event_name: "PreToolUse", ...event });
       // The turn may have been stopped while the guard looked.
@@ -620,11 +600,10 @@ export function createCodexDriver(config, host, paths = {}) {
         const id = `guard-${randomUUID()}`;
         emit({ type: "tool_use", id, name: "Holt guard", input_summary: request.input_summary });
         emit({ type: "tool_result", id, ok: false, output_summary: verdict.why });
-        steer(
+        return steer(
           host.arena?.refusal(verdict.why) ??
             `Holt's guard blocked that, so it was not run: ${verdict.why}`,
         );
-        return;
       }
     }
     if ((full && level === "full") || (edit && level === "edit"))
