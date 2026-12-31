@@ -1,12 +1,14 @@
 /** How Arena's numbers, names and codes read on the page. A missing value is never shown as 0. */
-import type {
-  ArenaMatchSummaryDto,
-  ArenaRecipeDto,
-  ArenaRunDto,
-  ArenaSetupKeyDto,
-  ArenaTaskSummaryDto,
-  ChatEffort,
-  ChatProviderModelsDto,
+import {
+  arenaRunVerdict,
+  type ArenaRecipeDto,
+  type ArenaRunDto,
+  type ArenaSetupKeyDto,
+  type ArenaTaskKind,
+  type ArenaTaskSummaryDto,
+  type ArenaTaskTier,
+  type ChatEffort,
+  type ChatProviderModelsDto,
 } from "@holt/shared";
 import { formatEffortLabel, formatModelLabel } from "../components/ModelPicker.js";
 
@@ -16,7 +18,7 @@ const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFra
 
 export const formatRate = (rate: number): string => percent.format(rate);
 export const formatPlan = (value: number): string => `${decimal.format(value)}%`;
-export const formatCount = (value: number): string => decimal.format(value);
+export const formatCount = (value: number): string => value.toLocaleString("en-US");
 export const formatTokens = (value: number): string => compact.format(value);
 
 export function formatDollars(cost: number): string {
@@ -27,9 +29,15 @@ export function formatDuration(ms: number): string {
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds} s`;
   const minutes = Math.floor(seconds / 60);
-  if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  if (minutes >= 60) {
+    const hours = `${Math.floor(minutes / 60)} h`;
+    return minutes % 60 === 0 ? hours : `${hours} ${minutes % 60} min`;
+  }
   return seconds % 60 === 0 ? `${minutes} min` : `${minutes} min ${seconds % 60} s`;
 }
+
+export const orUnknown = (value: number | null, format: (value: number) => string): string =>
+  value === null ? "Unknown" : format(value);
 
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
@@ -42,10 +50,10 @@ export function listOf(items: readonly string[]): string {
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)!}`;
 }
 
-/** The middle value, or null of nothing. */
-export function median(values: readonly number[]): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
+/** The middle of the known values, or null when none is known. */
+export function median(values: readonly (number | null)[]): number | null {
+  const sorted = values.filter((value) => value !== null).sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
@@ -58,8 +66,24 @@ export interface Catalog {
   providers: readonly ChatProviderModelsDto[];
 }
 
+export const TIERS: Readonly<Record<ArenaTaskTier, string>> = {
+  S: "Small",
+  M: "Medium",
+  L: "Large",
+};
+
+export const KINDS: Readonly<Record<ArenaTaskKind, string>> = {
+  "bulk-implementation": "Build something",
+  debugging: "Find and fix a bug",
+  refactor: "Rework code",
+  "test-writing": "Write tests",
+  "code-review": "Review code",
+};
+
+export const DELETED_TASK = "Deleted task";
+
 export const taskTitle = (id: string, tasks: Catalog["tasks"]): string =>
-  tasks?.find((task) => task.id === id)?.title ?? id;
+  tasks === null ? "Task" : (tasks.find((task) => task.id === id)?.title ?? DELETED_TASK);
 
 export const setupKey = (setup: ArenaSetupKeyDto): string =>
   `${setup.recipe_id}@${setup.recipe_version}`;
@@ -70,9 +94,11 @@ export function setupNames(
   recipes: Catalog["recipes"],
 ): ReadonlyMap<string, string> {
   const unique = [...new Map(setups.map((setup) => [setupKey(setup), setup])).values()];
+  // Another version of the setup may have had another name.
   const base = (setup: (typeof unique)[number]) =>
     setup.recipe_name ??
-    recipes?.find((recipe) => recipe.id === setup.recipe_id)?.name ??
+    recipes?.find(({ id, version }) => id === setup.recipe_id && version === setup.recipe_version)
+      ?.name ??
     setup.recipe_id;
   return new Map(
     unique.map((setup) => {
@@ -98,36 +124,29 @@ export function autoSetupName(model: string, effort: ChatEffort | null | undefin
     : `${model}, ${formatEffortLabel(effort).toLowerCase()} effort`;
 }
 
-const modelName = (recipe: ArenaRecipeDto, providers: Catalog["providers"]): string =>
-  formatModelLabel(recipe.model, providers) ?? recipe.model;
+/** The folder names of a setup's skills. */
+export const skillNames = ({
+  skill_files: files,
+}: Pick<ArenaRecipeDto, "skill_files">): string[] => [
+  ...new Set(files.map(({ path }) => path.split("/")[0]!)),
+];
 
-const helpers = ({ helper_agents: { length } }: ArenaRecipeDto): string[] =>
-  length > 0 ? [plural(length, "helper")] : [];
-
-/** "Opus 5.5 · High effort · 1 helper" */
-export function describeRecipe(
-  recipe: ArenaRecipeDto,
-  providers: Catalog["providers"],
-): string | undefined {
-  const model = modelName(recipe, providers);
-  if (recipe.name === autoSetupName(model, recipe.effort)) return helpers(recipe)[0];
+/** What a setup is made of beside its name: "Opus 5.5", "High effort", "1 skill", "2 helpers". */
+export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string[] {
+  const model = formatModelLabel(recipe.model, providers) ?? recipe.model;
   const effort = formatEffortLabel(recipe.effort);
+  const skills = skillNames(recipe).length;
   return [
-    model,
-    recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
-    ...helpers(recipe),
-  ].join(" · ");
-}
-
-/**
- * What a result says under a setup's name, when that version of it is in the catalog. A name
- * Holt made from the model and effort already says both, so only the rest is left.
- */
-export function setupModel(setup: ArenaSetupKeyDto, catalog: Catalog): string | undefined {
-  const recipe = catalog.recipes?.find(
-    (entry) => entry.id === setup.recipe_id && entry.version === setup.recipe_version,
-  );
-  return recipe === undefined ? undefined : describeRecipe(recipe, catalog.providers);
+    ...(recipe.name === autoSetupName(model, recipe.effort)
+      ? []
+      : [
+          model,
+          recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
+        ]),
+    ...(recipe.prompt === undefined ? [] : ["Extra instructions"]),
+    ...(skills > 0 ? [plural(skills, "skill")] : []),
+    ...(recipe.helper_agents.length > 0 ? [plural(recipe.helper_agents.length, "helper")] : []),
+  ].filter((part) => part !== recipe.name);
 }
 
 const lookup = (table: Readonly<Record<string, string>>, code: string): string | undefined =>
@@ -149,98 +168,84 @@ const BLANK_REASONS: Readonly<Record<string, string>> = {
 export const blankReason = (code: string | null): string =>
   lookup(BLANK_REASONS, code ?? "") ?? "no reading";
 
+/** Why a run broke, and what to do about it. */
 const FAILURES: Readonly<Record<string, string>> = {
-  login_unavailable: "Holt could not use this account’s sign-in. Sign in to the tool again.",
+  not_ready: "The tool could not start on this machine.",
+  login_unavailable:
+    "Holt could not use this account’s sign-in. Sign in to the tool again, then repeat.",
   login_too_close_to_expiry:
-    "This account’s sign-in was about to expire. Sign in to the tool again.",
-  sandbox_unavailable: "The isolated workspace could not be created on this machine.",
-  task_permissions: "The task files on the server have unsafe permissions.",
-  hidden_tests: "The hidden tests could not be copied in.",
-  check_failed: "The hidden tests could not be run.",
-  agent_failed: "The agent stopped with an error.",
-  start_failed: "The agent could not be started.",
-  unavailable: "This setup cannot run on this Holt.",
-  cleanup_failed: "The run’s files could not be removed.",
-  runner_error: "Holt hit an error while running it.",
+    "This account’s sign-in was about to expire. Sign in to the tool again, then repeat.",
+  sandbox_unavailable:
+    "The closed workspace could not be made on this machine. Update Holt, then repeat.",
+  task_permissions: "The task’s files on this machine are not safe to use. Update Holt.",
+  hidden_tests: "The hidden tests could not be added. Repeat the run.",
+  check_failed: "The tests could not be started. Repeat the run.",
+  usage_limit:
+    "This account reached the limit of its plan. Repeat the run when the limit has been reset.",
+  agent_failed: "The tool stopped with an error of its own. Repeat the run.",
+  start_failed: "The tool could not be started. Repeat the run.",
+  unavailable: "This setup cannot run on this Holt. Change the setup.",
+  cleanup_failed: "The run’s files could not be cleared away. Repeat the run.",
+  overdue: "The run did not end in time, so Holt ended it. Repeat the run.",
+  runner_error: "Holt hit an error of its own. Repeat the run.",
 };
 
 export const failureText = (code: string | null): string =>
-  lookup(FAILURES, code ?? "") ?? `The run failed${code === null ? "." : ` (${code}).`}`;
+  lookup(FAILURES, code ?? "") ?? "The run stopped for a reason Holt does not know. Repeat it.";
 
-/** Why a setup cannot run here, without the server's own terms. */
-export const unavailableText = (reason: string): string =>
-  reason === "No Arena runner is configured."
-    ? "Matches are not turned on in this Holt’s server yet."
-    : reason;
+export const PHASES: Readonly<Record<NonNullable<ArenaRunDto["phase"]>, string>> = {
+  signing_in: "Signing in",
+  working: "Working",
+  checking: "Testing the result",
+};
 
-export type Outcome = "passed" | "failed" | "error" | "active" | "stopped";
-
-/** A run counts as passed only if it finished in time and its hidden tests passed. */
-export function runOutcome(run: ArenaRunDto): { outcome: Outcome; label: string } {
-  switch (run.status) {
-    case "queued":
-      return { outcome: "active", label: "Waiting" };
-    case "running":
-      return { outcome: "active", label: "Running" };
-    case "finished":
-      return run.check_passed === true
-        ? { outcome: "passed", label: "Passed" }
-        : { outcome: "failed", label: "Failed the tests" };
-    case "timed_out":
-      return { outcome: "failed", label: "Ran out of time" };
+/** A run in a few words: "14 of 16", "Out of time", "Broken". */
+export function runLabel(run: ArenaRunDto): string {
+  const cases =
+    run.cases_passed === null || run.cases_total === null
+      ? undefined
+      : `${run.cases_passed} of ${run.cases_total}`;
+  switch (arenaRunVerdict(run)) {
+    case "passed":
+      return cases ?? "Passed";
     case "failed":
-      return { outcome: "error", label: "Did not run properly" };
-    case "cancelled":
-      return { outcome: "stopped", label: "Cancelled" };
-    case "interrupted":
-      return { outcome: "stopped", label: "Interrupted" };
+      return run.status === "timed_out"
+        ? `Out of time${cases === undefined ? "" : `, ${cases}`}`
+        : (cases ?? "Failed");
+    case "ungraded":
+      return run.status === "timed_out" ? "Out of time" : "Finished";
+    case "broken":
+      return "Broken";
+    case "active":
+      return run.status === "queued"
+        ? "Waiting"
+        : run.phase === null
+          ? "Running"
+          : PHASES[run.phase];
+    case "stopped":
+      return run.status === "cancelled" ? "Cancelled" : "Interrupted";
   }
 }
 
-export function matchState(match: ArenaMatchSummaryDto): string {
-  switch (match.status) {
-    case "running":
-      return `Running · ${match.completed_runs} of ${match.total_runs}`;
-    case "completed":
-      return "Finished";
-    case "cancelled":
-      return "Cancelled";
-    case "interrupted":
-      return "Interrupted";
-  }
-}
+/** The cost of a run, null when nothing was recorded or a price is missing. */
+export const runCost = ({ usage }: ArenaRunDto): number | null =>
+  usage.usage_events === 0 ? null : usage.cost_usd;
 
-/** One setup's part of a match. */
-export interface Contender {
-  key: string;
-  setup: ArenaSetupKeyDto;
-  account: string;
-  runs: ArenaRunDto[];
-  /** Runs that count: finished, out of time or failed. */
-  counted: number;
-  passed: number;
-}
+const ESC = String.fromCharCode(27);
+const TERMINAL_CODES = new RegExp(
+  [
+    // Titles, links and other strings to the terminal, up to their end.
+    `${ESC}[\\]PX^_][^${ESC}\\x07]*(?:\\x07|${ESC}\\\\|$)`,
+    // Colours and cursor moves, then every other short code.
+    `(?:${ESC}\\[|\\x9b)[0-?]*[ -/]*[@-~]?`,
+    `${ESC}[ -/]*[0-~]?`,
+  ].join("|"),
+  "g",
+);
+// Finding control characters is the point.
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
 
-export function contendersOf(runs: readonly ArenaRunDto[]): Contender[] {
-  const contenders = new Map<string, Contender>();
-  for (const run of runs) {
-    const key = setupKey(run);
-    let contender = contenders.get(key);
-    if (contender === undefined) {
-      contender = {
-        key,
-        setup: { recipe_id: run.recipe_id, recipe_version: run.recipe_version },
-        account: run.provider_accounts.join(", "),
-        runs: [],
-        counted: 0,
-        passed: 0,
-      };
-      contenders.set(key, contender);
-    }
-    contender.runs.push(run);
-    const { outcome } = runOutcome(run);
-    if (outcome === "passed") contender.passed += 1;
-    if (outcome !== "active" && outcome !== "stopped") contender.counted += 1;
-  }
-  return [...contenders.values()];
-}
+/** What an agent or a test wrote, without terminal codes or characters that hide or reorder text. */
+export const plainText = (text: string): string =>
+  text.replace(TERMINAL_CODES, "").replace(/\r\n?/g, "\n").replace(CONTROL, "");

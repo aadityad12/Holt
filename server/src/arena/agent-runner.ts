@@ -3,22 +3,61 @@ import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { isSessionId } from "@holt/shared";
+import { arenaRunEvidenceSchema, isSafeModelName, isSessionId } from "@holt/shared";
+import { z } from "zod";
 import { type Providers, chatKind, chatLaunch } from "../sessions/providers.js";
 import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
-import type { StoredRecipe } from "./recipes.js";
-import type { ArenaRunResult, ArenaRunner } from "./runner.js";
+import { type ReadinessOptions, createReadiness } from "./ready.js";
+import { type StoredRecipe, recipeRunProblems } from "./recipes.js";
+import type { ArenaRunRequest, ArenaRunResult, ArenaRunner } from "./runner.js";
 import { copyHiddenTests, createTaskWorkspace, loadArenaTask } from "./tasks.js";
 
 const CLI = "/opt/holt/agent-cli/bin";
 const CHECK_SECONDS = 60;
+const STAGE_SECONDS = 60;
+/** What a run gets beyond its time limit and its check, to start, to stop and to be read. */
+const SPARE_SECONDS = 180;
+const CLEANUP_MS = 30_000;
+const RELAY_END_MS = 3000;
+/** More than the evidence of a run at its largest, with every character escaped. */
+const MAX_RELAY_BYTES = 32 * 1024 * 1024;
 
-interface AgentRunnerOptions {
-  providers: Providers;
+const evidenceSchema = arenaRunEvidenceSchema.omit({ run_id: true });
+const count = z.number().int().nonnegative();
+/** Loose, as the evidence is held to its own schema: a run counts without it. */
+const eventSchema = z.discriminatedUnion("type", [
+  z.looseObject({
+    type: z.enum(["finished", "timed_out", "failed"]),
+    reason: z
+      .enum([
+        "agent_failed",
+        "hidden_tests",
+        "login_too_close_to_expiry",
+        "login_unavailable",
+        "sandbox_unavailable",
+        "usage_limit",
+      ])
+      .optional()
+      .catch(undefined),
+    questions: count.catch(0),
+    refusals: count.catch(0),
+    stops: count.catch(0),
+    duration_ms: count.nullable().catch(null),
+    changes: z.strictObject({ files: count, added: count, removed: count }).nullable().catch(null),
+  }),
+  z.looseObject({ type: z.literal("check"), code: count.max(255).nullable(), passed: count }),
+]);
+
+/** What the server hands the runner of Arena matches. */
+export type ArenaRunnerParts = Pick<ReadinessOptions, "providers" | "documents" | "launcher">;
+
+interface AgentRunnerOptions extends ArenaRunnerParts {
   /** A root:holt private deployment tree containing tasks and reference solutions. */
   taskRoot?: string;
   stagingRoot?: string;
   launch?: (id: string) => ReturnType<typeof launchArena>;
+  /** How long a run may take beyond its time limit. Tests shorten it. */
+  spareSeconds?: number;
 }
 
 function launchArena(id: string) {
@@ -30,6 +69,17 @@ function launchArena(id: string) {
 
 function cliBinary(tool: string): string {
   return tool === "gemini" ? "agy" : tool;
+}
+
+/** Whether arguments set a model and an effort at most. */
+function hasModelDefaultsOnly(args: readonly string[]): boolean {
+  const parts = args.flatMap((arg) => /^(--[a-z]+)=(.*)$/s.exec(arg)?.slice(1) ?? [arg]);
+  return (
+    parts.length % 2 === 0 &&
+    parts.every((part, index) =>
+      index % 2 === 0 ? ["--model", "--effort"].includes(part) : isSafeModelName(part),
+    )
+  );
 }
 
 function recipeProblem(providers: Providers, recipe: StoredRecipe): string | null {
@@ -44,16 +94,7 @@ function recipeProblem(providers: Providers, recipe: StoredRecipe): string | nul
     !launch.ok ||
     launch.kind !== tool ||
     ![bin, `${CLI}/${bin}`].includes(launch.command) ||
-    launch.args.some((arg, index, args) => {
-      const flag = /^(--model|--effort)(?:=[A-Za-z0-9][A-Za-z0-9_.-]{0,127})?$/;
-      return (
-        !flag.test(arg) &&
-        !(
-          /^(--model|--effort)$/.test(args[index - 1] ?? "") &&
-          /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(arg)
-        )
-      );
-    })
+    !hasModelDefaultsOnly(launch.args)
   )
     return "Provider must use the installed CLI with only model or effort defaults";
 
@@ -61,19 +102,10 @@ function recipeProblem(providers: Providers, recipe: StoredRecipe): string | nul
     return "Arena needs one provider name per installed CLI login";
   }
   if (recipe.model === "default") return "Arena recipes must identify a model";
-  if (recipe.helper_agents.length > 0 && tool !== "claude") {
-    return tool === "codex"
-      ? "Holt's managed Codex policy disables helper agents"
-      : "Arena helper agents are only supported for Claude Code setups";
-  }
-  for (const helper of recipe.helper_agents) {
-    if (
-      (helper.tool !== undefined && helper.tool !== tool) ||
-      (helper.provider_account !== undefined && helper.provider_account !== recipe.provider_account)
-    )
-      return "Helpers must use the parent CLI and provider account";
-    if (["default", "inherit"].includes(helper.model)) return "Helpers must identify a model";
-  }
+  const [problem] = recipeRunProblems(recipe);
+  if (problem !== undefined) return `This setup cannot run: ${problem}`;
+  if (recipe.helper_agents.some(({ model }) => ["default", "inherit"].includes(model)))
+    return "Helpers must identify a model";
   for (const setup of [recipe, ...recipe.helper_agents]) {
     const supported = provider.models?.find((model) => model.id === setup.model);
     if (provider.models !== undefined && supported === undefined)
@@ -81,32 +113,17 @@ function recipeProblem(providers: Providers, recipe: StoredRecipe): string | nul
     if (setup.effort && supported && !supported.supported_efforts.includes(setup.effort))
       return "Recipe or helper effort is absent from the configured model catalog";
   }
-  const paths = new Set(recipe.skill_files.map((file) => file.path));
-  for (const path of paths) {
-    const parts = path.split("/");
-    if (
-      parts.length < 2 ||
-      !/^[a-z0-9][a-z0-9_-]*$/.test(parts[0] ?? "") ||
-      parts[0] === "synced" ||
-      !paths.has(`${parts[0]}/SKILL.md`) ||
-      parts.some(
-        (part, index) =>
-          Buffer.byteLength(part) > 255 ||
-          (index < parts.length - 1 && paths.has(parts.slice(0, index + 1).join("/"))),
-      )
-    )
-      return "Skill files must belong to a named directory with a SKILL.md";
-  }
   return null;
 }
 
-async function trustedTree(path: string, group: number): Promise<void> {
+/** Refuses a tree that `uid` does not own alone. A `group` may read it too. */
+async function trustedTree(path: string, uid: number, group?: number): Promise<void> {
   const info = await lstat(path);
-  if (info.uid !== 0 || info.gid !== group || (info.mode & 0o027) !== 0) {
-    throw new Error("Arena task tree must be private to root and Holt");
-  }
+  const isPrivate =
+    group === undefined ? (info.mode & 0o077) === 0 : info.gid === group && !(info.mode & 0o027);
+  if (info.uid !== uid || !isPrivate) throw new Error("Arena task tree is not private");
   if (info.isDirectory()) {
-    for (const name of await readdir(path)) await trustedTree(join(path, name), group);
+    for (const name of await readdir(path)) await trustedTree(join(path, name), uid, group);
   } else if (!info.isFile() || info.nlink !== 1) {
     throw new Error("Arena task tree contains an unsupported file");
   }
@@ -126,6 +143,23 @@ export async function shareStarter(path: string): Promise<void> {
   } else {
     throw new Error("Unexpected starter file");
   }
+}
+
+/** Ends the relay and does not wait for one that stays: it belongs to root, so a signal may fail. */
+async function endRelay(relay: ReturnType<typeof launchArena>, exited: Promise<unknown>) {
+  relay.stdin.destroy();
+  for (const signal of ["SIGTERM", "SIGKILL", undefined] as const) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hasEnded = await Promise.race([
+      exited.then(() => true),
+      new Promise<false>((done) => (timer = setTimeout(done, RELAY_END_MS, false))),
+    ]);
+    clearTimeout(timer);
+    if (hasEnded) return;
+    if (signal !== undefined) relay.kill(signal);
+  }
+  relay.stdout.destroy();
+  relay.unref();
 }
 
 /** Construct once after acquiring the server's startup lock. */
@@ -149,73 +183,104 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
       if (isSessionId(entry)) await rm(join(staging, entry), { recursive: true, force: true });
     }
   };
-  const initialized = cleanStaging().catch(() => false);
+  const initialized = cleanStaging().then(
+    () => true,
+    () => false,
+  );
+
+  /** The starter tasks are root's; the owner's own tasks are this user's. */
+  const loadTrusted = async ({ dir, id, version }: ArenaRunRequest["task"]) => {
+    if (dir === join(taskRoot, "tasks", id)) await trustedTree(taskRoot, 0, process.getgid?.());
+    else await trustedTree(dir, process.getuid?.() ?? -1);
+    const task = await loadArenaTask(dir);
+    if (task.version !== version) throw new Error("Task version changed");
+    return task;
+  };
 
   return {
     unavailable,
-    async run({ sessionId, task, recipe }, signal) {
+    notReady: createReadiness(options),
+    async run({ sessionId, task, recipe, onPhase }, signal) {
       const result: ArenaRunResult = {
         outcome: "failed",
-        failure: "start_failed",
+        failure: null,
         startedAt: new Date().toISOString(),
         endedAt: "",
+        durationMs: null,
         questions: 0,
+        refusals: 0,
         stops: 0,
         check: null,
+        changes: null,
+        evidence: null,
       };
       const stage = join(staging, sessionId);
-      let owned = false;
       let failure = "start_failed";
-      let broker: ReturnType<typeof launchArena> | undefined;
-      let exited: Promise<number | null> | undefined;
+      let owned = false;
+      /** The files being staged. Stopped or not, they are removed only once this has ended. */
+      let staged: Promise<void> = Promise.resolve();
+      let relay: ReturnType<typeof launchArena> | undefined;
+      let exited: Promise<unknown> = Promise.resolve();
+
+      // Whatever hangs, the owner's stop or the time limit ends the wait for it.
+      let overdue = false;
+      let end!: () => void;
+      const ended = new Promise<never>((_, reject) => {
+        end = () => reject(new Error("The run was ended"));
+      });
+      ended.catch(() => undefined);
       let ceiling: ReturnType<typeof setTimeout> | undefined;
-      let cancelled = false;
-      const cancel = () => {
-        cancelled = true;
-        broker?.stdin.destroy();
+      const allow = (seconds: number) => {
+        clearTimeout(ceiling);
+        ceiling = setTimeout(() => {
+          overdue = true;
+          end();
+        }, seconds * 1000);
+      };
+      let isOver = false;
+      const goOn = () => {
+        if (isOver || signal.aborted) throw new Error("The run was ended");
       };
 
-      try {
-        if (signal.aborted) throw new Error("Aborted");
-        if (
-          !isSessionId(sessionId) ||
-          unavailable(recipe) !== null ||
-          (await initialized) === false
-        ) {
+      const converse = async () => {
+        if (!isSessionId(sessionId) || unavailable(recipe) !== null || !(await initialized)) {
           failure = "unavailable";
           throw new Error("Unavailable");
         }
         failure = "task_permissions";
-        if (task.dir !== join(taskRoot, "tasks", task.id))
-          throw new Error("Task outside private tree");
-        const group = process.getgid?.() ?? -1;
-        await trustedTree(taskRoot, group);
-        const current = await loadArenaTask(task.dir);
-        if (current.version !== task.version) throw new Error("Task version changed");
+        const current = await loadTrusted(task);
+        const { check_command: command, time_limit_seconds: seconds } = current.manifest;
         failure = "start_failed";
-        await mkdir(stage, { mode: 0o750 });
-        owned = true;
-        await chmod(stage, 0o2750);
-        const starter = join(stage, "starter");
-        await createTaskWorkspace(current, starter);
-        await shareStarter(starter);
-        if (signal.aborted) throw new Error("Aborted");
+        goOn();
+        staged = (async () => {
+          await mkdir(stage, { mode: 0o750 });
+          owned = true;
+          await chmod(stage, 0o2750);
+          const starter = join(stage, "starter");
+          goOn();
+          await createTaskWorkspace(current, starter);
+          goOn();
+          await shareStarter(starter);
+        })();
+        await staged;
+        goOn();
 
-        broker = launch(sessionId);
-        broker.stdin.on("error", () => cancel());
-        const publish = (value: unknown) => broker?.stdin.write(`${JSON.stringify(value)}\n`);
+        const broker = launch(sessionId);
+        relay = broker;
+        broker.on("error", () => undefined);
+        broker.stdin.on("error", () => undefined);
         exited = new Promise((done) => {
-          broker?.once("error", () => undefined);
-          broker?.once("close", done);
+          broker.once("close", done);
+          broker.once("error", () => broker.pid === undefined && done(undefined));
         });
-        signal.addEventListener("abort", cancel, { once: true });
-        ceiling = setTimeout(
-          cancel,
-          (current.manifest.time_limit_seconds + CHECK_SECONDS + 90) * 1000,
-        );
-        ceiling.unref();
-        if (signal.aborted) cancel();
-        if (broker.stdout === null) throw new Error("Broker has no output");
+        let size = 0;
+        broker.stdout.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > MAX_RELAY_BYTES) end();
+        });
+        const publish = (value: unknown) => broker.stdin.write(`${JSON.stringify(value)}\n`);
+        allow(seconds + CHECK_SECONDS + (options.spareSeconds ?? SPARE_SECONDS));
+        result.startedAt = new Date().toISOString();
         publish({
           tool: recipe.tool,
           model: recipe.model,
@@ -230,80 +295,106 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
             effort: helper.effort ?? null,
             prompt: helper.prompt ?? helper.role ?? helper.name,
           })),
-          seconds: current.manifest.time_limit_seconds,
+          seconds,
         });
+        onPhase?.("working");
 
-        let ended: "finished" | "timed_out" | undefined;
+        let outcome: "finished" | "timed_out" | undefined;
         for await (const line of createInterface({ input: broker.stdout, crlfDelay: Infinity })) {
-          const event: unknown = JSON.parse(line);
-          if (event === null || typeof event !== "object" || !("type" in event)) break;
-          if (event.type === "question") result.questions += 1;
-          else if (event.type === "stop") result.stops += 1;
-          else if (event.type === "failed") {
-            failure = ended === undefined ? "agent_failed" : "check_failed";
-            if (
-              "reason" in event &&
-              (event.reason === "login_unavailable" ||
-                event.reason === "login_too_close_to_expiry" ||
-                event.reason === "sandbox_unavailable" ||
-                event.reason === "hidden_tests")
-            )
-              failure = event.reason;
+          goOn();
+          const event = eventSchema.parse(JSON.parse(line));
+          if (event.type === "check") {
+            if (outcome === undefined) break;
+            const { output, output_cut, cases } = event;
+            const seen = evidenceSchema.safeParse({
+              ...result.evidence,
+              check_output: output,
+              check_output_cut: output_cut,
+              cases,
+            });
+            if (seen.success) result.evidence = seen.data;
+            const { code, passed } = event;
+            result.check = { passed: code === 0, exitCode: code, casesPassed: passed };
+            result.outcome = outcome;
+            return;
+          }
+          if (outcome === undefined) {
+            result.endedAt = new Date().toISOString();
+            result.questions = event.questions;
+            result.refusals = event.refusals;
+            result.stops = event.stops;
+            result.durationMs = event.duration_ms;
+            result.changes = event.changes;
+            const { diff, diff_cut, answer, steps, steps_cut, error } = event;
+            const left = { diff, diff_cut, answer, steps, steps_cut, error };
+            const seen = evidenceSchema.safeParse({
+              ...left,
+              check_output: "",
+              check_output_cut: false,
+              cases: [],
+            });
+            if (seen.success) result.evidence = seen.data;
+          }
+          if (event.type === "failed") {
+            failure = event.reason ?? (outcome === undefined ? "agent_failed" : failure);
             break;
-          } else if (
-            (event.type === "finished" || event.type === "timed_out") &&
-            ended === undefined
-          ) {
-            if (cancelled) break;
-            ended = event.type;
-            failure = "hidden_tests";
-            const hidden = join(stage, "hidden");
-            await mkdir(hidden, { mode: 0o750 });
-            await chmod(hidden, 0o2750);
-            await trustedTree(taskRoot, group);
-            const gradingTask = await loadArenaTask(current.dir);
-            if (gradingTask.version !== current.version) throw new Error("Task version changed");
-            await copyHiddenTests(gradingTask, hidden);
-            await shareStarter(hidden);
-            failure = "check_failed";
-            publish({ check: current.manifest.check_command, seconds: CHECK_SECONDS });
-          } else if (
-            event.type === "check" &&
-            ended !== undefined &&
-            "code" in event &&
-            (event.code === null ||
-              (typeof event.code === "number" &&
-                Number.isInteger(event.code) &&
-                event.code >= 0 &&
-                event.code <= 255))
-          ) {
-            result.check = { passed: event.code === 0, exitCode: event.code };
-            if ((await exited) !== 0 || cancelled) throw new Error("Broker failed");
-            result.outcome = ended;
-            result.failure = null;
-            break;
-          } else break;
+          }
+          if (outcome !== undefined) break;
+          outcome = event.type;
+          if (command === undefined) {
+            result.outcome = outcome;
+            return;
+          }
+          failure = "hidden_tests";
+          const gradingTask = await loadTrusted(task);
+          const hasHidden = gradingTask.hiddenTestsDir !== null;
+          if (hasHidden) {
+            goOn();
+            staged = (async () => {
+              const hidden = join(stage, "hidden");
+              await mkdir(hidden, { mode: 0o750 });
+              await chmod(hidden, 0o2750);
+              await copyHiddenTests(gradingTask, hidden);
+              goOn();
+              await shareStarter(hidden);
+            })();
+            await staged;
+          }
+          failure = "check_failed";
+          publish({ check: command, seconds: CHECK_SECONDS, hidden: hasHidden });
+          onPhase?.("checking");
         }
-        if (result.check === null) throw new Error("Arena did not complete");
+        throw new Error("Arena did not complete");
+      };
+
+      signal.addEventListener("abort", end, { once: true });
+      allow(STAGE_SECONDS);
+      try {
+        if (signal.aborted) end();
+        await Promise.race([ended, converse()]);
       } catch {
         result.outcome = "failed";
-        result.failure = signal.aborted ? "aborted" : failure;
+        result.failure = signal.aborted ? "aborted" : overdue ? "overdue" : failure;
         result.check = null;
       } finally {
-        signal.removeEventListener("abort", cancel);
+        isOver = true;
+        signal.removeEventListener("abort", end);
         clearTimeout(ceiling);
-        broker?.stdin.destroy();
-        await exited;
-        if (owned) {
-          try {
-            await rm(stage, { recursive: true, force: true });
-          } catch {
-            if (result.outcome === "failed") {
-              result.failure = "cleanup_failed";
-            }
-          }
-        }
-        result.endedAt = new Date().toISOString();
+        if (relay !== undefined) await endRelay(relay, exited);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const isClean = await Promise.race([
+          staged
+            .catch(() => undefined)
+            .then(() => (owned ? rm(stage, { recursive: true, force: true }) : undefined))
+            .then(
+              () => true,
+              () => false,
+            ),
+          new Promise<false>((done) => (timer = setTimeout(done, CLEANUP_MS, false))),
+        ]);
+        clearTimeout(timer);
+        if (!isClean && result.outcome === "failed") result.failure = "cleanup_failed";
+        result.endedAt ||= new Date().toISOString();
       }
       return result;
     },

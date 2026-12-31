@@ -1,198 +1,26 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { createAudit } from "../src/audit.js";
-import { ArenaService } from "../src/arena/match.js";
+import { describe, expect, it } from "vitest";
 import type { ArenaRunRequest, ArenaRunResult, ArenaRunner } from "../src/arena/runner.js";
 import { formatPairingCode } from "../src/auth/codes.js";
 import { createPairingCode } from "../src/auth/pairing.js";
-import { openDatabase, type Db } from "../src/db.js";
+import { openDatabase } from "../src/db.js";
 import { buildApp } from "../src/http.js";
-import { QuotaSaver } from "../src/limits/quota.js";
-import { createLogger } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
-import { parsePriceCatalog, type PriceCatalog } from "../src/usage/prices.js";
-import { allowEveryone, createLogCapture } from "./helpers.js";
+import {
+  createSampleTask,
+  HIDDEN_SENTINEL,
+  HIDDEN_TEST_FILENAME,
+  insertLimitSnapshot,
+  insertUsageEvent,
+  makeRecipe,
+  makeTempDir,
+  openHarness,
+  storeRecipe,
+} from "./arena-fixtures.js";
+import { allowEveryone } from "./helpers.js";
 
 const ORIGIN = "https://holt.example.ts.net";
-const HIDDEN_SENTINEL = "SECRET_HIDDEN_ASSERTION_MARKER_98765";
-const HIDDEN_TEST_FILENAME = "secret_hidden_check_xyz.test.mjs";
-
-const TEST_PRICES_TOML = `
-schema = 1
-version = 1
-
-[[model]]
-provider = "claude"
-id = "claude-sonnet-4-6"
-aliases = []
-service_tier = "standard"
-effective_from = "2026-01-01"
-input_per_mtok = 3.0
-output_per_mtok = 15.0
-cache_read_per_mtok = 0.3
-cache_write_5m_per_mtok = 3.75
-source = "https://example.invalid/claude"
-checked = "2026-12-01"
-
-[[model]]
-provider = "codex"
-id = "gpt-5.3-codex"
-aliases = []
-service_tier = "standard"
-effective_from = "2026-01-01"
-input_per_mtok = 2.0
-output_per_mtok = 8.0
-cache_read_per_mtok = 0.2
-reasoning_per_mtok = 8.0
-source = "https://example.invalid/codex"
-checked = "2026-12-01"
-`;
-
-const testCatalog: PriceCatalog = parsePriceCatalog(TEST_PRICES_TOML);
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function makeTempDir(prefix = "holt-arena-match-"): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function createSampleTask(tasksDir: string, id = "s-demo", extraText = "v1"): string {
-  const taskDir = join(tasksDir, id);
-  mkdirSync(join(taskDir, "starting-point"), { recursive: true });
-  mkdirSync(join(taskDir, "hidden-tests", "test", "hidden"), { recursive: true });
-  writeFileSync(
-    join(taskDir, "task.json"),
-    JSON.stringify({
-      schema_version: 1,
-      id,
-      title: "Demo arena task",
-      tier: "S",
-      kind: "bulk-implementation",
-      time_limit_seconds: 120,
-      check_command: ["node", "--test", `test/hidden/${HIDDEN_TEST_FILENAME}`],
-    }),
-  );
-  writeFileSync(join(taskDir, "instructions.md"), `# Demo task\nBuild it (${extraText}).\n`);
-  writeFileSync(
-    join(taskDir, "starting-point", "index.mjs"),
-    `export const version = ${JSON.stringify(extraText)};\n`,
-  );
-  writeFileSync(
-    join(taskDir, "hidden-tests", "test", "hidden", HIDDEN_TEST_FILENAME),
-    `// ${HIDDEN_SENTINEL}\nimport assert from "node:assert/strict";\nassert.ok(true);\n`,
-  );
-  return taskDir;
-}
-
-function insertUsageEvent(
-  db: Db,
-  params: {
-    ts: number;
-    provider: "claude" | "codex";
-    model: string;
-    sessionId: string | null;
-    dedupeId: string;
-    inputTokens?: number;
-    outputTokens?: number;
-  },
-): void {
-  db.prepare(
-    "INSERT INTO usage_events (ts, provider, model, session_id, native_session_id, dedupe_id, " +
-      "service_tier, input_tokens, output_tokens) VALUES (?, ?, ?, ?, 'native', ?, 'standard', ?, ?)",
-  ).run(
-    params.ts,
-    params.provider,
-    params.model,
-    params.sessionId,
-    params.dedupeId,
-    params.inputTokens ?? 1_000,
-    params.outputTokens ?? 500,
-  );
-}
-
-function insertLimitSnapshot(
-  db: Db,
-  params: {
-    observedAt: number;
-    provider: "claude" | "codex";
-    window: "5h" | "7d";
-    usedPercent: number;
-    resetsAt: number;
-    source?: string;
-  },
-): void {
-  const windowMinutes = params.window === "5h" ? 300 : 10_080;
-  db.prepare(
-    "INSERT INTO limit_snapshots (observed_at, provider, source, window, used_percent, resets_at, " +
-      "window_minutes, reset_inferred) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
-  ).run(
-    params.observedAt,
-    params.provider,
-    params.source ?? (params.provider === "codex" ? "codex_log" : "manual"),
-    params.window,
-    params.usedPercent,
-    params.resetsAt,
-    windowMinutes,
-  );
-}
-
-function openHarness(
-  options: {
-    runner?: ArenaRunner;
-    hasCapacity?: () => boolean;
-    capacityPollMs?: number;
-    now?: () => number;
-    dataDir?: string;
-    tasksDir?: string;
-    db?: Db;
-  } = {},
-) {
-  const dataDir = options.dataDir ?? makeTempDir("holt-arena-data-");
-  const tasksDir = options.tasksDir ?? makeTempDir("holt-arena-tasks-");
-  const db = options.db ?? openDatabase(dataDir);
-  if (options.db === undefined) {
-    migrate(db);
-  }
-  const logger = createLogger("error", createLogCapture().stream);
-  const audit = createAudit({ db, logger });
-  const now = options.now ?? Date.now;
-  const quota = QuotaSaver.open({ db, audit, now, kindOf: () => undefined })!;
-  const service = new ArenaService({
-    db,
-    dataDir,
-    tasksDir,
-    catalog: testCatalog,
-    audit,
-    quota,
-    ...(options.runner === undefined ? {} : { runner: options.runner }),
-    ...(options.hasCapacity === undefined ? {} : { hasCapacity: options.hasCapacity }),
-    ...(options.capacityPollMs === undefined ? {} : { capacityPollMs: options.capacityPollMs }),
-    ...(options.now === undefined ? {} : { now: options.now }),
-    logger,
-  });
-  return { db, dataDir, tasksDir, audit, logger, service, quota };
-}
-
-function makeRecipe(overrides: Record<string, unknown> = {}) {
-  return {
-    name: "Baseline setup",
-    tool: "codex",
-    model: "gpt-5.3-codex",
-    provider_account: "codex-main",
-    prompt: "Solve the task cleanly.",
-    ...overrides,
-  };
-}
 
 describe("matches that wait for quota that is left over", () => {
   const MINUTE = 60_000;
@@ -205,6 +33,7 @@ describe("matches that wait for quota that is left over", () => {
       now: () => clock,
       runner: {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         async run(): Promise<ArenaRunResult> {
           started += 1;
           const at = new Date(clock).toISOString();
@@ -213,9 +42,13 @@ describe("matches that wait for quota that is left over", () => {
             failure: null,
             startedAt: at,
             endedAt: at,
+            durationMs: null,
             questions: 0,
+            refusals: 0,
             stops: 0,
-            check: { passed: true, exitCode: 0 },
+            check: { passed: true, exitCode: 0, casesPassed: 0 },
+            changes: null,
+            evidence: null,
           };
         },
       },
@@ -359,6 +192,7 @@ describe("Arena match engine and API", () => {
       now: () => clock,
       runner: {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         async run(request: ArenaRunRequest): Promise<ArenaRunResult> {
           seq += 1;
           const startedAt = new Date(clock).toISOString();
@@ -379,9 +213,13 @@ describe("Arena match engine and API", () => {
             failure: null,
             startedAt,
             endedAt,
+            durationMs: null,
             questions: isA ? 1 : 0,
+            refusals: 0,
             stops: isA ? 0 : 2,
-            check: { passed: isA, exitCode: isA ? 0 : 1 },
+            check: { passed: isA, exitCode: isA ? 0 : 1, casesPassed: 0 },
+            changes: null,
+            evidence: null,
           };
         },
       },
@@ -530,6 +368,7 @@ describe("Arena match engine and API", () => {
     const h = openHarness({
       runner: {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         async run(request: ArenaRunRequest): Promise<ArenaRunResult> {
           const accounts = new Set<string>([request.recipe.provider_account]);
           for (const helper of request.recipe.helper_agents) {
@@ -554,9 +393,13 @@ describe("Arena match engine and API", () => {
             failure: null,
             startedAt,
             endedAt,
+            durationMs: null,
             questions: 0,
+            refusals: 0,
             stops: 0,
-            check: { passed: true, exitCode: 0 },
+            check: { passed: true, exitCode: 0, casesPassed: 0 },
+            changes: null,
+            evidence: null,
           };
         },
       },
@@ -636,21 +479,15 @@ describe("Arena match engine and API", () => {
 
       // Part 3: Helper-agent account conflict prevents overlap even when primary accounts differ.
       maxParallelDifferentAccounts = 0;
-      h.service.createRecipe(
-        "helper-orch",
-        makeRecipe({
-          name: "Orchestrator with helper",
-          provider_account: "acct-alpha",
-          helper_agents: [
-            {
-              name: "coder",
-              model: "gpt-5.3-codex",
-              provider_account: "acct-beta",
-            },
-          ],
-        }),
-        actor,
-      );
+      // Only a setup from before saving refused such helpers has one.
+      storeRecipe(h.dataDir, "helper-orch", {
+        name: "Orchestrator with helper",
+        tool: "codex",
+        model: "gpt-5.3-codex",
+        provider_account: "acct-alpha",
+        skill_files: [],
+        helper_agents: [{ name: "coder", model: "gpt-5.3-codex", provider_account: "acct-beta" }],
+      });
       h.service.createRecipe(
         "beta-only",
         makeRecipe({ name: "Beta only", provider_account: "acct-beta" }),
@@ -691,6 +528,7 @@ describe("Arena match engine and API", () => {
       capacityPollMs: 15,
       runner: {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         async run(): Promise<ArenaRunResult> {
           currentArena += 1;
           peakTotalActive = Math.max(peakTotalActive, externalActive + currentArena);
@@ -703,9 +541,13 @@ describe("Arena match engine and API", () => {
             failure: null,
             startedAt,
             endedAt,
+            durationMs: null,
             questions: 0,
+            refusals: 0,
             stops: 0,
-            check: { passed: true, exitCode: 0 },
+            check: { passed: true, exitCode: 0, casesPassed: 0 },
+            changes: null,
+            evidence: null,
           };
         },
       },
@@ -761,6 +603,7 @@ describe("Arena match engine and API", () => {
       now: () => clock,
       runner: {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         async run(request: ArenaRunRequest): Promise<ArenaRunResult> {
           runIndex += 1;
           const startedAt = new Date(clock).toISOString();
@@ -837,9 +680,13 @@ describe("Arena match engine and API", () => {
             failure: null,
             startedAt,
             endedAt,
+            durationMs: null,
             questions: 0,
+            refusals: 0,
             stops: 0,
-            check: { passed: true, exitCode: 0 },
+            check: { passed: true, exitCode: 0, casesPassed: 0 },
+            changes: null,
+            evidence: null,
           };
         },
       },
@@ -936,6 +783,7 @@ describe("Arena match engine and API", () => {
     const h = openHarness({
       runner: {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         async run(request: ArenaRunRequest): Promise<ArenaRunResult> {
           seq += 1;
           const nowIso = new Date(
@@ -956,9 +804,13 @@ describe("Arena match engine and API", () => {
             failure: null,
             startedAt: nowIso,
             endedAt: new Date(Date.parse(nowIso) + (isA ? 2_000 : 10_000)).toISOString(),
+            durationMs: null,
             questions: 0,
+            refusals: 0,
             stops: 0,
-            check: { passed: isA, exitCode: isA ? 0 : 1 },
+            check: { passed: isA, exitCode: isA ? 0 : 1, casesPassed: 0 },
+            changes: null,
+            evidence: null,
           };
         },
       },
@@ -1100,6 +952,7 @@ describe("Arena match engine and API", () => {
       });
       const hangingRunner: ArenaRunner = {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         run(_request, signal) {
           releaseFirst();
           return new Promise<ArenaRunResult>((_resolve, reject) => {
@@ -1219,6 +1072,7 @@ describe("Arena match engine and API", () => {
         interrupted: 2,
         cancelled: 4,
         in_progress: 0,
+        broken: 0,
       });
       for (const setup of res.groups[0]!.setups) {
         expect(setup.runs).toBe(0);
@@ -1241,6 +1095,7 @@ describe("Arena match engine and API", () => {
       tasksDir,
       runner: {
         unavailable: () => null,
+        notReady: () => Promise.resolve(null),
         run() {
           runs += 1;
           if (runs > 1) throw new Error("broken runner");
@@ -1265,9 +1120,9 @@ describe("Arena match engine and API", () => {
       await h.service.waitForIdle();
       expect(h.service.listMatches()).toMatchObject([{ status: "completed", completed_runs: 2 }]);
 
-      // Infrastructure failures (e.g. runner_error, sandbox_unavailable) are excluded from pass rates.
+      // A run that broke says nothing about the setup.
       const res = await h.service.results({ taskId: "s-race" });
-      expect(res.groups[0]!.excluded.interrupted).toBe(2);
+      expect(res.groups[0]!.excluded.broken).toBe(2);
       expect(res.groups[0]!.setups[0]!.runs).toBe(0);
     } finally {
       h.db.close();
@@ -1364,8 +1219,12 @@ describe("Arena match engine and API", () => {
       const tasksBody = tasksRes.json<{ tasks: Record<string, unknown>[] }>();
       expect(tasksBody.tasks).toHaveLength(1);
       expect(Object.keys(tasksBody.tasks[0]!).sort()).toEqual([
+        "cases",
+        "has_check",
         "id",
         "kind",
+        "source",
+        "summary",
         "tier",
         "time_limit_seconds",
         "title",

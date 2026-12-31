@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "l-issue-tracker",
+  "title": "Local issue tracker",
+  "summary": "Build an issue tracker with persistent storage, a query language, import/export, an HTTP API, and a CLI.",
+  "tier": "L",
+  "kind": "bulk-implementation",
+  "time_limit_seconds": 3600,
+  "starting_point": "starting-point",
+  "instructions": "instructions.md",
+  "hidden_tests": "hidden-tests",
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 38
+}

@@ -69,7 +69,7 @@ A number beside Scout, on every page, counts the pull requests and chats that wa
 
 - **Studio:** a place to write posts from your own work, for a blog first and then other sites.
 - **Paper Reader:** a paper beside its explanation, with notes pinned to passages.
-- Arena's tuning step ([#68](https://github.com/aadityad12/Holt/issues/68)) and further task kinds and tiers ([#69](https://github.com/aadityad12/Holt/issues/69)), the model gateway ([#37](https://github.com/aadityad12/Holt/issues/37)), context management with Accordion ([#38](https://github.com/aadityad12/Holt/issues/38)) and project memory ([#39](https://github.com/aadityad12/Holt/issues/39)).
+- Arena's tuning step ([#68](https://github.com/aadityad12/Holt/issues/68)), the model gateway ([#37](https://github.com/aadityad12/Holt/issues/37)), context management with Accordion ([#38](https://github.com/aadityad12/Holt/issues/38)) and project memory ([#39](https://github.com/aadityad12/Holt/issues/39)).
 - The Arena exchange ([#71](https://github.com/aadityad12/Holt/issues/71)), our own private network ([#33](https://github.com/aadityad12/Holt/issues/33)), retiring the old phone dashboard once Holt has proven it can replace it, and a C++ terminal core only if measurements ask for it ([#41](https://github.com/aadityad12/Holt/issues/41)).
 
 ## Ideas we are not doing now, and why

@@ -192,6 +192,8 @@ export function createGeminiDriver(config, host, paths = {}) {
   const activeTools = new Map();
   const early = [];
   const runNonce = randomUUID().slice(0, 8);
+  /** Whether an Arena run's agent was told that nobody approves: once is enough. */
+  let told = false;
   let child;
   let tail = () => "";
   let nextId = 0;
@@ -557,6 +559,15 @@ export function createGeminiDriver(config, host, paths = {}) {
       }
     }
 
+    // A permission answer carries no text, so the scripted answer follows as the next prompt.
+    const { questions, question } = params?.toolCall?.rawInput ?? {};
+    const count = Array.isArray(questions) ? Math.min(questions.length, 20) : question ? 1 : 0;
+    if (host.arena !== undefined && info.kind === "other" && count > 0) {
+      host.arena.questions(count);
+      active.denyNotes.push(host.arena.answer);
+      return deny();
+    }
+
     const pathsSafe = (toolName) =>
       info.paths.length > 0 &&
       info.paths.every((p) => callReason(toolName, { file_path: p }, cwd) === undefined);
@@ -583,8 +594,7 @@ export function createGeminiDriver(config, host, paths = {}) {
       edit = full && config.mode === "draft";
     } else if (info.kind === "command") {
       full = askReason(info.command, cwd, info.cmdCwd) === undefined;
-      edit =
-        full && host.arena === undefined && editRuns(info.command, cwd, config.mode, info.cmdCwd);
+      edit = full && editRuns(info.command, cwd, config.mode, info.cmdCwd);
     }
 
     if (((full && level === "full") || (edit && level === "edit")) && allowOnceId !== undefined)
@@ -885,8 +895,9 @@ export function createGeminiDriver(config, host, paths = {}) {
         /^(?:Nobody answered this request in time|This chat is Read only|Denied by the owner|Approval timed out|Too many requests are waiting for approval|Holt (?:could not record|has closed))/.test(
           note,
         );
-      if (msg.allow !== true && !isSystemRefusal && turn !== undefined) {
+      if (msg.allow !== true && !isSystemRefusal && turn !== undefined && !told) {
         turn.denyNotes.push(note);
+        told = host.arena !== undefined;
       }
       replyPermission(
         request.rpcId,

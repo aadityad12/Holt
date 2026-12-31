@@ -52,7 +52,7 @@ folder, with all migrations. The data is put in through Holt's own routes and
 services wherever they exist: projects, chats and pick sessions, Applier roles
 and their Prepare runs, Inbox items and their summaries, usage pushes, limits,
 plans and Arena setups. What happened earlier in the week is then dated back.
-The rest (chats that ended, History, the finished Arena match, usage counts) is
+The rest (chats that ended, History, the Arena matches, usage counts) is
 written as rows of the same tables.
 
 What would leave the computer or start a process is replaced, in
@@ -70,6 +70,7 @@ What would leave the computer or start a process is replaced, in
 | GitHub, Scout sync, ntfy          | Refused; Scout's data is `demo/seed/picks.toml`                             |
 | The followed pull requests        | Answers from `demo/seed/pulls.toml`                                         |
 | Tailscale sign-in                 | A one-time sign-in link for the printed address                             |
+| Agents in the Arena               | Runs that take a few seconds and say that they are made up                  |
 | The LaTeX compiler                | A plain PDF of the document's text                                          |
 | Reading a job link in the Applier | Not opened; the role is added and waits for the posting's text              |
 
@@ -93,20 +94,21 @@ answer says that it is scripted.
 
 Everything shown is in `demo/seed`, as TOML files to read and edit:
 
-| File             | What it holds                                                    |
-| ---------------- | ---------------------------------------------------------------- |
-| `holt.toml`      | The made-up owner, their Scout repositories and the providers    |
-| `projects.toml`  | Projects                                                         |
-| `chats.toml`     | Chats, what was said in them, their Changes, and visitor replies |
-| `files.toml`     | The files in a chat's editor                                     |
-| `picks.toml`     | Scout's dashboard: picks, briefings and pull requests            |
-| `pulls.toml`     | The followed pull requests, as GitHub would have them            |
-| `applier.toml`   | My profile and the roles in the tracker                          |
-| `documents.toml` | What the scripted model answers to the Applier and the Inbox     |
-| `inbox.toml`     | Inbox items                                                      |
-| `usage.toml`     | Four weeks of token counts, two subscriptions and their limits   |
-| `arena.toml`     | Two setups and one finished match                                |
-| `history.toml`   | Sessions that were cleaned up                                    |
+| File                  | What it holds                                                    |
+| --------------------- | ---------------------------------------------------------------- |
+| `holt.toml`           | The made-up owner, their Scout repositories and the providers    |
+| `projects.toml`       | Projects                                                         |
+| `chats.toml`          | Chats, what was said in them, their Changes, and visitor replies |
+| `files.toml`          | The files in a chat's editor                                     |
+| `picks.toml`          | Scout's dashboard: picks, briefings and pull requests            |
+| `pulls.toml`          | The followed pull requests, as GitHub would have them            |
+| `applier.toml`        | My profile and the roles in the tracker                          |
+| `documents.toml`      | What the scripted model answers to the Applier and the Inbox     |
+| `inbox.toml`          | Inbox items                                                      |
+| `usage.toml`          | Four weeks of token counts, two subscriptions and their limits   |
+| `arena.toml`          | Four setups, a task and six matches between them                 |
+| `arena-evidence.toml` | What some of those runs left behind                              |
+| `history.toml`        | Sessions that were cleaned up                                    |
 
 Times are relative to when the demo starts (`"2d 3h"` is two days and three
 hours ago, `"in 4h"` four hours from now), so the demo never looks old. A

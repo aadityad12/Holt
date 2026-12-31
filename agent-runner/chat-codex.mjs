@@ -23,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 import { askReason, callReason, editRuns } from "./chat-commands.mjs";
 import {
   askGuard,
@@ -207,7 +208,7 @@ export function requirementsProblem(requirements, hooks, hookCommand) {
 /**
  * One codex app server for a chat.
  * @param {any} config
- * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void } }} host
+ * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void; codexTurn: Record<string, any> } }} host
  * @param {{ guard?: string; hookCommand?: string }} [paths] Tests only.
  */
 export function createCodexDriver(config, host, paths = {}) {
@@ -238,6 +239,9 @@ export function createCodexDriver(config, host, paths = {}) {
   /** @type {{ id?: string; interrupt?: boolean; started: number; level: string } | undefined} */
   let turn;
   let level = effectiveLevel(config.permission, config);
+  /** Arena's own settings of a turn (arena-runner.mjs), and whether Codex said that it took them. */
+  const arena = host.arena?.codexTurn;
+  let arenaHeld = arena === undefined;
   /** A change Holt was told is for the next turn. */
   let queued = false;
   let catalog = [];
@@ -394,9 +398,9 @@ export function createCodexDriver(config, host, paths = {}) {
       threadId,
       input: buildInput(text, images),
       cwd,
-      approvalPolicy: approvalPolicyOf(config.mode, level),
+      approvalPolicy: arena?.approvalPolicy ?? approvalPolicyOf(config.mode, level),
       approvalsReviewer: "user",
-      sandboxPolicy: sandboxOf(level),
+      sandboxPolicy: arena?.sandboxPolicy ?? sandboxOf(level),
       summary: "auto",
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
@@ -517,7 +521,12 @@ export function createCodexDriver(config, host, paths = {}) {
     } else if (method === "item/started") itemStarted(params.item);
     else if (method === "item/completed") itemCompleted(params.item);
     else if (method === "hook/completed") hookCompleted(params.run);
-    else if (method === "turn/started") {
+    else if (method === "thread/settings/updated" && arena !== undefined) {
+      const held = params.threadSettings ?? {};
+      arenaHeld = Object.keys(arena).every((key) => isDeepStrictEqual(held[key], arena[key]));
+      if (!arenaHeld)
+        finishTurn("failed", { message: "Codex did not take Arena's sandbox and approvals." });
+    } else if (method === "turn/started") {
       if (turn !== undefined) turn.id = params.turn?.id;
     } else if (method === "turn/completed") {
       if (turn !== undefined && (turn.id === undefined || params.turn?.id === turn.id))
@@ -537,7 +546,7 @@ export function createCodexDriver(config, host, paths = {}) {
   const approval = async (rpcId, method, params) => {
     const active = turn;
     if (active === undefined || params?.threadId !== threadId) return decline(rpcId);
-    if (level === "read") return decline(rpcId);
+    if (level === "read" || !arenaHeld) return decline(rpcId);
     let events;
     let request;
     /** Whether Can edit and Full access have nothing to ask the owner. */
@@ -564,7 +573,7 @@ export function createCodexDriver(config, host, paths = {}) {
         (params.networkApprovalContext ?? null) === null &&
         (params.additionalPermissions ?? null) === null;
       full = plainly && askReason(command, cwd, at) === undefined;
-      edit = full && host.arena === undefined && editRuns(command, cwd, config.mode, at);
+      edit = full && editRuns(command, cwd, config.mode, at);
     } else {
       const item = items.get(params.itemId);
       const changes = Array.isArray(item?.changes) ? item.changes : [];
@@ -623,16 +632,11 @@ export function createCodexDriver(config, host, paths = {}) {
     } else if (method === "mcpServer/elicitation/request") {
       send({ id: rpcId, result: { action: "decline", content: null, _meta: null } });
     } else if (method === "item/tool/requestUserInput") {
-      const arena = host.arena;
-      const questions =
-        arena && Array.isArray(params?.questions) ? params.questions.slice(0, 20) : [];
-      const answers = Object.fromEntries(
-        questions
-          .filter((item) => typeof item?.id === "string")
-          .map((item) => [item.id, { answers: [arena?.answer] }]),
-      );
-      send({ id: rpcId, result: { answers } });
-      arena?.questions(Object.keys(answers).length);
+      const questions = host.arena ? [params?.questions].flat().slice(0, 20) : [];
+      const ids = questions.map((item) => item?.id).filter((id) => typeof id === "string");
+      const answer = { answers: [host.arena?.answer] };
+      send({ id: rpcId, result: { answers: Object.fromEntries(ids.map((id) => [id, answer])) } });
+      host.arena?.questions(new Set(ids).size);
     } else if (
       method === "item/tool/call" &&
       params?.threadId === threadId &&
@@ -748,7 +752,7 @@ export function createCodexDriver(config, host, paths = {}) {
     const sandbox = sandboxOf(level).type;
     const params = {
       cwd,
-      approvalPolicy: approvalPolicyOf(config.mode, level),
+      approvalPolicy: arena?.approvalPolicy ?? approvalPolicyOf(config.mode, level),
       approvalsReviewer: "user",
       sandbox: level === "read" ? "read-only" : "workspace-write",
       // The clone's own `.codex` (config, hooks, rules) is not read.
@@ -847,7 +851,7 @@ export function createCodexDriver(config, host, paths = {}) {
       throw new Error(
         `Codex chat refused: shell_environment_policy.set in ${join(codexHome, "config.toml")} changes what commands run with. Remove it.`,
       );
-    await probeSandbox();
+    if (arena === undefined) await probeSandbox();
     const listed = await rpc("model/list", {});
     catalog = Array.isArray(listed?.data) ? listed.data : [];
     choice = {

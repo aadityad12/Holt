@@ -1,12 +1,14 @@
 {
   "schema_version": 1,
   "id": "m-task-dag",
-  "title": "Task dependency DAG planner and concurrent scheduler CLI",
+  "title": "Task dependency scheduler",
+  "summary": "Validate a task dependency graph, plan parallel waves and the critical path, and run tasks concurrently.",
   "tier": "M",
   "kind": "bulk-implementation",
   "time_limit_seconds": 900,
   "starting_point": "starting-point",
   "instructions": "instructions.md",
   "hidden_tests": "hidden-tests",
-  "check_command": ["node", "--test", "test/hidden/check.test.mjs"]
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 17
 }

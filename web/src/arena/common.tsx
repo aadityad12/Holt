@@ -1,6 +1,21 @@
-import type { ArenaMatchDetailDto } from "@holt/shared";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { arenaRefusal, cancelArenaMatch, UnauthorizedError } from "../api.js";
+import type { ArenaMatchSummaryDto } from "@holt/shared";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { Link, useLocation } from "react-router-dom";
+import {
+  ApiResponseError,
+  arenaRefusal,
+  fetchArenaMatch,
+  fetchArenaResults,
+  UnauthorizedError,
+} from "../api.js";
+import { LoadError } from "../components/LoadError.js";
 
 export interface AuthProps {
   onUnauthorized: () => void;
@@ -9,16 +24,20 @@ export interface AuthProps {
 /** How often a page asks again while a match runs. */
 export const ARENA_POLL_MS = 4000;
 
+export const DOLLARS_NOTE = "Dollars are what the tokens would cost through the API, not a bill.";
+
 /** What went wrong, for the owner: the known refusals in plain words, else the server's message. */
 export function refusalText(failure: unknown, fallback: string): string {
   const refusal = arenaRefusal(failure);
   switch (refusal?.error) {
     case "match_in_progress":
-      return "Another match is running. Start this one when it has ended.";
+      return "Another match has not ended yet. Start this one when it has.";
     case "runner_unavailable":
       return "Matches are not turned on in this Holt’s server yet.";
     case "match_not_running":
       return "This match has already ended.";
+    case "recipe_exists":
+      return "There is already a setup with this name. Give this one another name.";
     default:
       return refusal?.message ?? fallback;
   }
@@ -81,30 +100,68 @@ export function useLoad<T>(
 
 const never = () => false;
 
-export function Loading({ children }: { children: ReactNode }) {
-  return (
-    <p className="arena-note" role="status">
+type MatchState = Pick<ArenaMatchSummaryDto, "status" | "running_runs">;
+
+export const isRunning = ({ status }: MatchState) => status === "running";
+
+/** Cancelled, while a run of it is still being ended. */
+export const isStopping = (match: MatchState) => !isRunning(match) && match.running_runs > 0;
+
+/** Still changing, and in the way of another match. */
+export const isActive = (match: MatchState) => isRunning(match) || isStopping(match);
+
+/** One match, kept current while it runs or stops. */
+export function useMatch(id: string, onUnauthorized: () => void) {
+  const load = useCallback(
+    (signal: AbortSignal) =>
+      fetchArenaMatch(id, { signal, onUnauthorized }).then((answer) => answer.match),
+    [id, onUnauthorized],
+  );
+  return useLoad(load, isActive);
+}
+
+/** Asked for when `isWanted` turns true. An answer from before that is not kept. */
+export function useResults(onUnauthorized: () => void, isWanted = true) {
+  const load = useCallback(
+    (signal: AbortSignal) =>
+      isWanted ? fetchArenaResults({ signal, onUnauthorized }) : Promise.resolve(undefined),
+    [onUnauthorized, isWanted],
+  );
+  return useLoad(load);
+}
+
+/** Runs one request at a time: whether it goes on, and what went wrong with the last one. */
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = (send: () => Promise<unknown>, fallback: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    // A request that is refused before it is sent throws at once.
+    void Promise.resolve()
+      .then(send)
+      .catch((failure: unknown) => {
+        if (!(failure instanceof UnauthorizedError)) setError(refusalText(failure, fallback));
+      })
+      .finally(() => setBusy(false));
+  };
+  return { busy, error, setError, run };
+}
+
+export function ErrorText({ id, children }: { id?: string; children: string }) {
+  return children === "" ? null : (
+    <p id={id} className="error-text" role="alert">
       {children}
     </p>
   );
 }
 
-export function LoadFailure({
-  failure,
-  fallback,
-  onRetry,
-}: {
-  failure: unknown;
-  fallback: string;
-  onRetry: () => void;
-}) {
+export function Loading({ children }: { children: ReactNode }) {
   return (
-    <div className="card arena-failure" role="alert">
-      <p>{refusalText(failure, fallback)}</p>
-      <button type="button" className="btn-secondary" onClick={onRetry}>
-        Try again
-      </button>
-    </div>
+    <p className="arena-note" role="status">
+      {children}
+    </p>
   );
 }
 
@@ -117,77 +174,146 @@ export function StaleNotice({ failure }: { failure: unknown }) {
   );
 }
 
-/** Cancel, then a second step that says what cancelling does. */
-export function CancelMatch({
-  matchId,
-  onUnauthorized,
-  onCancelled,
-  onEnded,
-}: AuthProps & {
-  matchId: string;
-  onCancelled: (match: ArenaMatchDetailDto) => void;
-  /** The match had already ended. */
-  onEnded: () => void;
+/** Where a link was followed from, so that the page it opens can lead back there. */
+interface Origin {
+  to: string;
+  label: string;
+  state: unknown;
+}
+
+function placeName(pathname: string): string {
+  const [, , first, second, third] = pathname.split("/");
+  if (first === undefined || first === "") return "Results";
+  if (first === "new") return "New match";
+  if (first === "tasks") return second === undefined ? "Tasks" : "Task";
+  if (first === "setups") return second === undefined ? "Setups" : "Setup";
+  return second === "runs" && third !== undefined ? "Run" : "Match";
+}
+
+/** The page the person came from, or `fallback` for an address opened by itself. */
+export function useOrigin(fallback: Omit<Origin, "state">): Origin {
+  const state: unknown = useLocation().state;
+  const from = (state as { from?: Partial<Origin> } | null)?.from;
+  return typeof from?.to === "string" && typeof from.label === "string"
+    ? { to: from.to, label: from.label, state: from.state }
+    : { ...fallback, state: undefined };
+}
+
+/** A link inside Arena, which remembers the page it is on. */
+export function ArenaLink(props: Omit<ComponentProps<typeof Link>, "state">) {
+  const { pathname, search, state } = useLocation();
+  const from: Origin = { to: pathname + search, label: placeName(pathname), state };
+  return <Link {...props} state={{ from }} />;
+}
+
+export function BackLink(fallback: { to: string; label: string }) {
+  const { to, label, state } = useOrigin(fallback);
+  return (
+    <p>
+      <Link to={to} state={state} className="arena-back">
+        {label}
+      </Link>
+    </p>
+  );
+}
+
+/** A detail page that has no answer yet: loading, not there, or failed. */
+export function Unloaded({
+  what,
+  back,
+  loaded,
+}: {
+  /** "match", "task": as it reads in a sentence. */
+  what: string;
+  back: { to: string; label: string };
+  loaded: Pick<Loaded<unknown>, "failure" | "reload">;
+}) {
+  const { failure, reload } = loaded;
+  const isMissing = failure instanceof ApiResponseError && failure.status === 404;
+  const name = what.charAt(0).toUpperCase() + what.slice(1);
+  return (
+    <section aria-labelledby="arena-unloaded">
+      <BackLink {...back} />
+      <h1 id="arena-unloaded" className="page-title">
+        {isMissing ? `${name} not found` : name}
+      </h1>
+      {isMissing ? (
+        <p className="page-lead">There is no {what} at this address. It may have been deleted.</p>
+      ) : failure === undefined ? (
+        <Loading>Loading…</Loading>
+      ) : (
+        <LoadError message={refusalText(failure, `Unable to load the ${what}.`)} onRetry={reload} />
+      )}
+    </section>
+  );
+}
+
+/** A button for something that cannot be undone, then a second step that says what it does. */
+export function ConfirmAction({
+  label,
+  question,
+  effect,
+  confirm,
+  keep,
+  fallback,
+  onConfirm,
+}: {
+  label: string;
+  question: string;
+  effect: string;
+  confirm: string;
+  keep: string;
+  fallback: string;
+  onConfirm: () => Promise<unknown>;
 }) {
   const [asked, setAsked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const keep = useRef<HTMLButtonElement | null>(null);
-  const ask = useRef<HTMLButtonElement | null>(null);
+  const { busy, error, run } = useAction();
+  const keepButton = useRef<HTMLButtonElement | null>(null);
+  const askButton = useRef<HTMLButtonElement | null>(null);
   const wasAsked = useRef(false);
   useEffect(() => {
-    if (asked) keep.current?.focus();
-    else if (wasAsked.current) ask.current?.focus();
+    if (asked) keepButton.current?.focus();
+    else if (wasAsked.current) askButton.current?.focus();
     wasAsked.current = asked;
   }, [asked]);
 
-  const confirm = () => {
-    setBusy(true);
-    setError("");
-    void cancelArenaMatch(matchId, { onUnauthorized }).then(
-      ({ match }) => onCancelled(match),
-      (failure: unknown) => {
-        if (failure instanceof UnauthorizedError) return;
-        setBusy(false);
-        setError(refusalText(failure, "Unable to cancel the match."));
-        if (arenaRefusal(failure)?.error === "match_not_running") onEnded();
-      },
+  if (!asked) {
+    return (
+      <button
+        ref={askButton}
+        type="button"
+        className="btn-secondary"
+        onClick={() => setAsked(true)}
+      >
+        {label}
+      </button>
     );
-  };
-
+  }
   return (
-    <div className="arena-cancel">
-      {asked ? (
-        <div role="group" aria-label="Cancel this match?">
-          <p>
-            <strong>Cancel this match?</strong> Runs still going are stopped and do not count. Runs
-            that have finished still do.
-          </p>
-          <div className="arena-actions">
-            <button type="button" className="btn-primary" disabled={busy} onClick={confirm}>
-              {busy ? "Cancelling…" : "Yes, cancel it"}
-            </button>
-            <button
-              ref={keep}
-              type="button"
-              className="btn-secondary"
-              disabled={busy}
-              onClick={() => setAsked(false)}
-            >
-              Keep it running
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button ref={ask} type="button" className="btn-secondary" onClick={() => setAsked(true)}>
-          Cancel match
+    <div className="arena-confirm" role="group" aria-label={question}>
+      <p>
+        <strong>{question}</strong> {effect}
+      </p>
+      <div className="arena-actions">
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={busy}
+          onClick={() => run(onConfirm, fallback)}
+        >
+          {confirm}
         </button>
-      )}
-      {error === "" ? null : (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
-      )}
+        <button
+          ref={keepButton}
+          type="button"
+          className="btn-secondary"
+          disabled={busy}
+          onClick={() => setAsked(false)}
+        >
+          {keep}
+        </button>
+      </div>
+      <ErrorText>{error}</ErrorText>
     </div>
   );
 }

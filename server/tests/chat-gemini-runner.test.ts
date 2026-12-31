@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
 import { ChatModelRegistry } from "../src/chat/models.js";
@@ -19,7 +19,7 @@ import {
   loadProviders,
 } from "../src/sessions/providers.js";
 import { limitProviderOf } from "../src/arena/store.js";
-import { createArenaAgentRunner } from "../src/arena/agent-runner.js";
+import { type ArenaRunnerParts, createArenaAgentRunner } from "../src/arena/agent-runner.js";
 import { loadPriceCatalog, priceForRecord } from "../src/usage/prices.js";
 import { makeTempDir } from "./helpers.js";
 
@@ -91,6 +91,7 @@ interface Scenario {
   legacyModels?: { availableModels: Array<{ modelId: string; name: string }> };
   badProtocol?: boolean;
   turnUsage?: boolean;
+  asks?: object;
 }
 
 function fakeAgy(dir: string, scenario: Scenario = {}): string {
@@ -293,6 +294,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
           rawInput: { AbsolutePath: text.slice(5) },
         });
       }
+      if (text === "ask") {
+        return askPermission({ toolCallId: "tc-4", kind: "other", name: "ask_user", rawInput: scenario.asks });
+      }
       if (text === "late-tool") {
         notify({
           sessionUpdate: "tool_call",
@@ -348,6 +352,7 @@ async function startDriver(
     resume?: string;
     model?: string;
     effort?: string;
+    arena?: object;
   } = {},
 ) {
   const command = fakeAgy(dir, options.scenario);
@@ -365,6 +370,7 @@ async function startDriver(
       brokered: false,
       emit: (event: Line) => events.push(event),
       gone: () => undefined,
+      ...(options.arena ? { arena: options.arena } : {}),
     },
     { guard },
   );
@@ -396,6 +402,45 @@ describe("agent-runner/chat-gemini.mjs", () => {
     await expect(startDriver(dir, { guardOpts: { allowAll: true } })).rejects.toThrow(
       /guard is not working/,
     );
+  });
+
+  it.each([
+    ["a list of questions", { questions: [{ question: "Which?" }, { question: "How?" }] }, 2],
+    ["one question", { question: "Which?" }, 1],
+  ])("gives %s Arena's scripted answer, as the next prompt", async (_, asks, count) => {
+    const questions = vi.fn();
+    const { driver, events, logPath } = await startDriver(makeTempDir(), {
+      permission: "full",
+      scenario: { asks },
+      arena: { answer: "Use your best judgment.", questions, stopped: vi.fn() },
+    });
+    driver.handle({ type: "user_message", text: "ask" });
+    await waitFor(() => events.some((e) => e.type === "result"));
+    expect(questions).toHaveBeenCalledExactlyOnceWith(count);
+    expect(events.some((e) => e.type === "permission_request")).toBe(false);
+    expect(readFileSync(logPath, "utf8")).toContain('"text":"Use your best judgment."');
+  });
+
+  it("tells an Arena agent once that nobody approves, however often it asks", async () => {
+    const { driver, events, logPath } = await startDriver(makeTempDir(), {
+      permission: "full",
+      arena: { answer: "", questions: vi.fn(), stopped: vi.fn() },
+    });
+    // The refusal makes this agent ask again, which would go on for ever.
+    const command = "cmd:sudo reboot";
+    const answered = new Set<unknown>();
+    driver.handle({ type: "user_message", text: command });
+    await waitFor(() => {
+      for (const { type, id } of events) {
+        if (type !== "permission_request" || answered.has(id)) continue;
+        answered.add(id);
+        driver.handle({ type: "permission_response", id, allow: false, message: command });
+      }
+      return events.some((e) => e.type === "result");
+    });
+    expect(answered.size).toBe(2);
+    const prompts = readFileSync(logPath, "utf8").match(/"session\/prompt"/g);
+    expect(prompts).toHaveLength(2);
   });
 
   it("reports a clear sign-in message on auth error", async () => {
@@ -818,6 +863,8 @@ describe("Gemini server, Arena, pricing, and migration integration", () => {
       // Verify Arena accepts gemini recipes
       const arena = createArenaAgentRunner({
         providers,
+        documents: {} as ArenaRunnerParts["documents"],
+        launcher: {} as ArenaRunnerParts["launcher"],
         launch: () => {
           throw new Error("not run");
         },

@@ -305,12 +305,13 @@ describe("the Arena runner in startServer", () => {
     const config = makeConfig(makeTempDir());
     const createArenaRunner = vi.fn<NonNullable<StartOptions["createArenaRunner"]>>(() => ({
       unavailable: () => null,
+      notReady: vi.fn(),
       run: vi.fn(),
     }));
     const server = await startServer(config, { ...options, createArenaRunner });
     try {
       expect(createArenaRunner).toHaveBeenCalledTimes(1);
-      expect([...createArenaRunner.mock.calls[0]![0].keys()]).toEqual(
+      expect([...createArenaRunner.mock.calls[0]![0].providers.keys()]).toEqual(
         Object.keys(config.providers),
       );
       // A second start must not clear the staging folder of the running one.

@@ -383,8 +383,9 @@ describe("migrations", () => {
         "0036_helpers.sql",
         "0037_chat_messages_read.sql",
         "0038_quota.sql",
+        "0039_arena_measurement.sql",
       ]);
-      expect(result.version).toBe(38);
+      expect(result.version).toBe(39);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -408,6 +409,7 @@ describe("migrations", () => {
         { name: "applier_templates" },
         { name: "applier_versions" },
         { name: "approvals" },
+        { name: "arena_ballots" },
         { name: "arena_matches" },
         { name: "arena_runs" },
         { name: "arena_waiting" },
@@ -425,6 +427,7 @@ describe("migrations", () => {
         { name: "inbox_items" },
         { name: "limit_alert_settings" },
         { name: "limit_alerts" },
+        { name: "limit_repeats" },
         { name: "limit_snapshot_revisions" },
         { name: "limit_snapshots" },
         { name: "meta" },
@@ -474,11 +477,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(38);
+      expect(migrate(db).applied).toHaveLength(39);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(38);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 38 });
+      expect(second.version).toBe(39);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 39 });
     } finally {
       db.close();
     }
@@ -703,6 +706,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0036_helpers.sql",
       "0037_chat_messages_read.sql",
       "0038_quota.sql",
+      "0039_arena_measurement.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -724,6 +728,43 @@ it("keeps populated session data and foreign keys when enabling general chats", 
         '/scratch/' || ?, '2026-01-01', 'owner')
     `);
     for (const id of ["holt-00000002", "holt-00000003"]) addChat.run(id, id, id, id);
+  } finally {
+    db.close();
+  }
+});
+
+it("the Arena measurement migration keeps earlier runs and files their usage under Arena", () => {
+  const migrations = join(makeTempDir(), "migrations");
+  mkdirSync(migrations);
+  for (const migration of loadMigrations().filter(({ version }) => version < 39)) {
+    writeFileSync(join(migrations, migration.name), migration.sql);
+  }
+  const db = openDatabase(makeTempDir());
+  try {
+    migrate(db, migrations);
+    db.exec(`
+      INSERT INTO arena_matches (id, task_id, task_version, repeats, status, estimate_hash,
+        created_at, started_at) VALUES ('m', 't', 'v', 1, 'completed', 'h', 'x', 'x');
+      INSERT INTO arena_runs (id, match_id, task_id, task_version, recipe_id, recipe_version,
+        provider_account, provider_accounts, repeat_number, schedule_order, status, session_id)
+        VALUES ('r', 'm', 't', 'v', 'a', 1, 'codex', '["codex"]', 1, 0, 'finished', 'holt-0a0a0a0a');
+      INSERT INTO usage_events (ts, provider, model, session_id, native_session_id, dedupe_id,
+        service_tier, input_tokens, output_tokens) VALUES
+        (1, 'codex', 'm', 'holt-0a0a0a0a', 'n', 'one', 'standard', 1, 1),
+        (2, 'codex', 'm', 'holt-0b0b0b0b', 'n', 'two', 'standard', 1, 1);
+    `);
+    expect(migrate(db).applied).toEqual(["0039_arena_measurement.sql"]);
+    expect(db.prepare("SELECT app FROM usage_events ORDER BY ts").pluck().all()).toEqual([
+      "arena",
+      null,
+    ]);
+    expect(db.prepare("SELECT * FROM arena_runs").get()).toMatchObject({
+      id: "r",
+      cases_passed: null,
+      lines_added: null,
+      refusals: 0,
+      has_evidence: 0,
+    });
   } finally {
     db.close();
   }
@@ -766,6 +807,7 @@ describe("the projects migration", () => {
         "0036_helpers.sql",
         "0037_chat_messages_read.sql",
         "0038_quota.sql",
+        "0039_arena_measurement.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

@@ -1,12 +1,14 @@
 {
   "schema_version": 1,
   "id": "m-mini-kv",
-  "title": "Append-only WAL key-value store with TTL, snapshots, and crash recovery",
+  "title": "Crash-safe key-value store",
+  "summary": "Build an embedded key-value store with checksummed WAL logs, TTL expiry, atomic snapshots, and crash recovery.",
   "tier": "M",
   "kind": "bulk-implementation",
   "time_limit_seconds": 900,
   "starting_point": "starting-point",
   "instructions": "instructions.md",
   "hidden_tests": "hidden-tests",
-  "check_command": ["node", "--test", "test/hidden/check.test.mjs"]
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 17
 }

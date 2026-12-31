@@ -30,6 +30,9 @@ ProtectSystem=strict
 # The broker only reads the CLI logins here; a run gets a home of its own.
 ProtectHome=tmpfs
 BindReadOnlyPaths=/home/agent
+# Codex's managed requirements in Arena, seen as the system's Codex configuration by this
+# service only: they are those of chats and also let Arena's sandbox stand in for Codex's.
+BindReadOnlyPaths=-/usr/local/lib/holt/arena/codex:/etc/codex
 ReadWritePaths=/srv/holt/arena /srv/holt/arena-logs
 InaccessiblePaths=/var/lib/holt /srv/agent
 # Workspaces and homes of the runs are here.

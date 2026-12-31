@@ -1,81 +1,87 @@
-/** `/arena/setups`: view configured setups and open any setup to edit as a new version. */
-import { Link } from "react-router-dom";
-import { describeRecipe, plural, type Catalog } from "./format.js";
+/** `/arena/setups`: the setups, and whether each can run now. */
+import type { PageProps } from "./ArenaPage.js";
+import { ArenaLink } from "./common.js";
+import { describeRecipe, formatDuration } from "./format.js";
+import { useReadiness } from "./NewMatch.js";
 
-export function SetupsPage({ catalog }: { catalog: Catalog }) {
+export function SetupsPage({ catalog, onUnauthorized }: PageProps) {
+  // No task is chosen here, so the first one stands for a short run.
+  const task = catalog.tasks?.[0];
+  const { reasonOf } = useReadiness(catalog.recipes, task?.id ?? "", [], onUnauthorized);
   const recipes = catalog.recipes ?? [];
   return (
-    <section aria-labelledby="arena-setups-heading">
-      <p>
-        <Link to="/arena" className="arena-back">
-          All matches
-        </Link>
-      </p>
-      <div className="arena-head">
-        <h1 id="arena-setups-heading" className="page-title">
-          Setups
-        </h1>
-        <Link to="/arena/setups/new" className="btn-link">
+    <div className="arena-stack">
+      <div className="arena-filter">
+        <p className="arena-lead">
+          A setup is a model, how hard it thinks, and any instructions, skills or helpers it gets.
+        </p>
+        <ArenaLink to="/arena/setups/new" className="btn-secondary">
           Add a setup
-        </Link>
+        </ArenaLink>
       </div>
-      {catalog.recipes === null ? (
-        <div className="card">
-          <p>The list of setups could not be loaded. Reload the page to try again.</p>
-        </div>
-      ) : recipes.length === 0 ? (
-        <div className="card arena-empty">
-          <h2>No setups yet</h2>
-          <p>
-            A setup pairs a model, effort level, optional extra instructions, skill files, and
-            helper agents so you can compare it fairly across matches.
-          </p>
-          <Link to="/arena/setups/new" className="btn-link">
-            Add a setup
-          </Link>
-        </div>
+      {recipes.length === 0 ? (
+        <p>
+          {catalog.recipes === null
+            ? "The setups could not be loaded. Reload the page to try again."
+            : "There are no setups yet. Add two to compare them."}
+        </p>
       ) : (
-        <div className="row-list">
-          {recipes.map((recipe) => {
-            const details = describeRecipe(recipe, catalog.providers);
-            const parts = [
-              `v${recipe.version}`,
-              ...(details === undefined ? [] : [details]),
-              `${recipe.provider_account} account`,
-              ...(recipe.skill_files.length > 0
-                ? [plural(recipe.skill_files.length, "skill file")]
-                : []),
-            ];
-            return (
-              <article key={recipe.id} className="card session-row">
-                <div className="session-row-main">
-                  <h2 className="feed-card-title">
-                    <Link
-                      to={`/arena/setups/${encodeURIComponent(recipe.id)}`}
-                      className="session-row-link"
-                    >
-                      {recipe.name}
-                    </Link>
-                  </h2>
-                  <p className="item-row-meta">
-                    {parts.map((part) => (
-                      <span key={part} className="meta-part">
-                        {part}
+        <div className="arena-frame">
+          <table className="arena-table arena-table--setups">
+            <thead>
+              <tr>
+                <th scope="col">Setup</th>
+                <th scope="col">Can it run now?</th>
+                <th scope="col">
+                  <span className="visually-hidden">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {recipes.map((recipe) => {
+                const reason = reasonOf(`${recipe.id}@${recipe.version}`);
+                return (
+                  <tr key={recipe.id} className="arena-row-link">
+                    <th scope="row">
+                      <ArenaLink to={`/arena/setups/${recipe.id}`}>{recipe.name}</ArenaLink>
+                      <span className="arena-note">
+                        {[
+                          ...describeRecipe(recipe, catalog.providers),
+                          ...(recipe.version > 1 ? [`version ${recipe.version}`] : []),
+                        ].join(" · ")}
                       </span>
-                    ))}
-                  </p>
-                </div>
-                <Link
-                  to={`/arena/setups/${encodeURIComponent(recipe.id)}`}
-                  className="btn-secondary"
-                >
-                  Edit
-                </Link>
-              </article>
-            );
-          })}
+                    </th>
+                    <td>
+                      {reason === undefined ? (
+                        <span className="arena-quiet">Not known</span>
+                      ) : (
+                        <span className="arena-ready" data-ready={reason === null}>
+                          {reason ?? "Ready"}
+                        </span>
+                      )}
+                    </td>
+                    <td className="arena-row-actions">
+                      <ArenaLink
+                        to={`/arena/setups/new?copy=${recipe.id}`}
+                        className="btn-secondary"
+                        aria-label={`Duplicate ${recipe.name}`}
+                      >
+                        Duplicate
+                      </ArenaLink>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
-    </section>
+      {recipes.length === 0 || task === undefined ? null : (
+        <p className="arena-note">
+          Checked for a run of up to {formatDuration(task.time_limit_seconds * 1000)}. A longer task
+          can need a newer sign-in. New match checks the task you choose.
+        </p>
+      )}
+    </div>
   );
 }

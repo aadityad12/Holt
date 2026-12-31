@@ -1,15 +1,43 @@
-/** The Arena pages: the same task given to two or more setups, and which did best. */
-import { useCallback } from "react";
-import { Link, Route, Routes } from "react-router-dom";
-import { ApiResponseError, fetchArenaRecipes, fetchArenaTasks, fetchChatModels } from "../api.js";
-import { LoadFailure, Loading, useLoad, type AuthProps } from "./common.js";
+/** The Arena pages: the same task given to several setups, how good each is and what it costs. */
+import type { ArenaMatchesResponse } from "@holt/shared";
+import { useCallback, useEffect, useRef } from "react";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
+import {
+  ApiResponseError,
+  fetchArenaMatches,
+  fetchArenaRecipes,
+  fetchArenaTasks,
+  fetchChatModels,
+} from "../api.js";
+import { LoadError } from "../components/LoadError.js";
+import {
+  ArenaLink,
+  isActive,
+  Loading,
+  refusalText,
+  useLoad,
+  type AuthProps,
+  type Loaded,
+} from "./common.js";
 import type { Catalog } from "./format.js";
 import { MatchPage } from "./MatchPage.js";
 import { NewMatch } from "./NewMatch.js";
-import { EditSetup, NewSetup } from "./NewSetup.js";
-import { Overview } from "./Overview.js";
+import { NewTask } from "./NewTask.js";
+import { ResultsPage } from "./ResultsPage.js";
+import { RunPage } from "./RunPage.js";
+import { EditSetup, NewSetup } from "./SetupEditor.js";
 import { SetupsPage } from "./SetupsPage.js";
+import { TaskPage, TasksPage } from "./TasksPage.js";
+import { VotePage } from "./VotePage.js";
 import "../styles/arena.css";
+
+/** What every Arena page has at hand. */
+export interface PageProps extends AuthProps {
+  catalog: Catalog;
+  matches: Loaded<ArenaMatchesResponse>;
+  /** After something was made, changed or deleted. */
+  reloadCatalog: () => void;
+}
 
 async function loadCatalog(options: {
   signal: AbortSignal;
@@ -29,70 +57,98 @@ async function loadCatalog(options: {
   };
 }
 
+/** A match that runs or stops changes by itself, and a waiting one may start by itself. */
+const isChanging = ({ matches, waiting = [] }: ArenaMatchesResponse) =>
+  waiting.length > 0 || matches.some(isActive);
+
 export function ArenaPage({ onUnauthorized }: AuthProps) {
+  const { pathname } = useLocation();
   const load = useCallback(
     (signal: AbortSignal) => loadCatalog({ signal, onUnauthorized }),
     [onUnauthorized],
   );
-  const { data: catalog, failure, reload, setData } = useLoad(load);
+  const { data: catalog, failure, reload: reloadCatalog } = useLoad(load);
+  const loadMatches = useCallback(
+    (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
+    [onUnauthorized],
+  );
+  const matches = useLoad(loadMatches, isChanging);
+  const { reload: reloadMatches } = matches;
+  const lastPath = useRef(pathname);
+  useEffect(() => {
+    if (lastPath.current !== pathname) reloadMatches();
+    lastPath.current = pathname;
+  }, [pathname, reloadMatches]);
 
+  const running = matches.data?.matches.find(isActive);
+  const isTab = /^\/arena(?:\/tasks|\/setups)?\/?$/.test(pathname);
   if (catalog === undefined) {
-    const absent = failure instanceof ApiResponseError && failure.status === 404;
+    const isAbsent = failure instanceof ApiResponseError && failure.status === 404;
     return (
-      <section className="arena-page" aria-labelledby="arena-loading">
-        <h1 id="arena-loading" className="page-title">
+      <section className="arena-page" aria-labelledby="arena-heading">
+        <h1 id="arena-heading" className="page-title">
           Arena
         </h1>
         {failure === undefined ? (
           <Loading>Loading Arena…</Loading>
-        ) : absent ? (
+        ) : isAbsent ? (
           <p className="page-lead">Arena is not available on this Holt.</p>
         ) : (
-          <LoadFailure failure={failure} fallback="Unable to load Arena." onRetry={reload} />
+          <LoadError
+            message={refusalText(failure, "Unable to load Arena.")}
+            onRetry={reloadCatalog}
+          />
         )}
       </section>
     );
   }
-  const props = { catalog, onUnauthorized };
+  const props: PageProps = { catalog, matches, reloadCatalog, onUnauthorized };
   return (
     <div className="arena-page">
+      {isTab ? (
+        <>
+          <div className="arena-head">
+            <h1 className="page-title">Arena</h1>
+            {running === undefined ? (
+              <ArenaLink to="/arena/new" className="btn-primary">
+                New match
+              </ArenaLink>
+            ) : (
+              <ArenaLink to={`/arena/${running.id}`} className="btn-primary">
+                Watch the match
+              </ArenaLink>
+            )}
+          </div>
+          <nav className="page-tabs" aria-label="Arena">
+            <NavLink to="/arena" end className="page-tab">
+              Results
+            </NavLink>
+            <NavLink to="/arena/tasks" className="page-tab">
+              Tasks
+            </NavLink>
+            <NavLink to="/arena/setups" className="page-tab">
+              Setups
+            </NavLink>
+          </nav>
+        </>
+      ) : null}
       <Routes>
-        <Route index element={<Overview {...props} />} />
+        <Route index element={<ResultsPage {...props} />} />
         <Route path="new" element={<NewMatch {...props} />} />
-        <Route path="setups" element={<SetupsPage catalog={catalog} />} />
-        <Route
-          path="setups/new"
-          element={
-            <NewSetup
-              {...props}
-              onAdded={(recipe) =>
-                setData({ ...catalog, recipes: [...(catalog.recipes ?? []), recipe] })
-              }
-            />
-          }
-        />
-        <Route
-          path="setups/:id"
-          element={
-            <EditSetup
-              {...props}
-              onUpdated={(recipe) =>
-                setData({
-                  ...catalog,
-                  recipes: (catalog.recipes ?? []).map((entry) =>
-                    entry.id === recipe.id ? recipe : entry,
-                  ),
-                })
-              }
-            />
-          }
-        />
+        <Route path="tasks" element={<TasksPage {...props} />} />
+        <Route path="tasks/new" element={<NewTask {...props} />} />
+        <Route path="tasks/:id" element={<TaskPage {...props} />} />
+        <Route path="setups" element={<SetupsPage {...props} />} />
+        <Route path="setups/new" element={<NewSetup {...props} />} />
+        <Route path="setups/:id" element={<EditSetup {...props} />} />
         <Route path=":id" element={<MatchPage {...props} />} />
+        <Route path=":id/runs/:runId" element={<RunPage {...props} />} />
+        <Route path=":id/vote" element={<VotePage {...props} />} />
         <Route
           path="*"
           element={
             <p>
-              Page not found. <Link to="/arena">All matches</Link>
+              Page not found. <ArenaLink to="/arena">Go to the results</ArenaLink>
             </p>
           }
         />

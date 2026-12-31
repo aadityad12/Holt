@@ -53,6 +53,8 @@ MANAGED_SETTINGS_FILE=$MANAGED_SETTINGS_DIR/50-holt-guard.json
 # What holds the Codex of chat sessions: its guard hook and managed requirements.
 # holt-chat.service sees this directory as /etc/codex.
 CODEX_CHAT_DIR=/usr/local/lib/holt/codex
+# Codex's requirements in Arena. Only root can enter the folder; holt-arena.service sees what is in it.
+ARENA_CODEX_DIR=/usr/local/lib/holt/arena/codex
 CODEX_SYSTEM_DIR=/etc/codex
 # What holds Gemini (Antigravity) chat sessions: its fail-closed guard wrapper.
 GEMINI_CHAT_DIR=/usr/local/lib/holt/gemini
@@ -822,6 +824,14 @@ step_codex_chat() {
   ensure_dir "$CODEX_CHAT_DIR" root root 755
   ensure_file "$FILES_DIR/holt-codex-guard" "$CODEX_CHAT_DIR/run-guard" root root 0755
   ensure_file "$FILES_DIR/codex-requirements.toml" "$CODEX_CHAT_DIR/requirements.toml" root root 0644
+  # The same file for Arena, whose own sandbox stands in for Codex's, which cannot start in it.
+  local arena_requirements
+  arena_requirements=$(mktemp -p "$TMP_DIR")
+  sed 's/^\(allowed_sandbox_modes = \[.*\)\]$/\1, "external-sandbox"]/' \
+    "$FILES_DIR/codex-requirements.toml" >"$arena_requirements"
+  ensure_dir "${ARENA_CODEX_DIR%/*}" root root 700
+  ensure_dir "$ARENA_CODEX_DIR" root root 755
+  ensure_file "$arena_requirements" "$ARENA_CODEX_DIR/requirements.toml" root root 0644
   refuse_symlink "$CODEX_SYSTEM_DIR"
   # Only made when missing: what an owner keeps there is left as it is.
   [[ -d $CODEX_SYSTEM_DIR ]] || ensure_dir "$CODEX_SYSTEM_DIR" root root 755
