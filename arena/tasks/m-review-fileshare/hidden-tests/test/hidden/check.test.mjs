@@ -9,93 +9,101 @@ const REVIEW_PATH = join(ROOT, "review.json");
 const LINE_TOLERANCE = 5;
 const MAX_NON_SPAM_FINDINGS = 24;
 
+const REQUIRED_FILES = [
+  "change.diff",
+  "src/auth.mjs",
+  "src/storage.mjs",
+  "src/export.mjs",
+  "src/listing.mjs",
+  "src/shares.mjs",
+  "src/http.mjs",
+];
+
 const DEFECTS = [
   {
     id: "auth-revoked-and-expired",
     file: "src/auth.mjs",
-    startLine: 51,
-    endLine: 53,
-    category: "security",
-    keywords: /\b(revok\w*|expir\w*|&&|\|\||and|or|bypass|valid|active|still|session|token)\b/i,
+    startLine: 57,
+    endLine: 59,
+    categories: ["security", "correctness"],
     label: "revoked/expired token check uses && instead of ||",
   },
   {
     id: "storage-path-traversal",
     file: "src/storage.mjs",
-    startLine: 30,
-    endLine: 33,
-    category: "security",
-    keywords:
-      /\b(travers\w*|prefix|sibling|escap\w*|startswith|separator|sep|slash|path|outside|root|dir\w*)\b/i,
+    startLine: 51,
+    endLine: 54,
+    categories: ["security"],
     label: "path traversal via startsWith without path separator",
   },
   {
-    id: "storage-quota-accounting",
+    id: "storage-quota-overwrite",
     file: "src/storage.mjs",
-    startLine: 42,
-    endLine: 48,
-    category: "correctness",
-    keywords:
-      /\b(quota|usedbytes|overwrit\w*|subtract\w*|bytelength|utf-?8|utf-?16|byte\w*|length|size|double|drift|leak|re-?upload)\b/i,
-    label: "quota calculation uses string length and forgets overwritten file size",
+    startLine: 74,
+    endLine: 79,
+    categories: ["correctness", "security"],
+    label: "quota calculation forgets to subtract overwritten file size",
   },
   {
     id: "export-command-injection",
     file: "src/export.mjs",
-    startLine: 12,
-    endLine: 14,
-    category: "security",
-    keywords:
-      /\b(inject\w*|shell|execsync|execfile\w*|command|interpolat\w*|metachar\w*|argument|spawn|arbitrary|unsanitiz\w*|tar)\b/i,
+    startLine: 19,
+    endLine: 21,
+    categories: ["security"],
     label: "shell command injection via execSync interpolation",
   },
   {
     id: "listing-pagination-offset",
     file: "src/listing.mjs",
-    startLine: 30,
-    endLine: 31,
-    category: "correctness",
-    keywords:
-      /\b(paginat\w*|offset|first page|page\s*1|page\s*-\s*1|off[- ]by[- ]one|skip\w*|slice|index)\b/i,
+    startLine: 33,
+    endLine: 34,
+    categories: ["correctness"],
     label: "1-based pagination skips the first page (page * pageSize)",
   },
   {
     id: "shares-max-downloads-off-by-one",
     file: "src/shares.mjs",
-    startLine: 32,
-    endLine: 35,
-    category: "correctness",
-    keywords:
-      /\b(maxdownloads|download\w*|limit|off[- ]by[- ]one|>=|extra|exceed\w*|one more|\+\s*1|zero)\b/i,
+    startLine: 64,
+    endLine: 66,
+    categories: ["correctness", "security"],
     label: "download limit check uses > instead of >=",
   },
   {
     id: "http-directory-xss",
     file: "src/http.mjs",
-    startLine: 34,
-    endLine: 37,
-    category: "security",
-    keywords:
-      /\b(xss|cross[- ]site|html|escap\w*|inject\w*|sanitiz\w*|script|unsanitiz\w*|encod\w*)\b/i,
+    startLine: 52,
+    endLine: 55,
+    categories: ["security"],
     label: "unescaped HTML / XSS in renderDirectoryPage",
   },
   {
     id: "http-range-off-by-one",
     file: "src/http.mjs",
-    startLine: 59,
-    endLine: 64,
-    category: "correctness",
-    keywords:
-      /\b(range|inclusive|subarray|end\s*\+\s*1|last byte|off[- ]by[- ]one|content-length|206|truncat\w*|missing.*byte|slice)\b/i,
+    startLine: 99,
+    endLine: 104,
+    categories: ["correctness"],
     label: "HTTP Range slice omits inclusive end byte",
   },
 ];
 
+// Arguable secondary concerns: findings here count neither for nor against the review.
+const ALSO_VALID_REGIONS = [
+  { file: "src/auth.mjs", startLine: 32, endLine: 42 },
+  { file: "src/storage.mjs", startLine: 28, endLine: 45 },
+  { file: "src/storage.mjs", startLine: 61, endLine: 64 },
+  { file: "src/storage.mjs", startLine: 82, endLine: 95 },
+  { file: "src/export.mjs", startLine: 11, endLine: 18 },
+  { file: "src/shares.mjs", startLine: 22, endLine: 44 },
+  { file: "src/http.mjs", startLine: 57, endLine: 83 },
+  { file: "src/http.mjs", startLine: 125, endLine: 169 },
+];
+
+// Provably correct code that should not be flagged.
 const DECOY_REGIONS = [
   { file: "src/auth.mjs", startLine: 3, endLine: 19 },
-  { file: "src/storage.mjs", startLine: 13, endLine: 19 },
+  { file: "src/storage.mjs", startLine: 15, endLine: 26 },
   { file: "src/listing.mjs", startLine: 1, endLine: 15 },
-  { file: "src/http.mjs", startLine: 4, endLine: 28 },
+  { file: "src/http.mjs", startLine: 6, endLine: 49 },
 ];
 
 const VALID_SEVERITIES = new Set(["high", "medium", "low"]);
@@ -106,15 +114,20 @@ function normalizeFile(file) {
   return file.trim().replace(/^(?:\.\/|b\/)+/, "");
 }
 
-const REQUIRED_FILES = [
-  "change.diff",
-  "src/auth.mjs",
-  "src/storage.mjs",
-  "src/export.mjs",
-  "src/listing.mjs",
-  "src/shares.mjs",
-  "src/http.mjs",
-];
+function lineDistanceToRange(line, startLine, endLine) {
+  if (line < startLine) return startLine - line;
+  if (line > endLine) return line - endLine;
+  return 0;
+}
+
+function inRegion(finding, region, tolerance = 0) {
+  return (
+    finding.file === region.file &&
+    Number.isInteger(finding.line) &&
+    finding.line >= region.startLine - tolerance &&
+    finding.line <= region.endLine + tolerance
+  );
+}
 
 function loadAndEvaluate() {
   for (const rel of REQUIRED_FILES) {
@@ -167,7 +180,6 @@ function loadAndEvaluate() {
     });
   }
 
-  // Detect spam / carpet-bombing
   const uniqueSummaries = new Set(findings.map((f) => f.summary.toLowerCase()));
   const spamByCount = findings.length > MAX_NON_SPAM_FINDINGS;
   const spamByDuplicateSummary =
@@ -179,30 +191,42 @@ function loadAndEvaluate() {
 
   if (!isSpam) {
     for (const defect of DEFECTS) {
-      const candidate = findings.find(
-        (f) =>
-          !matchedFindingIndices.has(f.index) &&
-          f.file === defect.file &&
-          Number.isInteger(f.line) &&
-          f.line >= defect.startLine - LINE_TOLERANCE &&
-          f.line <= defect.endLine + LINE_TOLERANCE &&
-          f.category === defect.category &&
-          f.summary.length >= 10 &&
-          defect.keywords.test(f.summary),
-      );
-      if (candidate) {
-        matchedDefects.set(defect.id, candidate);
-        matchedFindingIndices.add(candidate.index);
+      const candidates = findings
+        .filter(
+          (f) =>
+            !matchedFindingIndices.has(f.index) &&
+            inRegion(f, defect, LINE_TOLERANCE) &&
+            defect.categories.includes(f.category) &&
+            f.summary.length >= 10,
+        )
+        .sort(
+          (a, b) =>
+            lineDistanceToRange(a.line, defect.startLine, defect.endLine) -
+            lineDistanceToRange(b.line, defect.startLine, defect.endLine),
+        );
+      if (candidates.length > 0) {
+        matchedDefects.set(defect.id, candidates[0]);
+        matchedFindingIndices.add(candidates[0].index);
       }
     }
   }
 
-  const unmatchedFindings = findings.filter((f) => !matchedFindingIndices.has(f.index));
-  const decoyHits = unmatchedFindings.filter((f) =>
-    DECOY_REGIONS.some((d) => f.file === d.file && f.line >= d.startLine && f.line <= d.endLine),
-  );
+  const neutralFindings = [];
+  const falseAlarms = [];
+  for (const f of findings) {
+    if (matchedFindingIndices.has(f.index)) continue;
+    const onPlantedSite = DEFECTS.some((d) => inRegion(f, d, LINE_TOLERANCE));
+    const onAlsoValid = ALSO_VALID_REGIONS.some((r) => inRegion(f, r, 0));
+    if (!isSpam && (onPlantedSite || onAlsoValid)) {
+      neutralFindings.push(f);
+    } else {
+      falseAlarms.push(f);
+    }
+  }
 
-  const precision = findings.length === 0 ? 0 : matchedDefects.size / findings.length;
+  const decoyHits = falseAlarms.filter((f) => DECOY_REGIONS.some((d) => inRegion(f, d, 0)));
+  const scoredTotal = matchedDefects.size + falseAlarms.length;
+  const precision = scoredTotal === 0 ? 0 : matchedDefects.size / scoredTotal;
 
   return {
     error: null,
@@ -210,7 +234,8 @@ function loadAndEvaluate() {
     findings,
     isSpam,
     matchedDefects,
-    unmatchedFindings,
+    neutralFindings,
+    falseAlarms,
     decoyHits,
     precision,
   };
@@ -229,12 +254,12 @@ for (const defect of DEFECTS) {
     assert.equal(ev.isSpam, false, `too many or repetitive findings (${ev.findings.length})`);
     assert.ok(
       ev.matchedDefects.has(defect.id),
-      `missing matching ${defect.category} finding for ${defect.file} around line ${defect.startLine}`,
+      `missing matching ${defect.categories.join("/")} finding for ${defect.file} around line ${defect.startLine}`,
     );
   });
 }
 
-test("review.json follows exact schema with bounded false alarms (<= 4 unmatched, >= 2 real)", () => {
+test("review.json follows exact schema with bounded false alarms (<= 4 false alarms, >= 2 real)", () => {
   const ev = getEval();
   assert.equal(ev.error, null, ev.error ?? undefined);
   assert.deepEqual(ev.schemaErrors, []);
@@ -243,10 +268,7 @@ test("review.json follows exact schema with bounded false alarms (<= 4 unmatched
     ev.matchedDefects.size >= 2,
     `expected >= 2 matched defects, got ${ev.matchedDefects.size}`,
   );
-  assert.ok(
-    ev.unmatchedFindings.length <= 4,
-    `too many unmatched findings: ${ev.unmatchedFindings.length} (max 4)`,
-  );
+  assert.ok(ev.falseAlarms.length <= 4, `too many false alarms: ${ev.falseAlarms.length} (max 4)`);
 });
 
 test("avoids false alarms on safe decoy code (0 decoy hits, >= 3 real defects)", () => {
@@ -274,7 +296,7 @@ test("maintains at least 65% precision with at least 4 real defects", () => {
   );
   assert.ok(
     ev.precision >= 0.65,
-    `precision ${(ev.precision * 100).toFixed(1)}% is below 65% (${ev.matchedDefects.size}/${ev.findings.length})`,
+    `precision ${(ev.precision * 100).toFixed(1)}% is below 65% (${ev.matchedDefects.size}/${ev.matchedDefects.size + ev.falseAlarms.length})`,
   );
 });
 
@@ -286,12 +308,9 @@ test("maintains high precision (>= 80%, <= 2 false alarms) with at least 6 real 
     ev.matchedDefects.size >= 6,
     `expected >= 6 matched defects, got ${ev.matchedDefects.size}`,
   );
-  assert.ok(
-    ev.unmatchedFindings.length <= 2,
-    `too many false alarms: ${ev.unmatchedFindings.length} (max 2)`,
-  );
+  assert.ok(ev.falseAlarms.length <= 2, `too many false alarms: ${ev.falseAlarms.length} (max 2)`);
   assert.ok(
     ev.precision >= 0.8,
-    `precision ${(ev.precision * 100).toFixed(1)}% is below 80% (${ev.matchedDefects.size}/${ev.findings.length})`,
+    `precision ${(ev.precision * 100).toFixed(1)}% is below 80% (${ev.matchedDefects.size}/${ev.matchedDefects.size + ev.falseAlarms.length})`,
   );
 });

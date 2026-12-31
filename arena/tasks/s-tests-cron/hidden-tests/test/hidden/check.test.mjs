@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
-import { applyMutant, CLEAN_CRON_SHA256, MUTANTS } from "./mutants.mjs";
+import { applyMutant, CLEAN_CRON_SHA256, EQUIVALENT_VARIANTS, MUTANTS } from "./mutants.mjs";
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const MAX_CONCURRENCY = 4;
@@ -120,19 +120,36 @@ before(async () => {
   }
 
   tempRoot = mkdtempSync(join(tmpdir(), "arena-cron-mutants-"));
-  const cleanDir = join(tempRoot, "clean");
-  stageRunDir(cleanDir, cleanSource);
 
-  const cleanRun = await runSuite(cleanDir, testFiles);
-  if (
-    cleanRun.exitCode !== 0 ||
-    cleanRun.timedOut ||
-    cleanRun.tap.fail > 0 ||
-    cleanRun.tap.cancelled > 0 ||
-    cleanRun.tap.pass < 1
-  ) {
-    cleanError = `candidate test suite did not pass on clean src/cron.mjs (exit=${cleanRun.exitCode}, pass=${cleanRun.tap.pass}, fail=${cleanRun.tap.fail})`;
-    return;
+  // Run against clean implementation AND behaviorally equivalent source variants
+  const cleanTargets = [
+    { id: "clean", source: cleanSource },
+    ...EQUIVALENT_VARIANTS.map((variant) => ({
+      id: `variant-${variant.id}`,
+      source: variant.transform(cleanSource),
+    })),
+  ];
+
+  const cleanRuns = await Promise.all(
+    cleanTargets.map(async (target) => {
+      const dir = join(tempRoot, target.id);
+      stageRunDir(dir, target.source);
+      const res = await runSuite(dir, testFiles);
+      return { id: target.id, res };
+    }),
+  );
+
+  for (const { id, res } of cleanRuns) {
+    if (
+      res.exitCode !== 0 ||
+      res.timedOut ||
+      res.tap.fail > 0 ||
+      res.tap.cancelled > 0 ||
+      res.tap.pass < 1
+    ) {
+      cleanError = `candidate test suite did not pass on ${id} src/cron.mjs (exit=${res.exitCode}, pass=${res.tap.pass}, fail=${res.tap.fail})`;
+      return;
+    }
   }
 
   // Run all mutants with bounded concurrency

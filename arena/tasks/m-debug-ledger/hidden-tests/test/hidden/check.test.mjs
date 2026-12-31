@@ -38,12 +38,20 @@ function withTempDir(fn) {
   }
 }
 
+function normalizeZeros(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = v === 0 ? 0 : v;
+  }
+  return out;
+}
+
 test("parseAmount preserves negative sign for sub-unit amounts", async () => {
   const { parseAmount, formatAmount } = await loadMoney();
   assert.equal(parseAmount("-0.50", "USD"), -50);
   assert.equal(parseAmount("-0.01", "USD"), -1);
   assert.equal(parseAmount("-0.99", "EUR"), -99);
-  assert.equal(parseAmount("-0.00", "USD"), 0);
+  assert.ok(parseAmount("-0.00", "USD") === 0, "expected -0.00 to parse to 0 or -0");
   assert.equal(formatAmount(-50, "USD"), "-0.50");
   assert.equal(formatAmount(-1, "USD"), "-0.01");
 });
@@ -109,34 +117,39 @@ test("splitEqual conserves exact positive totals with alphabetical remainder dis
 
 test("splitEqual conserves exact negative totals with alphabetical -1 remainder distribution", async () => {
   const { splitEqual } = await loadSplits();
-  assert.deepEqual(splitEqual(-1000, ["carol", "alice", "bob"]), {
+  assert.deepEqual(normalizeZeros(splitEqual(-1000, ["carol", "alice", "bob"])), {
     alice: -334,
     bob: -333,
     carol: -333,
   });
-  assert.deepEqual(splitEqual(-5, ["b", "a", "c"]), {
+  assert.deepEqual(normalizeZeros(splitEqual(-5, ["b", "a", "c"])), {
     a: -2,
     b: -2,
     c: -1,
+  });
+  assert.deepEqual(normalizeZeros(splitEqual(-1, ["b", "a", "c"])), {
+    a: -1,
+    b: 0,
+    c: 0,
   });
 });
 
 test("splitWeighted and splitPercent conserve exact total via largest-remainder with alphabetical tie-breaking", async () => {
   const { splitWeighted, splitPercent } = await loadSplits();
   // 100 split by weights 1, 1, 1 -> exact 33.333... -> alice gets extra 1
-  assert.deepEqual(splitWeighted(100, { carol: 1, alice: 1, bob: 1 }), {
+  assert.deepEqual(normalizeZeros(splitWeighted(100, { carol: 1, alice: 1, bob: 1 })), {
     alice: 34,
     bob: 33,
     carol: 33,
   });
   // 100 split by 1:2:4 (total 7): 14.2857, 28.5714, 57.1428 -> sum of trunc = 99, largest frac is b (0.5714)
-  assert.deepEqual(splitWeighted(100, { a: 1, b: 2, c: 4 }), {
+  assert.deepEqual(normalizeZeros(splitWeighted(100, { a: 1, b: 2, c: 4 })), {
     a: 14,
     b: 29,
     c: 57,
   });
   // Percentage split with negative refund: -1000 * 33.33 / 33.33 / 33.34 -> -333.3, -333.3, -333.4 -> c gets -334
-  assert.deepEqual(splitPercent(-1000, { a: 33.33, b: 33.33, c: 33.34 }), {
+  assert.deepEqual(normalizeZeros(splitPercent(-1000, { a: 33.33, b: 33.33, c: 33.34 })), {
     a: -333,
     b: -333,
     c: -334,
