@@ -211,6 +211,7 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
         <div role="status">
           <h2>{lead}</h2>
         </div>
+        {difference === null ? null : <p className="arena-difference">{difference}</p>}
         {running ? (
           <>
             <progress
@@ -234,7 +235,6 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
             />
           </>
         ) : null}
-        {difference === null ? null : <p className="arena-difference">{difference}</p>}
       </div>
       <BrokenRuns taskId={task?.id} contenders={contenders} />
       {rows.length === 0 || (contenders.length === 1 && match.repeats === 1) ? null : (
