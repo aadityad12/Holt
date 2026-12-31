@@ -17,6 +17,7 @@ import {
   type ArenaRunVerdict,
   type ArenaSetupRef,
   type ArenaVote,
+  type ArenaVoteResponse,
   type LimitProvider,
   type LimitWindow,
 } from "@holt/shared";
@@ -268,28 +269,36 @@ function hasOtherUse(
   db: Db,
   kind: LimitProvider,
   run: ArenaRunRow,
-  beforeMs: number,
+  window: LimitWindow,
+  before: Reading,
   untilMs: number,
   kindOf: LimitKindOf,
 ): boolean {
-  // An Arena run that ended before this one began is no other use: its last events may be stamped
-  // a moment after the reading that already counts them.
+  const span = {
+    kind,
+    beforeMs: before.observed_at,
+    before: new Date(before.observed_at).toISOString(),
+    percent: before.used_percent,
+    start: run.started_at,
+    untilMs,
+    until: new Date(untilMs).toISOString(),
+    run: run.id,
+    session: run.session_id,
+  };
+  // The reading before counts all of an earlier Arena run that had ended by then, whose last
+  // events may be stamped a moment later, or whose own reading afterwards says the same.
+  const isCounted =
+    "r.ended_at <= @before OR " + `(r.ended_at <= @start AND r.limit_${window}_after IS @percent)`;
   const events = db
     .prepare(
-      "SELECT 1 FROM usage_events u WHERE provider = ? AND ts > ? AND ts <= ? " +
-        "AND session_id IS NOT ? AND NOT EXISTS (SELECT 1 FROM arena_runs r " +
-        "WHERE r.session_id = u.session_id AND r.ended_at <= ?) LIMIT 1",
+      "SELECT 1 FROM usage_events u WHERE provider = @kind AND ts > @beforeMs AND ts <= @untilMs " +
+        "AND session_id IS NOT @session AND NOT EXISTS (SELECT 1 FROM arena_runs r " +
+        `WHERE r.session_id = u.session_id AND (${isCounted})) LIMIT 1`,
     )
-    .get(kind, beforeMs, untilMs, run.session_id, run.started_at);
+    .get(span);
   if (events !== undefined) return true;
 
   // What ran meanwhile may have used it without a record yet.
-  const span = {
-    before: new Date(beforeMs).toISOString(),
-    start: run.started_at,
-    until: new Date(untilMs).toISOString(),
-    run: run.id,
-  };
   const accounts = db
     .prepare(
       "SELECT provider FROM agent_sessions WHERE started_at < @until " +
@@ -297,7 +306,7 @@ function hasOtherUse(
         "UNION SELECT provider FROM applier_runs WHERE started_at <= @until " +
         "AND (state = 'running' OR COALESCE(ended_at, started_at) > @before) " +
         "UNION SELECT account.value FROM arena_runs r, json_each(r.provider_accounts) account " +
-        "WHERE r.id <> @run AND r.started_at < @until AND (r.ended_at IS NULL OR r.ended_at > @start)",
+        `WHERE r.id <> @run AND r.started_at < @until AND (r.ended_at IS NULL OR NOT (${isCounted}))`,
     )
     .pluck()
     .all(span) as string[];
@@ -336,9 +345,6 @@ function limitDelta(
     )
     .get(kind, window, startMs) as Reading | undefined;
   if (before === undefined) return blank("missing_before_reading");
-  if (startMs - before.observed_at > MAX_LIMIT_READING_AGE_MS) {
-    return blank("stale_before_reading", before);
-  }
 
   // A reading taken while the run still worked does not know what the rest of it used.
   const lastUse = db
@@ -357,6 +363,10 @@ function limitDelta(
     )
     .get({ kind, window, lastUse: lastUse ?? endMs, before: before.observed_at }) as
     Reading | undefined;
+  if (startMs - before.observed_at > MAX_LIMIT_READING_AGE_MS) {
+    // The reading after it still tells the next run what this one had used.
+    return blank("stale_before_reading", before, after);
+  }
   if (after === undefined) return blank("missing_after_reading", before);
   if (after.observed_at - endMs > MAX_LIMIT_READING_AGE_MS) {
     return blank("stale_after_reading", before, after);
@@ -369,7 +379,7 @@ function limitDelta(
     return blank("window_reset", before, after);
   }
   const untilMs = Math.max(after.observed_at, endMs);
-  if (hasOtherUse(db, kind, run, before.observed_at, untilMs, kindOf)) {
+  if (hasOtherUse(db, kind, run, window, before, untilMs, kindOf)) {
     return blank("other_account_usage", before, after);
   }
   return {
@@ -639,7 +649,7 @@ export class ArenaStore {
         "SELECT * FROM arena_runs WHERE status IN ('finished', 'timed_out') " +
           "AND started_at IS NOT NULL AND ended_at IS NOT NULL " +
           "AND (ended_at > ? OR limit_5h_blank_reason IS NULL AND limit_5h_delta IS NULL) " +
-          `AND (${open("5h")} OR ${open("7d")})`,
+          `AND (${open("5h")} OR ${open("7d")}) ORDER BY ended_at`,
       )
       .all(new Date(nowMs - LATE_READING_MS).toISOString()) as ArenaRunRow[];
     for (const row of rows) {
@@ -689,10 +699,28 @@ export class ArenaStore {
       .run({ ...ballot, createdAt });
   }
 
-  castVote(id: string, vote: ArenaVote, votedAt: string): void {
+  /**
+   * Saves a vote and answers it. Whose results they were stays unsaid while either is in a pair
+   * still to be voted on, or a run is at work that could make one with it.
+   */
+  castVote(id: string, vote: ArenaVote, votedAt: string): ArenaVoteResponse {
     this.db
       .prepare("UPDATE arena_ballots SET vote = ?, voted_at = ? WHERE id = ? AND vote IS NULL")
       .run(vote, votedAt, id);
+    const { match_id, left_run_id, right_run_id } = this.getBallot(id)!;
+    const runs = this.listRuns({ match_id });
+    const open = openPairs(runs, this.ballots(match_id));
+    const isOneOfTheTwo = (run: ArenaRunRow) => run.id === left_run_id || run.id === right_run_id;
+    const repeat = runs.find(isOneOfTheTwo)?.repeat_number;
+    const isNamed =
+      !open.some((pair) => pair.some(isOneOfTheTwo)) &&
+      !runs.some((run) => run.repeat_number === repeat && verdictOf(run) === "active");
+    return {
+      vote,
+      left_run_id: isNamed ? left_run_id : null,
+      right_run_id: isNamed ? right_run_id : null,
+      remaining: open.length,
+    };
   }
 
   /** Removes a match with its runs and votes. The usage records of its runs stay. */

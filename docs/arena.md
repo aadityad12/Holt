@@ -109,7 +109,7 @@ Validation rules:
 - `check_command`: non-empty argument list (never run through a shell); `check_command[0]` must be a bare program name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`). A task without one is judged by votes only, and has no `hidden_tests` or `cases`.
 - `cases` (optional): how many top-level tests the check reports. The score is out of them, so the check must list them (`--test-reporter=tap`).
 - `source` (own tasks only): the commit the starting point is from, and how many of its files were left out.
-- No relative file path inside `hidden_tests` may collide with a file in `starting_point`.
+- No file inside `hidden_tests` may have the path of a file or folder in `starting_point`, or lie below one of its files.
 - Symlinks, special files (FIFOs, sockets, devices), and `.git` directories anywhere inside a task folder are refused.
 
 ### Deterministic task version hash
@@ -267,9 +267,9 @@ A match runs one task version with one or more recipe versions for `N` repeats (
 under `excluded`.
 
 **The score** of a run is the share of the task's `cases` that passed. A run whose check does
-not list its cases scores 1 or 0. A run out of time never passes, but scores what it finished.
-A check that says it passed with fewer passed cases than the task has counts as failed: code
-that ends the test program early must not pass.
+not list its cases scores 1 if it passed and 0 if not. A run out of time never passes: it scores
+the cases it finished, or 0 without a list. A check that says it passed with fewer passed cases
+than the task has counts as failed: code that ends the test program early must not pass.
 
 ### What a run leaves
 
@@ -297,7 +297,7 @@ With **Use quota up** turned on in Usage → Limits, a confirmed match can wait 
   - `missing_before_reading` / `missing_after_reading` — no reading before, or none after yet
   - `stale_before_reading` / `stale_after_reading` — the reading is too far from the run
   - `window_reset` — the subscription window reset between readings
-  - `other_account_usage` — a chat, a draft, an overlapping run or anything else used the same subscription between the readings. An Arena run that had ended before is no other use
+  - `other_account_usage` — a chat, a draft, an overlapping run or anything else used the same subscription between the readings. An earlier Arena run is no other use if it had ended by the reading before, or if the reading after its own last use still said the same
   - `multiple_accounts` — the recipe spans multiple provider accounts
   - `unsupported_provider` — the setup's tool has no tracked limit readings
   - `run_not_finished` — the run was cancelled, interrupted, or broke
@@ -310,7 +310,8 @@ once both have ended and left something. `GET /api/arena/matches/:id/ballot` giv
 only the two diffs and last messages, on random sides. It has no names, run ids, times or
 order. The same pair comes back on a reload until it is voted on, with
 `POST /api/arena/ballots/:id/vote` and `left`, `right` or `tie`. Only that answer says which
-runs they were. A pair is voted on once. What an agent wrote about itself is not removed.
+runs they were, and not while either of them is in a pair still to be voted on, or a run of the same
+repeat is still at work: then `left_run_id` and `right_run_id` are `null`. A pair is voted on once. What an agent wrote about itself is not removed.
 
 ### Results and statistical rules (`server/src/arena/results.ts`)
 
@@ -320,7 +321,13 @@ Pairwise comparisons reuse `server/src/eval/stats.ts`:
 
 - **Under 10 runs per setup:** `"too few to compare"`, and no setup is named as better.
 - **10 to 29 runs per setup:** `"inconclusive"`, and no setup is named as better.
-- **30 or more runs per setup:** `"difference found in this sample"` only for a metric whose 95% interval for the difference excludes zero (Newcombe-Wilson for the pass rate; percentile bootstrap of the means for the score and of the medians for the others). Otherwise `"inconclusive"`.
+- **30 or more runs per setup:** `"difference found in this sample"` only for a metric whose 95% interval for the difference excludes zero (see below). Otherwise `"inconclusive"`.
+
+The interval of a difference is put together from the 95% intervals of the two setups (Newcombe's
+method, also known as MOVER): Wilson for the pass rate, Student's t for the mean score, and for the
+medians of the others the two runs, by rank, that hold the median 95% of the time. That last one
+assumes nothing about how the values are spread. None of it draws at random, so the same runs always
+give the same answer, and at once.
 
 **Rankings** put setups in order over the tasks of one kind and tier, by the current version of
 each task. Every task weighs the same, however many runs it has. Rows only compare over the

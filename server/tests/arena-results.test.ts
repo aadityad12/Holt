@@ -134,6 +134,48 @@ describe("results per setup", () => {
     });
   });
 
+  it("score a run out of time by the verdict where the check lists no cases", async () => {
+    const { h, add } = harness({ "s-one": {} });
+    await add("s-one", {
+      a: [
+        { status: "timed_out", check_passed: true },
+        { status: "timed_out", check_passed: null },
+      ],
+    });
+    const [setup] = (await h.service.results()).groups[0]!.setups;
+    expect(setup).toMatchObject({
+      pass_rate: { n: 1, rate: 0 },
+      score: { n: 1, mean: 0, unknown_count: 1 },
+    });
+  });
+
+  it("are there at once for many setups with many runs", async () => {
+    const { h, add } = harness({ "s-one": {} });
+    const runs = (setup: number) =>
+      Array.from({ length: 50 }, (_, index) => ({
+        ...share((setup + index) % 5),
+        tokens: 1_000 + ((setup * 37 + index * 91) % 700),
+        duration_ms: 1_000 + ((setup * 53 + index * 71) % 900),
+        questions: index % 3,
+        stops: index % 2,
+      }));
+    await add(
+      "s-one",
+      Object.fromEntries(Array.from({ length: 16 }, (_, setup) => [`setup-${setup}`, runs(setup)])),
+    );
+    h.db
+      .prepare("UPDATE arena_runs SET limit_5h_delta = rowid % 7, limit_7d_delta = rowid % 3")
+      .run();
+    const before = performance.now();
+    const { groups } = await h.service.results();
+    // It takes well under 0.3 seconds; the rest is for a busy machine.
+    expect(performance.now() - before).toBeLessThan(2_000);
+    expect(groups[0]!.comparisons).toHaveLength((16 * 15) / 2);
+    expect(groups[0]!.comparisons[0]!.metrics.every(({ interval }) => interval !== null)).toBe(
+      true,
+    );
+  });
+
   it("only give blank reasons of the contract", async () => {
     const { h, add } = harness({ "s-one": {} });
     await add("s-one", { a: [{}] });

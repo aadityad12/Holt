@@ -1109,7 +1109,7 @@ export class ArenaService {
     if (ballot.vote !== null) {
       return refuse(409, "already_voted", "You voted on this pair already.");
     }
-    const { match_id, left_run_id, right_run_id } = ballot;
+    const { match_id } = ballot;
     const audited = this.audit({
       ...context,
       action: "arena.vote",
@@ -1118,12 +1118,8 @@ export class ArenaService {
       detail: { match_id },
     });
     if (!audited.ok) return AUDIT_UNAVAILABLE;
-    this.store.castVote(ballotId, vote, new Date(this.now()).toISOString());
-    const { length: remaining } = openPairs(
-      this.store.listRuns({ match_id }),
-      this.store.ballots(match_id),
-    );
-    return { ok: true, result: { vote, left_run_id, right_run_id, remaining } };
+    const at = new Date(this.now()).toISOString();
+    return { ok: true, result: this.store.castVote(ballotId, vote, at) };
   }
 
   // --- results -------------------------------------------------------------

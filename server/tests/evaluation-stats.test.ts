@@ -3,7 +3,10 @@ import {
   bootstrapMedianDifference,
   COMPARISON_VERDICT_LABELS,
   comparisonVerdict,
+  differenceInterval,
   intervalExcludesZero,
+  meanEstimate,
+  medianEstimate,
   MIN_COMPARISON_SAMPLES,
   MIN_DIFFERENCE_SAMPLES,
   multipleComparisonsNote,
@@ -33,6 +36,48 @@ describe("evaluation statistics", () => {
     expect(bootstrapMedianDifference([], right, 42)).toBeNull();
     expect(MIN_COMPARISON_SAMPLES).toBe(10);
     expect(MIN_DIFFERENCE_SAMPLES).toBe(30);
+  });
+
+  it("puts the median between two observations that hold it 95% of the time", () => {
+    const upTo = (n: number) => Array.from({ length: n }, (_, index) => n - index);
+    expect(medianEstimate(upTo(5))).toBeNull();
+    expect(medianEstimate(upTo(10))).toEqual({ value: 5.5, lower: 2, upper: 9 });
+    expect(medianEstimate(upTo(30))).toEqual({ value: 15.5, lower: 10, upper: 21 });
+    for (let n = 6; n <= 1_000; n += 1) {
+      // Each observation falls below the median with an even chance: too few of them do, or not.
+      const { lower: rank } = medianEstimate(upTo(n))!;
+      let chance = 0.5 ** n;
+      let missed = 0;
+      for (let below = 0; below < rank; below += 1) {
+        missed += 2 * chance;
+        chance *= (n - below) / (below + 1);
+      }
+      expect(missed, `of ${n}`).toBeLessThan(0.05);
+    }
+  });
+
+  it("puts the mean in the interval of Student's t", () => {
+    expect(meanEstimate([1])).toBeNull();
+    for (const [n, t] of [
+      [10, 2.2622],
+      [30, 2.0452],
+      [50, 2.0096],
+    ] as const) {
+      // Half zeros and half ones.
+      const { value, lower, upper } = meanEstimate(Array.from({ length: n }, (_, i) => i % 2))!;
+      const error = Math.sqrt(0.25 / (n - 1));
+      expect(value).toBe(0.5);
+      expect((upper - value) / error).toBeCloseTo(t, 2);
+      expect((value - lower) / error).toBeCloseTo(t, 2);
+    }
+  });
+
+  it("takes the interval of a difference from those of its two sides", () => {
+    const left = { value: 10, lower: 7, upper: 14 };
+    const right = { value: 20, lower: 17, upper: 32 };
+    // 10 - |(3, 4)| and 10 + |(12, 3)|.
+    expect(differenceInterval(left, right)).toEqual({ lower: 5, upper: 10 + Math.hypot(12, 3) });
+    expect(differenceInterval(left, left)).toEqual({ lower: -5, upper: 5 });
   });
 
   it("computes 95% Newcombe intervals for differences between two rates", () => {
