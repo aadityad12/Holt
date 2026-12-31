@@ -9,7 +9,6 @@ import type {
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { removeWaitingArenaMatch } from "../api.js";
-import { CheckIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";
 import { relativeTime } from "../relative-time.js";
 import {
@@ -51,6 +50,7 @@ import {
   TIERS,
   type Catalog,
 } from "./format.js";
+import { FirstSteps } from "./FirstSteps.js";
 import { ResultTable, USAGE } from "./ResultTable.js";
 import { TradeoffChart } from "./TradeoffChart.js";
 
@@ -460,70 +460,6 @@ function Results({
         )}
       </section>
     </>
-  );
-}
-
-/** Before the first match: what there is, and what is next. */
-function FirstSteps({ catalog }: { catalog: Catalog }) {
-  const setups = catalog.recipes?.length ?? 0;
-  const tasks = catalog.tasks?.length ?? 0;
-  const steps = [
-    {
-      isDone: setups >= 2,
-      title: "Two setups to compare",
-      text:
-        setups === 0
-          ? "A setup is a model, how hard it thinks, and any extra instructions."
-          : setups === 1
-            ? `You have one: ${catalog.recipes![0]!.name}.`
-            : `You have ${setups}.`,
-      to: "/arena/setups/new",
-      action: "Add a setup",
-    },
-    {
-      isDone: tasks > 0,
-      title: "A task with a known result",
-      text:
-        tasks === 0
-          ? "No tasks came with this Holt. Make one from your own work."
-          : `${plural(tasks, "task")} to choose from. You can add your own.`,
-      to: tasks === 0 ? "/arena/tasks/new" : "/arena/tasks",
-      action: tasks === 0 ? "Add a task" : "See the tasks",
-    },
-    {
-      isDone: false,
-      title: "Start a match",
-      text: "Each setup does the task alone, then tests it never saw check the result. You see the cost first.",
-      to: "/arena/new",
-      action: "Set up a match",
-    },
-  ];
-  const next = steps.findIndex(({ isDone }) => !isDone);
-  return (
-    <section aria-labelledby="arena-first">
-      <h2 id="arena-first" className="arena-section-title">
-        Find out which setup does your work best, and for how much
-      </h2>
-      <ol className="arena-steps">
-        {steps.map(({ isDone, title, text, to, action }, index) => (
-          <li key={title} data-done={isDone}>
-            <span className="arena-step-mark" aria-hidden="true">
-              {isDone ? <CheckIcon /> : index + 1}
-            </span>
-            <div>
-              <strong>
-                {title}
-                {isDone ? <span className="visually-hidden"> (done)</span> : null}
-              </strong>
-              <p className="arena-note">{text}</p>
-            </div>
-            <ArenaLink to={to} className={index === next ? "btn-primary" : "btn-secondary"}>
-              {action}
-            </ArenaLink>
-          </li>
-        ))}
-      </ol>
-    </section>
   );
 }
 

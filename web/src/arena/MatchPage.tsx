@@ -19,6 +19,7 @@ import {
   useMatch,
 } from "./common.js";
 import { Comparison } from "./Comparison.js";
+import { differenceOf } from "./difference.js";
 import {
   failureText,
   formatDollars,
@@ -150,6 +151,11 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
   const running = isRunning(match);
   const stopping = isStopping(match);
   const contenders = contendersOf(match, catalog.recipes);
+  // Only the latest version of a setup is known here, so an older one is not described.
+  const [one, two] = contenders.map(({ key }) =>
+    catalog.recipes?.find((recipe) => `${recipe.id}@${recipe.version}` === key),
+  );
+  const difference = contenders.length === 2 && one && two ? differenceOf(one, two) : null;
   const rows = contenders.filter(({ runs }) => runs > 0);
   const hasCases = match.runs.some((run) => run.cases_total !== null);
   const task = catalog.tasks?.find((entry) => entry.id === match.task_id);
@@ -229,7 +235,7 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
             />
           </>
         ) : null}
-        {/* “Only difference: …” goes here, from difference.ts. */}
+        {difference === null ? null : <p className="arena-difference">{difference}</p>}
       </div>
       <BrokenRuns taskId={task?.id} contenders={contenders} />
       {rows.length === 0 || (contenders.length === 1 && match.repeats === 1) ? null : (

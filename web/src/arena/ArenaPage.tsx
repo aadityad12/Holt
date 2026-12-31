@@ -34,8 +34,8 @@ import "../styles/arena.css";
 export interface PageProps extends AuthProps {
   catalog: Catalog;
   matches: Loaded<ArenaMatchesResponse>;
-  /** After something was made, changed or deleted. */
-  reloadCatalog: () => void;
+  /** After a task or setup was made, changed or deleted. */
+  updateCatalog: (change: Partial<Catalog>) => void;
 }
 
 async function loadCatalog(options: {
@@ -66,7 +66,7 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
     (signal: AbortSignal) => loadCatalog({ signal, onUnauthorized }),
     [onUnauthorized],
   );
-  const { data: catalog, failure, reload: reloadCatalog } = useLoad(load);
+  const { data: catalog, failure, reload: reloadCatalog, setData: setCatalog } = useLoad(load);
   const loadMatches = useCallback(
     (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
     [onUnauthorized],
@@ -101,7 +101,13 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
       </section>
     );
   }
-  const props: PageProps = { catalog, matches, reloadCatalog, onUnauthorized };
+  const props: PageProps = {
+    catalog,
+    matches,
+    updateCatalog: (change) => setCatalog({ ...catalog, ...change }),
+    onUnauthorized,
+  };
+  const isResults = /^\/arena\/?$/.test(pathname);
   return (
     <div className="arena-page">
       {isTab ? (
@@ -109,12 +115,15 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
           <div className="arena-head">
             <h1 className="page-title">Arena</h1>
             <div className="arena-actions">
-              {running === undefined || /^\/arena\/?$/.test(pathname) ? null : (
+              {running === undefined || isResults ? null : (
                 <ArenaLink to={`/arena/${running.id}`}>Match running</ArenaLink>
               )}
-              <ArenaLink to="/arena/new" className="btn-primary">
-                New match
-              </ArenaLink>
+              {/* Before the first match, the page below has it. */}
+              {isResults && matches.data?.matches.length === 0 ? null : (
+                <ArenaLink to="/arena/new" className="btn-primary">
+                  New match
+                </ArenaLink>
+              )}
             </div>
           </div>
           <nav className="page-tabs" aria-label="Arena">

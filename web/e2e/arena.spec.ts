@@ -173,8 +173,8 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("region", { name: "Waiting for spare quota" })).toBeVisible();
     await expectSafe(page, ["task", "setup"]);
     const pages: [string, string[]][] = [
-      ["/arena/tasks", ["task", "summary", "setup"]],
-      [`/arena/tasks/${tasks[0]!.id}`, ["task", "instructions", "file", "setup"]],
+      ["/arena/tasks", ["task", "summary"]],
+      [`/arena/tasks/${tasks[0]!.id}`, ["task", "instructions", "file"]],
       ["/arena/new?setup=opus-high&setup=sonnet-team", ["task", "summary", "setup", "reason"]],
       [`/arena/${played.id}`, ["task", "setup", "error", "path", "diff"]],
       [`/arena/${played.id}?tab=answer`, ["answer"]],
@@ -184,7 +184,7 @@ for (const theme of ["light", "dark"] as const) {
       [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step"]],
       [`/arena/${played.id}/runs/${first.id}?tab=answer`, ["answer"]],
       [`/arena/${played.id}/runs/${played.runs[1]!.id}`, ["failure"]],
-      ["/arena/setups", ["setup", "reason"]],
+      ["/arena/setups", ["setup"]],
       ["/arena/setups/opus-high", ["setup"]],
     ];
     for (const [path, markers] of pages) {
@@ -207,9 +207,9 @@ test("every Arena page fits a 360px phone", async ({ page }) => {
   for (const [path, landmark] of [
     ["/arena", "Matches"],
     ["/arena/tasks", "Arena"],
-    ["/arena/tasks/own-settings-page", "How it is checked"],
-    ["/arena/tasks/new", "New task from your own work"],
-    ["/arena/new?setup=opus-high&setup=codex", "For each setup"],
+    ["/arena/tasks/own-settings-page", "Instructions"],
+    ["/arena/tasks/new", "New task"],
+    ["/arena/new?setup=opus-high&vary=opus-high@1", "Estimate"],
     [`/arena/${RUNNING.id}`, "2 of 6 runs done."],
     [`/arena/${BROKEN.id}`, "Request log summary"],
     [`/arena/${FINISHED.id}?right=codex@1&run=2`, "Env file parser"],
@@ -218,7 +218,7 @@ test("every Arena page fits a 360px phone", async ({ page }) => {
       "Sonnet 5.6 with a reviewer, run 1 of 3",
     ],
     ["/arena/setups", "Arena"],
-    ["/arena/setups/sonnet-team", "Versions"],
+    ["/arena/setups/sonnet-team", "Sonnet 5.6 with a reviewer"],
   ] as const) {
     await page.goto(path);
     await expect(page.getByRole("heading", { name: landmark, exact: true })).toBeVisible();
@@ -236,11 +236,12 @@ test("a match starts from More, with the keyboard, after the estimate", async ({
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("link", { name: "Arena" }).click();
   await page.getByRole("link", { name: "New match" }).click();
+  await page.getByLabel("Task", { exact: true }).selectOption("s-env-template");
   await page.getByRole("checkbox", { name: /^Opus/ }).press("Space");
   await page.getByRole("checkbox", { name: /^Sonnet/ }).press("Space");
-  await expect(page.getByText("About $5.61")).toBeVisible();
+  await expect(page.getByText("About $1.87")).toBeVisible();
   expect(asked).not.toContain("POST /api/arena/matches");
-  await page.getByRole("button", { name: "Start 6 runs" }).press("Enter");
+  await page.getByRole("button", { name: "Start 2 runs" }).press("Enter");
   await expect(page).toHaveURL(new RegExp(`/arena/${RUNNING.id}$`));
   await expect(page.getByRole("progressbar", { name: "Runs finished" })).toBeVisible();
 });
