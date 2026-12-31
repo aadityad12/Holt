@@ -125,12 +125,13 @@ export function setupNames(
 export const modelLabel = (model: string, providers: Catalog["providers"]): string =>
   formatModelLabel(model, providers) ?? model;
 
+/** "High effort", or "Default effort" where none was chosen. */
+export const effortWords = (effort: ChatEffort | null | undefined): string =>
+  `${formatEffortLabel(effort).replace(/ effort$/, "")} effort`;
+
 /** "Opus 5.5, high effort": what a setup is called when the owner gives it no name. */
-export function autoSetupName(model: string, effort: ChatEffort | null | undefined): string {
-  return effort === null || effort === undefined
-    ? model
-    : `${model}, ${formatEffortLabel(effort).toLowerCase()} effort`;
-}
+export const autoSetupName = (model: string, effort: ChatEffort | null | undefined): string =>
+  `${model}, ${effortWords(effort).toLowerCase()}`;
 
 /** The folder names of a setup's skills. */
 export const skillNames = ({
@@ -142,7 +143,6 @@ export const skillNames = ({
 /** What a setup is made of beside its name: "Opus 5.5", "High effort", "review skill", "2 helpers". */
 export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string[] {
   const model = modelLabel(recipe.model, providers);
-  const effort = formatEffortLabel(recipe.effort);
   const [skill, ...others] = skillNames(recipe);
   const auto = autoSetupName(model, recipe.effort);
   // "Opus 5.5, high effort" says it, and "Opus 5.5, high effort + review" too.
@@ -150,12 +150,7 @@ export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["provi
     recipe.name.startsWith(auto) &&
     /^($| \+ | without |, other )/.test(recipe.name.slice(auto.length));
   return [
-    ...(isNamed
-      ? []
-      : [
-          model,
-          recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
-        ]),
+    ...(isNamed ? [] : [model, effortWords(recipe.effort)]),
     ...(recipe.prompt === undefined ? [] : ["Extra instructions"]),
     ...(skill === undefined
       ? []
@@ -169,8 +164,12 @@ export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["provi
 }
 
 /** A new match with this setup, and the form for one that differs from it. */
-export const variationPath = ({ id, version }: ArenaRecipeDto): string =>
-  `/arena/new?${new URLSearchParams({ setup: `${id}@${version}`, vary: `${id}@${version}` }).toString()}`;
+export const variationPath = ({ id, version }: ArenaRecipeDto, task?: string): string =>
+  `/arena/new?${new URLSearchParams({
+    ...(task === undefined ? {} : { task }),
+    setup: `${id}@${version}`,
+    vary: `${id}@${version}`,
+  }).toString()}`;
 
 /** The setups with one just saved, in the order Holt lists them. */
 export const withSetup = (recipes: Catalog["recipes"], saved: ArenaRecipeDto): Catalog["recipes"] =>

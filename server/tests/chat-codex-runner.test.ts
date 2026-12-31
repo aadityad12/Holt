@@ -26,7 +26,6 @@ interface CodexModule {
   HOOK_COMMAND: string;
   codexHomeProblem: (home: string) => string | undefined;
   requirementsProblem: (requirements: unknown, hooks: unknown, hook: string) => string | undefined;
-  readableCommand: (command: string) => string;
 }
 
 const { CODEX_TURN } = (await import(
@@ -36,8 +35,12 @@ const codex = (await import(
   pathToFileURL(join(AGENT_RUNNER, "chat-codex.mjs")).href
 )) as CodexModule;
 
+const { readableCommand } = (await import(
+  pathToFileURL(join(AGENT_RUNNER, "chat-common.mjs")).href
+)) as { readableCommand: (command: string) => string };
+
 const readable = (command: string) =>
-  codex.readableCommand(`/bin/bash -c '${command.replaceAll("'", `'"'"'`)}'`);
+  readableCommand(`/bin/bash -c '${command.replaceAll("'", `'"'"'`)}'`);
 
 const executable = (path: string, content: string) => {
   writeFileSync(path, content);
@@ -267,10 +270,18 @@ describe("the codex driver", () => {
         .map(({ type, name, input_summary: text }) => [type, name, text]);
     };
     const chat = await asked();
+    const refusal = vi.fn(() => "Not that.");
     expect(chat.filter(([type]) => type === "permission_request").length).toBeGreaterThan(3);
     expect(
-      await asked({ answer: "", questions: vi.fn(), stopped: vi.fn(), codexTurn: CODEX_TURN }),
+      await asked({
+        answer: "",
+        questions: vi.fn(),
+        stopped: vi.fn(),
+        codexTurn: CODEX_TURN,
+        refusal,
+      }),
     ).toEqual(chat);
+    expect(refusal).toHaveBeenCalledTimes(chat.filter(([, name]) => name === "Holt guard").length);
   });
 
   it.each([
@@ -659,8 +670,24 @@ describe("the codex driver", () => {
   });
 
   it("shows a shell command without its wrapper only when that is exact", () => {
-    expect(codex.readableCommand("/bin/bash -c 'ls -la'")).toBe("ls -la");
-    expect(codex.readableCommand("/bin/bash -c 'a'\\''b'")).toBe("/bin/bash -c 'a'\\''b'");
+    expect(readableCommand("/bin/bash -c 'ls -la'")).toBe("ls -la");
+    expect(readableCommand("/bin/bash -c 'a'\\''b'")).toBe("a'b");
+    // As Codex quotes a file that it writes with a heredoc.
+    expect(
+      readableCommand(`/bin/bash -lc "cat > a.mjs <<'EOF'\nif ("'!x) y = '"\\"\\$a\\\\n\\";\nEOF"`),
+    ).toBe(`cat > a.mjs <<'EOF'\nif (!x) y = "$a\\n";\nEOF`);
+    // What the outer shell would still fill in or run is left as it is.
+    for (const command of [
+      '/bin/bash -c "echo $(id)"',
+      '/bin/bash -c "echo `id`"',
+      '/bin/bash -c "echo $HOME"',
+      "/bin/bash -c ls; rm -rf x",
+      "/bin/bash -c ls extra",
+      "/bin/bash -c 'ls",
+      "/bin/bash -c ",
+      "/bin/bash -x -c ls",
+    ])
+      expect(readableCommand(command)).toBe(command);
   });
 });
 

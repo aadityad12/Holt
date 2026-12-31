@@ -332,8 +332,8 @@ export const ARENA_MAX_CHECK_OUTPUT_CHARS = 64_000;
 export const ARENA_MAX_STEPS = 400;
 
 /**
- * What a run left behind. All of it is text an agent wrote or caused: shown as plain text, never
- * as markup, with secrets taken out and long parts cut.
+ * What a run left behind. All of it is text an agent wrote or caused, with secrets taken out and
+ * long parts cut. The answer is shown as Markdown, the rest as plain text; HTML in either is text.
  */
 export const arenaRunEvidenceSchema = z.strictObject({
   run_id: z.string().min(1),

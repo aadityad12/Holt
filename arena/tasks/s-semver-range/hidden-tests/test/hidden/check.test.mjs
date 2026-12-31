@@ -232,6 +232,8 @@ test("CLI outputs highest matching version with exit 0 and reports no match with
 });
 
 test("CLI exits 2 on invalid range or fewer than 2 arguments", () => {
+  // A command that always fails has not checked anything.
+  assert.equal(runCli(["^1.0.0", "1.0.0"]).status, 0);
   assert.equal(runCli(["???", "1.0.0"]).status, 2);
   assert.equal(runCli(["^1.0.0"]).status, 2);
   assert.equal(runCli([]).status, 2);

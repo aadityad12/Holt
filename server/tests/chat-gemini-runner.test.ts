@@ -421,12 +421,12 @@ describe("agent-runner/chat-gemini.mjs", () => {
     expect(readFileSync(logPath, "utf8")).toContain('"text":"Use your best judgment."');
   });
 
-  it("tells an Arena agent once that nobody approves, however often it asks", async () => {
+  it("gives an Arena agent no further prompt after a refusal", async () => {
     const { driver, events, logPath } = await startDriver(makeTempDir(), {
       permission: "full",
       arena: { answer: "", questions: vi.fn(), stopped: vi.fn() },
     });
-    // The refusal makes this agent ask again, which would go on for ever.
+    // Another prompt would make this agent ask again, and its run go on for ever.
     const command = "cmd:sudo reboot";
     const answered = new Set<unknown>();
     driver.handle({ type: "user_message", text: command });
@@ -438,9 +438,9 @@ describe("agent-runner/chat-gemini.mjs", () => {
       }
       return events.some((e) => e.type === "result");
     });
-    expect(answered.size).toBe(2);
+    expect(answered.size).toBe(1);
     const prompts = readFileSync(logPath, "utf8").match(/"session\/prompt"/g);
-    expect(prompts).toHaveLength(2);
+    expect(prompts).toHaveLength(1);
   });
 
   it("reports a clear sign-in message on auth error", async () => {
@@ -701,6 +701,16 @@ describe("agent-runner/chat-gemini.mjs", () => {
     );
     expect(arrCall.kind).toBe("command");
     expect(arrCall.request.command).toBe("echo hi");
+    // Its list of steps does nothing. Only that exact call is one.
+    const kindOf = (name: string, rawInput: object) =>
+      gemini.classifyToolCall({ name, rawInput }, process.cwd()).kind;
+    const steps = [{ status: "pending", title: "Read the project" }];
+    expect(kindOf("update_steps", { steps })).toBe("plan");
+    expect(kindOf("update_steps", { steps, Path: "/etc/x" })).toBe("other");
+    expect(kindOf("update_steps", { steps, command: "ls" })).toBe("command");
+    expect(kindOf("new_tool", { steps })).toBe("other");
+    expect(kindOf("search_web", { query: "semver" })).toBe("web");
+    expect(kindOf("search_web", { query: "semver", Path: "/etc/x" })).toBe("other");
     const parsed = gemini.parseGeminiConfig(
       [{ id: "thought_level", category: "thought_level", currentValue: "HIGH", options: [] }],
       undefined,

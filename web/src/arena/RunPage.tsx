@@ -38,24 +38,26 @@ function Facts({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-const limitText = ({
-  before_percent: before,
-  after_percent: after,
-  delta_percent,
-  blank_reason,
-}: ArenaLimitDeltaDto): string =>
-  delta_percent === null
-    ? `Unknown: ${blankReason(blank_reason)}`
-    : before === null || after === null
-      ? formatPlan(delta_percent)
-      : `From ${formatPlan(before)} to ${formatPlan(after)}`;
+/** Empty without a reading. */
+const limitRow = (
+  name: string,
+  { before_percent: before, after_percent: after, delta_percent: share }: ArenaLimitDeltaDto,
+): [string, string][] =>
+  share === null
+    ? []
+    : [
+        [
+          name,
+          before === null || after === null
+            ? formatPlan(share)
+            : `${formatPlan(share)}, from ${formatPlan(before)} to ${formatPlan(after)}`,
+        ],
+      ];
 
 function Usage({ run }: { run: ArenaRunDto }) {
   const { usage, limit_5h, limit_7d } = run;
   const isRecorded = usage.usage_events > 0;
-  const share = ({ delta_percent }: ArenaLimitDeltaDto) =>
-    delta_percent === null ? "Unknown" : formatPlan(delta_percent);
-  const limits = [limitText(limit_5h), limitText(limit_7d)] as const;
+  const limits = [...limitRow("5-hour limit", limit_5h), ...limitRow("Weekly limit", limit_7d)];
   const events: [string, number][] = [
     ["Questions it asked", run.questions],
     ["Commands it was refused", run.refusals],
@@ -85,11 +87,15 @@ function Usage({ run }: { run: ArenaRunDto }) {
                 ? "Unknown: Holt has no price for this model"
                 : `${formatDollars(usage.cost_usd)}${usage.unpriced_events > 0 ? ", without parts that have no price" : ""}`,
           ],
-          ["5-hour limit", share(limit_5h)],
-          ["Weekly limit", share(limit_7d)],
+          ...limits,
           ...counts(false),
         ]}
       />
+      {limits.length > 0 ? null : (
+        <p className="arena-note">
+          Share of the plan not known: {blankReason(limit_5h.blank_reason)}.
+        </p>
+      )}
       {isRecorded ? (
         <Fold label="Token breakdown">
           <Facts
@@ -108,18 +114,6 @@ function Usage({ run }: { run: ArenaRunDto }) {
           <p className="arena-note">{DOLLARS_NOTE}</p>
         </Fold>
       ) : null}
-      <Fold label="Plan details">
-        <Facts
-          rows={
-            limits[0] === limits[1]
-              ? [["Both limits", limits[0]]]
-              : [
-                  ["5-hour limit", limits[0]],
-                  ["Weekly limit", limits[1]],
-                ]
-          }
-        />
-      </Fold>
       <Fold label="Run details">
         <Facts
           rows={[

@@ -1,5 +1,7 @@
 import type { ArenaMatchSummaryDto } from "@holt/shared";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -172,6 +174,22 @@ export function Loading({ children }: { children: ReactNode }) {
     <p className="arena-note" role="status">
       {children}
     </p>
+  );
+}
+
+/** With its own parser, which few pages of Arena need. */
+const SafeMarkdown = lazy(() =>
+  import("../components/SafeMarkdown.js").then((module) => ({ default: module.SafeMarkdown })),
+);
+
+/** Markdown as it reads. HTML in it is text, and an image is its description. */
+export function Paper({ children }: { children: string }) {
+  return (
+    <div className="arena-paper">
+      <Suspense fallback={<Loading>Loading…</Loading>}>
+        <SafeMarkdown showHtml>{children}</SafeMarkdown>
+      </Suspense>
+    </div>
   );
 }
 

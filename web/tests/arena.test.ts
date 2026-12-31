@@ -5,6 +5,8 @@ import {
   answerOf,
   answerOfGroup,
   contendersOf,
+  earlyLabel,
+  heldBackText,
   observed,
   rowsOfGroup,
   rowsOfRanking,
@@ -214,6 +216,56 @@ describe("what results say", () => {
     expect(opus).toMatchObject({ runs: 0, note });
   });
 
+  it("calls a match early until every setup with a result has ten runs", () => {
+    const label = (runs: number) => earlyLabel(contendersOf(many(95, 60, runs), RECIPES));
+    expect(label(9)).toEqual({
+      text: "Early result · 9 runs each",
+      why: "The same setup does better on one run and worse on the next. Holt compares setups from 10 runs each on a task, and can name a better one from 30.",
+    });
+    expect(label(10)).toBeUndefined();
+    const alone = match("6", [
+      run("opus-high", 1),
+      unfinished("codex", 1, { status: "failed", failure: "runner_error" }),
+    ]);
+    expect(earlyLabel(contendersOf(alone, RECIPES))).toBeUndefined();
+    expect(earlyLabel(contendersOf(UNCHECKED, RECIPES))).toBeUndefined();
+  });
+
+  it("says what went against a setup, and that it was held back only when it left no work", () => {
+    const refused = { refusals: 2, files_changed: 0, ...missed(1) };
+    const say = (...runs: ArenaRunDto[]) => {
+      const contenders = contendersOf(match("6", runs), RECIPES);
+      return [contenders[0]!.trouble, heldBackText(contenders)];
+    };
+    expect(say(run("codex", 1))).toEqual([undefined, ""]);
+    expect(say(run("codex", 1, { refusals: 1 }))).toEqual(["1 command refused", ""]);
+    expect(say(run("codex", 1, { files_changed: 0 }))).toEqual(["Changed no files", ""]);
+    expect(say(run("codex", 1, { files_changed: null }))).toEqual([undefined, ""]);
+    expect(
+      say(run("codex", 1, { ...refused, status: "timed_out" }), run("codex", 2, refused)),
+    ).toEqual([
+      "Ran out of time in 1 of 2 runs · 4 commands refused in 2 of 2 runs · changed no files in 2 of 2 runs",
+      "GPT-6.3 Astra was refused a command and changed no files, so this may not show what it can do.",
+    ]);
+    // One of its runs shows what it can do.
+    expect(say(run("codex", 1, refused), run("codex", 2))[1]).toBe("");
+    expect(say(run("codex", 1, refused), run("gemini", 1, refused))[1]).toBe(
+      "GPT-6.3 Astra and Gemini 3.5 Flash were refused a command and changed no files, so this may not show what they can do.",
+    );
+  });
+
+  it("counts the tests of a single run, and gives a share of several", () => {
+    const lead = (...runs: ArenaRunDto[]) =>
+      observed(contendersOf(match("6", runs), RECIPES), true);
+    expect(lead(run("opus-high", 1), run("codex", 1, missed(1)))).toBe(
+      "Opus 5.6 passed all 16 tests at $1.40 a run. GPT-6.3 Astra passed 1 of 16 tests at $0.92 a run.",
+    );
+    expect(lead(run("opus-high", 1), run("codex", 1), run("gemini", 1))).toBe(
+      "All 3 setups passed all 16 tests.",
+    );
+    expect(lead(run("opus-high", 1), run("opus-high", 2))).toMatch(/passed 100% of tests/);
+  });
+
   it("knows how many of the runs have each reading", () => {
     const [opus] = contendersOf(
       match("1", [run("opus-high", 1, { cost: 1 }), run("opus-high", 2, { cost: null })]),
@@ -334,6 +386,8 @@ describe("setups in words", () => {
     ]);
     const auto = { ...RECIPES[0]!, name: "Opus 5.6, high effort + review" };
     expect(describeRecipe(auto, MODELS.providers)).toEqual([]);
+    const usual = { ...RECIPES[0]!, name: "Opus 5.6, default effort", effort: null };
+    expect(describeRecipe(usual, MODELS.providers)).toEqual([]);
     // The name stayed when the effort was changed.
     expect(describeRecipe({ ...auto, effort: null }, MODELS.providers)).toEqual([
       "Opus 5.6",
@@ -405,9 +459,15 @@ describe("setups in words", () => {
     expect(but({ provider_account: "claude-work", helper_agents: [] })).toBe(
       "Differences: account and coder helper.",
     );
-    expect(
-      but({ tool: "codex", provider_account: "codex", model: "gpt-6.3-astra", effort: null }),
-    ).toMatch(/^Differences: model, effort/);
+    // Another tool is never the model alone.
+    const [opus, , codex] = RECIPES as [ArenaRecipeDto, ArenaRecipeDto, ArenaRecipeDto];
+    expect(differenceOf(opus, { ...codex, effort: opus.effort! })).toBe(
+      "Different tools and models.",
+    );
+    expect(differenceOf(opus, { ...codex, prompt: "x" })).toBe(
+      "Different tools and models. Also different: effort and extra instructions.",
+    );
+    expect(but({ model: "sonnet" })).toBe("Only difference: model.");
   });
 
   it("names a variation by what was changed, and never as another setup", () => {

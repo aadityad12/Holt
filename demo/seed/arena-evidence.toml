@@ -28,7 +28,7 @@ steps = [
   { at = 88, kind = "tool", text = "Edit src/semver.mjs" },
   { at = 141, kind = "tool", text = "Edit src/cli.mjs" },
   { at = 176, kind = "tool", text = "$ node --test\nok 1 - parses a plain version\nok 2 - picks the highest match\n# pass 2\n# fail 0" },
-  { at = 198, kind = "refused", text = "$ npm install semver\nThere is no network in this run." },
+  { at = 198, kind = "refused", text = "There is no network in this run.\n$ npm install semver" },
   { at = 231, kind = "text", text = "Checking the caret rule for 0.x by hand against the examples." },
 ]
 answer = """
@@ -262,3 +262,117 @@ diff --git a/src/ics/read.ts b/src/ics/read.ts
    return calendar;
  }
 """
+
+[[run]]
+id = "env-astra"
+cases = [
+  "parseEnv handles CRLF, blank lines, comment lines, and export prefix",
+  "parseEnv splits on first equals sign and trims key and unquoted whitespace",
+  "parseEnv strips unquoted inline comments only when preceded by space or tab",
+  "parseEnv parses single-quoted values literally with optional trailing comment",
+  "parseEnv parses double-quoted escape sequences and hash characters",
+  "parseEnv overwrites duplicate keys with the later valid definition",
+  "parseEnv reports malformed lines, invalid keys, unclosed quotes, bad escapes, and trailing junk",
+  "validateEnv handles strings, empty strings, optional omissions, defaults, and required errors",
+  "validateEnv parses signed safe integers and rejects floats, whitespace, junk, and unsafe integers",
+  "validateEnv enforces inclusive min and max integer bounds",
+  "validateEnv parses case-insensitive booleans and rejects other strings",
+  "validateEnv enforces exact enum matches",
+  "validateEnv reports unknown keys in strict mode and sorts all errors lexicographically",
+  "CLI prints sorted JSON with trailing newline and exits 0 on valid input",
+  "CLI writes errors to stderr and exits 1 on parse or validation failure",
+  "CLI exits 2 on bad flags, missing files, or invalid schema JSON",
+]
+failed = [
+  "parseEnv handles CRLF, blank lines, comment lines, and export prefix",
+  "parseEnv splits on first equals sign and trims key and unquoted whitespace",
+  "parseEnv strips unquoted inline comments only when preceded by space or tab",
+  "parseEnv parses single-quoted values literally with optional trailing comment",
+  "parseEnv parses double-quoted escape sequences and hash characters",
+  "parseEnv overwrites duplicate keys with the later valid definition",
+  "parseEnv reports malformed lines, invalid keys, unclosed quotes, bad escapes, and trailing junk",
+  "validateEnv handles strings, empty strings, optional omissions, defaults, and required errors",
+  "validateEnv parses signed safe integers and rejects floats, whitespace, junk, and unsafe integers",
+  "validateEnv enforces inclusive min and max integer bounds",
+  "validateEnv parses case-insensitive booleans and rejects other strings",
+  "validateEnv enforces exact enum matches",
+  "validateEnv reports unknown keys in strict mode and sorts all errors lexicographically",
+  "CLI prints sorted JSON with trailing newline and exits 0 on valid input",
+  "CLI writes errors to stderr and exits 1 on parse or validation failure",
+  "CLI exits 2 on bad flags, missing files, or invalid schema JSON",
+]
+steps = [
+  { at = 4, kind = "text", text = "I'll read the project and its tests, then write the parser, the validator and the command." },
+  { at = 7, kind = "tool", text = "$ cat src/env.mjs src/cli.mjs test/example.test.mjs package.json" },
+  { at = 36, kind = "refused", text = """
+This command writes files from a script Holt cannot read, so it was not run.
+$ cat > src/env.mjs <<'EOF'
+const KEY = /^[A-Z_][A-Z0-9_]*$/;
+
+export function parseEnv(text) {
+  const values = {};
+  const errors = [];
+  return { values, errors };
+}
+EOF""" },
+]
+answer = """
+The work is **not done**: the command that would have written the files was refused, so nothing in `src/` has changed.
+
+1. `src/env.mjs` still needs the parser and the validator.
+2. `src/cli.mjs` still ends with "Not implemented".
+"""
+diff = ""
+
+[[run]]
+id = "env-carbon"
+cases = [
+  "parseEnv handles CRLF, blank lines, comment lines, and export prefix",
+  "parseEnv splits on first equals sign and trims key and unquoted whitespace",
+  "parseEnv strips unquoted inline comments only when preceded by space or tab",
+  "parseEnv parses single-quoted values literally with optional trailing comment",
+  "parseEnv parses double-quoted escape sequences and hash characters",
+  "parseEnv overwrites duplicate keys with the later valid definition",
+  "parseEnv reports malformed lines, invalid keys, unclosed quotes, bad escapes, and trailing junk",
+  "validateEnv handles strings, empty strings, optional omissions, defaults, and required errors",
+  "validateEnv parses signed safe integers and rejects floats, whitespace, junk, and unsafe integers",
+  "validateEnv enforces inclusive min and max integer bounds",
+  "validateEnv parses case-insensitive booleans and rejects other strings",
+  "validateEnv enforces exact enum matches",
+  "validateEnv reports unknown keys in strict mode and sorts all errors lexicographically",
+  "CLI prints sorted JSON with trailing newline and exits 0 on valid input",
+  "CLI writes errors to stderr and exits 1 on parse or validation failure",
+  "CLI exits 2 on bad flags, missing files, or invalid schema JSON",
+]
+failed = [
+  "parseEnv handles CRLF, blank lines, comment lines, and export prefix",
+  "parseEnv splits on first equals sign and trims key and unquoted whitespace",
+  "parseEnv strips unquoted inline comments only when preceded by space or tab",
+  "parseEnv parses single-quoted values literally with optional trailing comment",
+  "parseEnv parses double-quoted escape sequences and hash characters",
+  "parseEnv overwrites duplicate keys with the later valid definition",
+  "parseEnv reports malformed lines, invalid keys, unclosed quotes, bad escapes, and trailing junk",
+  "validateEnv handles strings, empty strings, optional omissions, defaults, and required errors",
+  "validateEnv parses signed safe integers and rejects floats, whitespace, junk, and unsafe integers",
+  "validateEnv enforces inclusive min and max integer bounds",
+  "validateEnv parses case-insensitive booleans and rejects other strings",
+  "validateEnv enforces exact enum matches",
+  "validateEnv reports unknown keys in strict mode and sorts all errors lexicographically",
+  "CLI prints sorted JSON with trailing newline and exits 0 on valid input",
+  "CLI writes errors to stderr and exits 1 on parse or validation failure",
+  "CLI exits 2 on bad flags, missing files, or invalid schema JSON",
+]
+steps = [
+  { at = 11, kind = "tool", text = "Read package.json, src/env.mjs, src/cli.mjs, test/example.test.mjs" },
+  { at = 24, kind = "tool", text = """
+Plan:
+1. Read the project and its tests
+2. Write the parser
+3. Write the validator
+4. Write the command
+5. Try every example of the instructions
+6. Run the tests
+7. Check the exit codes""" },
+]
+answer = ""
+diff = ""

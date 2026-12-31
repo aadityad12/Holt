@@ -220,6 +220,24 @@ export function printed(command) {
   return temporary ? "/tmp/mktemp" : undefined;
 }
 
+/**
+ * `/bin/bash -c script` as the script, for the guard to judge and the owner to read. Only when
+ * the quoting can be undone exactly; anything else stays as Codex has it.
+ */
+export function readableCommand(command) {
+  const [start] = command.match(/^(?:\/usr)?(?:\/bin\/)?(?:bash|sh) -l?c (?=.)/s) ?? [];
+  if (start === undefined) return command;
+  // The parts of one word in which the outer shell fills nothing in.
+  const parts = /'([^']*)'|"((?:[^"\\$`]|\\["\\$`])*)"|\\([^\n])|([A-Za-z0-9_@%+=:,./-]+)/gy;
+  let read = start.length;
+  let script = "";
+  for (const [all, single, double, escaped, bare] of command.slice(read).matchAll(parts)) {
+    read += all.length;
+    script += single ?? double?.replace(/\\(.)/gs, "$1") ?? escaped ?? bare;
+  }
+  return read === command.length ? script : command;
+}
+
 /** The longest script that is read. A longer one is put to the owner. */
 export const MAX_SCRIPT = 30_000;
 

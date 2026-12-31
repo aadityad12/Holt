@@ -6,7 +6,11 @@ import { createCodexDriver } from "./chat-codex.mjs";
 import { createGeminiDriver } from "./chat-gemini.mjs";
 
 const ANSWER = "Use your best judgment and continue with the task as written.";
-const REFUSAL = "Arena does not approve permission requests.";
+/** What the guard adds for a chat. An agent that believes it here waits for nobody. */
+const OWNER_ONLY = /\. Ask the owner to do this; the agent may not\.$/;
+/** What the agent is told, whichever it is, so that it can go on in another way. */
+const refusal = (why) =>
+  `This was not done: ${why.replace(OWNER_ONLY, "")}. Nobody is here to approve it. Go on with the task in a way that is allowed.`;
 /**
  * Codex cannot start its sandbox inside Arena's, which stands in for it. It then asks about every
  * command (`untrusted`), so what may run is still decided by its driver. The requirements of chats
@@ -26,6 +30,9 @@ const MAIN_ARGUMENTS = ["command", "file_path", "notebook_path", "path", "patter
 
 const say = (type, text = "") =>
   process.stdout.write(`${JSON.stringify({ type, text: text.slice(0, MAX_TEXT) })}\n`);
+
+/** A refused call: why on the first line, then the call. */
+const refused = (why, call) => say("refused", `${why.trim().replace(/\s*\n\s*/g, " ")}\n${call}`);
 
 /** A tool call as one line: its name and the argument that says what it is about. */
 function described(name, summary) {
@@ -79,6 +86,7 @@ export async function runArena(request, cli = CLI) {
     arena: {
       answer: ANSWER,
       codexTurn: CODEX_TURN,
+      refusal,
       questions: (count) => {
         for (let i = 0; i < count; i += 1) say("question");
       },
@@ -94,18 +102,19 @@ export async function runArena(request, cli = CLI) {
         else say("tool", described(message.name, message.input_summary));
       }
       if (message.type === "tool_result" && guarded.has(message.id)) {
-        say("refused", `${guarded.get(message.id)}\n${message.output_summary}`);
+        refused(message.output_summary, guarded.get(message.id));
         guarded.delete(message.id);
       }
       if (message.type === "error") fail(message.message);
       if (message.type === "result") finish(true);
       if (message.type === "permission_request") {
-        say("refused", described(message.tool, message.input_summary));
+        const why = message.why ?? "it needs an approval";
+        refused(why, described(message.tool, message.input_summary));
         driver.handle({
           type: "permission_response",
           id: message.id,
           allow: false,
-          message: REFUSAL,
+          message: refusal(why),
         });
       }
     },

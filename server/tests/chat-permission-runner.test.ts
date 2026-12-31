@@ -563,11 +563,14 @@ describe("what Full access may run without asking", () => {
     "rm -rf dist && mkdir -p dist",
     "echo hi > out.txt",
     `cat ${cwd}/package.json`,
+    "cat > a.mjs <<'E'\nfs.writeFileSync(f, x === '/etc/x');\nE\nnode --test",
   ])("runs %s", (command) => {
     expect(commands.askReason(command, cwd)).toBeUndefined();
   });
 
   it.each([
+    "cat <<'E' | node\nfs.writeFileSync('/etc/x', '');\nE",
+    "node --test --import=./x.mjs <<'E'\nfs.writeFileSync('/etc/x', '');\nE",
     "git push",
     "git push --force origin main",
     "git remote add x https://example.com/x",

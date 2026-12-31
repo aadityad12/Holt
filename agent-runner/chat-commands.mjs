@@ -656,6 +656,14 @@ function interpreterReason(program, args, command, text, reading, inner) {
       return firstOf(args.slice(2), (word) => word[0] !== "-" && writeReason(word, reading));
     return programReason(args.slice(1), command, text, reading);
   }
+  // `node --test` finds its files by itself: the text around it is not what it runs.
+  if (
+    program === "node" &&
+    !command.heredoc &&
+    args.includes("--test") &&
+    args.every((word) => /^--test(?:-[a-z-]+(?:=[\w.,/*-]+)?)?$/.test(word))
+  )
+    return undefined;
   const script = args.findIndex((word) => !word.startsWith("-"));
   if (at !== -1 || command.heredoc || script === -1) {
     if (SHELLS.has(program)) return "it runs code that is not shown";

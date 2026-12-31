@@ -18,24 +18,22 @@ function Step({ title, note, children }: { title: string; note?: string; childre
 export function FirstSteps({ catalog: { tasks, recipes } }: { catalog: Catalog }) {
   if (tasks === null || recipes === null)
     return <p>The tasks or setups could not be loaded. Reload the page to try again.</p>;
-  const [only] = recipes;
-  if (only === undefined)
-    return (
-      <Step
-        title="Choose a model to start your first comparison"
-        note="A setup is a model, how hard it thinks, and any instructions or skills you give it."
-      >
-        <ArenaLink to="/arena/setups/new" className="btn-primary">
-          Create a setup
-        </ArenaLink>
-      </Step>
-    );
   if (tasks.length === 0)
     return (
       <Step title="Create a task from a project to get started">
         <ArenaLink to="/arena/tasks/new" className="btn-primary">
           New task
         </ArenaLink>
+      </Step>
+    );
+  const [only] = recipes;
+  if (only === undefined)
+    return (
+      <Step title="Choose a model to start your first comparison">
+        <ArenaLink to="/arena/new" className="btn-primary">
+          Choose a model
+        </ArenaLink>
+        <ArenaLink to="/arena/setups/new">New setup</ArenaLink>
       </Step>
     );
   return recipes.length === 1 ? (

@@ -1,11 +1,11 @@
-/** What a run did and left behind, shown as plain text: an agent wrote or caused all of it. */
+/** What a run did and left behind. An agent wrote or caused all of it: nothing in it is HTML. */
 import { arenaRunVerdict, type ArenaRunDto, type ArenaRunEvidenceDto } from "@holt/shared";
 import { useCallback, useMemo, useState } from "react";
 import { ApiResponseError, fetchArenaRunEvidence } from "../api.js";
 import { DiffView } from "../components/DiffView.js";
 import { CheckIcon, CrossIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";
-import { Fold, Loading, refusalText, useLoad, type Loaded } from "./common.js";
+import { Fold, Loading, Paper, refusalText, useLoad, type Loaded } from "./common.js";
 import {
   failureText,
   formatDollars,
@@ -100,7 +100,7 @@ export function splitDiff(diff: string): FileDiff[] {
     });
 }
 
-/** A diff with more lines than this starts as a list of its files. */
+/** With more lines than this, the first file starts closed like the others. */
 const MANY_LINES = 500;
 
 /** The changes, a part for each file. */
@@ -113,12 +113,18 @@ function Code({ evidence, run }: { evidence: ArenaRunEvidenceDto; run: ArenaRunD
     };
   }, [evidence.diff]);
   const changed = (run.lines_added ?? 0) + (run.lines_removed ?? 0);
-  if (files.length === 0)
+  if (files.length === 0) {
+    const isTold = run.files_changed === 0 && evidence.answer !== "";
     return (
-      <p className="arena-quiet">
-        {run.files_changed === 0 ? "No files changed." : "No saved changes."}
-      </p>
+      <>
+        <p className="arena-quiet">
+          {run.files_changed === 0 ? "No files changed." : "No saved changes."}
+          {isTold ? " Its last message:" : ""}
+        </p>
+        {isTold ? <Paper>{plainText(evidence.answer)}</Paper> : null}
+      </>
     );
+  }
   return (
     <div className="arena-code-view">
       {evidence.diff_cut ? (
@@ -131,7 +137,11 @@ function Code({ evidence, run }: { evidence: ArenaRunEvidenceDto; run: ArenaRunD
         </p>
       )}
       {files.map((file, index) => (
-        <ChangedFile key={index} file={file} startsOpen={Math.max(shown, changed) <= MANY_LINES} />
+        <ChangedFile
+          key={index}
+          file={file}
+          startsOpen={index === 0 && Math.max(shown, changed) <= MANY_LINES}
+        />
       ))}
     </div>
   );
@@ -244,11 +254,48 @@ function Steps({ evidence }: { evidence: ArenaRunEvidenceDto }) {
               {STEP_KINDS[step.kind] === null ? null : (
                 <span className="arena-step-kind">{STEP_KINDS[step.kind]}</span>
               )}
-              <PlainText text={step.text} isCode={step.kind !== "text"} />
+              {step.kind === "refused" ? (
+                <Refusal text={step.text} />
+              ) : (
+                <StepText text={step.text} isCode={step.kind !== "text"} />
+              )}
             </div>
           </li>
         ))}
       </ol>
+    </>
+  );
+}
+
+/** The reason is the first line of a refused step, and what it asked for is the rest. */
+function Refusal({ text }: { text: string }) {
+  const [reason = "", ...call] = text.split("\n");
+  return (
+    <>
+      <StepText text={reason} />
+      {call.length === 0 ? null : (
+        <Fold label="Show command">
+          <PlainText text={call.join("\n")} isCode />
+        </Fold>
+      )}
+    </>
+  );
+}
+
+const STEP_LINES = 6;
+const STEP_LETTERS = 600;
+
+/** The start of a long step, and all of it on request. */
+function StepText({ text, isCode = false }: { text: string; isCode?: boolean }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const start = text.split("\n", STEP_LINES).join("\n").slice(0, STEP_LETTERS);
+  if (start.length >= text.trimEnd().length) return <PlainText text={text} isCode={isCode} />;
+  return (
+    <>
+      {isOpen ? null : <PlainText text={`${start}…`} isCode={isCode} />}
+      <Fold label="Show all" onOpen={setIsOpen}>
+        <PlainText text={text} isCode={isCode} />
+      </Fold>
     </>
   );
 }
@@ -316,7 +363,7 @@ export function Evidence({
       ) : evidence.answer === "" ? (
         <p className="arena-quiet">It ended without a message.</p>
       ) : (
-        <PlainText text={evidence.answer} />
+        <Paper>{plainText(evidence.answer)}</Paper>
       )}
     </>
   );

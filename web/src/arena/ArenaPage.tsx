@@ -114,8 +114,9 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
               {running === undefined || isResults ? null : (
                 <ArenaLink to={`/arena/${running.id}`}>Match running</ArenaLink>
               )}
-              {/* Before the first match, the page below has it. */}
-              {isResults && matches.data?.matches.length === 0 ? null : (
+              {/* Before the first match, the page below has it. Without a setup, it leads nowhere. */}
+              {(isResults && matches.data?.matches.length === 0) ||
+              catalog.recipes?.length === 0 ? null : (
                 <ArenaLink to="/arena/new" className="btn-primary">
                   New match
                 </ArenaLink>
