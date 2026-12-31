@@ -649,7 +649,14 @@ export function querySessionUsage(
   sessionId: string,
   nowMs: number = Date.now(),
 ): UsageSessionResponse | undefined {
-  const exists = db.prepare("SELECT 1 FROM agent_sessions WHERE id = ?").get(sessionId);
+  // The usage of an Arena run outlives its match.
+  const exists = db
+    .prepare(
+      "SELECT 1 FROM agent_sessions WHERE id = @id UNION ALL " +
+        "SELECT 1 FROM arena_runs WHERE session_id = @id UNION ALL " +
+        "SELECT 1 FROM usage_events WHERE session_id = @id AND app = 'arena' LIMIT 1",
+    )
+    .get({ id: sessionId });
   if (exists === undefined) {
     return undefined;
   }

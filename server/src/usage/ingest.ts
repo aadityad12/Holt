@@ -457,12 +457,14 @@ export class UsageCollector {
         "updated_at = excluded.updated_at",
     );
 
+    const isArena =
+      db.prepare("SELECT 1 FROM arena_runs WHERE session_id = ?").get(sessionId) !== undefined;
     const deltas: UsageIngestEventDelta[] = [];
 
     let snapshots: LimitSnapshot[] = [];
     db.transaction(() => {
       for (const rec of output.records) {
-        const delta = upsertEvent(rec, sessionId);
+        const delta = upsertEvent(rec, sessionId, isArena ? "arena" : null);
         if (delta !== undefined) deltas.push(delta);
       }
       upsertCursor.run(

@@ -58,7 +58,7 @@ describe("Arena starter tasks", async () => {
 
       // 2. Untouched starting point FAILS the hidden tests
       await copyHiddenTests(task, untouchedWs);
-      const [cmd, ...args] = task.manifest.check_command;
+      const [cmd, ...args] = task.manifest.check_command!;
       const untouchedRun = spawnSync(cmd!, args, {
         cwd: untouchedWs,
         encoding: "utf8",

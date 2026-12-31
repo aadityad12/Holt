@@ -2,26 +2,34 @@
  * SQLite persistence, usage aggregation, and subscription limit attribution for Arena matches.
  */
 import {
+  arenaRunVerdict,
   LIMIT_RULES,
+  LIMIT_WINDOWS,
   type ArenaLimitBlankReason,
   type ArenaLimitDeltaDto,
   type ArenaMatchContenderSummaryDto,
   type ArenaMatchStatus,
   type ArenaMatchSummaryDto,
   type ArenaRunDto,
+  type ArenaRunPhase,
   type ArenaRunStatus,
   type ArenaRunUsageDto,
+  type ArenaRunVerdict,
   type ArenaSetupRef,
+  type ArenaVote,
   type LimitProvider,
   type LimitWindow,
 } from "@holt/shared";
 import type { Db } from "../db.js";
+import { mean } from "../eval/stats.js";
 import type { LimitSnapshot } from "../limits/store.js";
 import { priceForRecord, type PriceCatalog, type UsageCostInput } from "../usage/prices.js";
 import type { StoredRecipe } from "./recipes.js";
 
-/** Freshness bound for before/after limit snapshots around an Arena run. */
-export const MAX_LIMIT_READING_AGE_MS = LIMIT_RULES.maxUsageGapMs;
+/** How far from a run a limit reading may be and still say what the run used. */
+const MAX_LIMIT_READING_AGE_MS = LIMIT_RULES.maxUsageGapMs;
+/** How long after a run a reading that was taken in time may still be handed in. */
+const LATE_READING_MS = 24 * 3_600_000;
 
 export interface ArenaMatchRow {
   id: string;
@@ -51,10 +59,17 @@ export interface ArenaRunRow {
   session_id: string;
   check_passed: number | null;
   check_exit_code: number | null;
+  cases_passed: number | null;
+  cases_total: number | null;
+  files_changed: number | null;
+  lines_added: number | null;
+  lines_removed: number | null;
+  has_evidence: number;
   started_at: string | null;
   ended_at: string | null;
   duration_ms: number | null;
   questions: number;
+  refusals: number;
   stops: number;
   limit_5h_before: number | null;
   limit_5h_after: number | null;
@@ -74,6 +89,9 @@ export interface WaitingMatch {
   setups: ArenaSetupRef[];
   repeats: number;
   created_at: string;
+  /** The estimate the owner confirmed; null where it was unknown. */
+  total_tokens: number | null;
+  total_cost_usd: number | null;
 }
 
 export interface NewArenaRun {
@@ -90,33 +108,52 @@ export interface NewArenaRun {
   session_id: string;
 }
 
-export interface CompletedRunUpdate {
+export type EndedRun = Pick<
+  ArenaRunRow,
+  | "failure"
+  | "check_exit_code"
+  | "cases_passed"
+  | "cases_total"
+  | "files_changed"
+  | "lines_added"
+  | "lines_removed"
+  | "started_at"
+  | "duration_ms"
+  | "questions"
+  | "refusals"
+  | "stops"
+> & {
   status: "finished" | "timed_out" | "failed" | "cancelled" | "interrupted";
-  failure: string | null;
   check_passed: boolean | null;
-  check_exit_code: number | null;
-  started_at: string;
+  has_evidence: boolean;
   ended_at: string;
-  duration_ms: number;
-  questions: number;
-  stops: number;
-  limit_5h: ArenaLimitDeltaDto;
-  limit_7d: ArenaLimitDeltaDto;
+};
+
+export interface BallotRow {
+  id: string;
+  match_id: string;
+  left_run_id: string;
+  right_run_id: string;
+  vote: ArenaVote | null;
 }
 
-export interface RunLimitCapture {
-  provider: LimitProvider | null;
-  multipleAccounts: boolean;
-  before5h: LimitSnapshot | undefined;
-  before7d: LimitSnapshot | undefined;
-}
+/** The subscription a provider account spends from, if Holt reads its limits. */
+export type LimitKindOf = (account: string) => LimitProvider | undefined;
 
 interface UsageEventRow extends UsageCostInput {
   session_id: string;
 }
 
-const SNAPSHOT_COLUMNS =
-  "id, observed_at, provider, source, window, used_percent, resets_at, window_minutes, reset_inferred";
+export function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [item]);
+    else group.push(item);
+  }
+  return groups;
+}
 
 function roundUsd(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
@@ -153,331 +190,188 @@ export function recipeAccounts(recipe: StoredRecipe): string[] {
   return [...accounts].sort();
 }
 
-/** Maps a tool or account name to a tracked subscription limit provider, if any. */
-export function limitProviderOf(name: string): LimitProvider | null {
-  const lower = name.toLowerCase();
-  if (lower === "claude" || lower.startsWith("claude-") || lower.startsWith("claude_")) {
-    return "claude";
-  }
-  if (lower === "codex" || lower.startsWith("codex-") || lower.startsWith("codex_")) {
-    return "codex";
-  }
-  if (
-    lower === "gemini" ||
-    lower.startsWith("gemini-") ||
-    lower.startsWith("gemini_") ||
-    lower === "antigravity" ||
-    lower.startsWith("antigravity-") ||
-    lower === "agy"
-  ) {
-    return "gemini";
-  }
-  return null;
+/** The subscription by the name of a tool or account, for one that is no longer configured. */
+export function limitProviderOf(name: string): LimitProvider | undefined {
+  const tool = /^(claude|codex|gemini|antigravity|agy)(?:[-_]|$)/.exec(name.toLowerCase())?.[1];
+  return tool === "antigravity" || tool === "agy" ? "gemini" : (tool as LimitProvider | undefined);
 }
 
-/** Aggregates usage_events for one or more Arena session ids using the price catalog. */
+/** What a stored run counts as, by the rule the pages use too. */
+export function verdictOf(run: Pick<ArenaRunRow, "status" | "check_passed">): ArenaRunVerdict {
+  return arenaRunVerdict({
+    status: run.status,
+    check_passed: run.check_passed === null ? null : run.check_passed === 1,
+  });
+}
+
+/** Whether the setup did its work to an end, so that what it used and left says something. */
+export function isMeasured(run: Pick<ArenaRunRow, "status" | "check_passed">): boolean {
+  return ["passed", "failed", "ungraded"].includes(verdictOf(run));
+}
+
+/** The share of test cases a run passed; null when its check does not say. */
+export function caseShare({
+  cases_passed,
+  cases_total,
+}: Pick<ArenaRunRow, "cases_passed" | "cases_total">): number | null {
+  if (cases_passed === null || cases_total === null) return null;
+  return Math.min(cases_passed, cases_total) / cases_total;
+}
+
+const TOKEN_KEYS = [
+  "input_tokens",
+  "cache_read_tokens",
+  "cache_write_5m_tokens",
+  "cache_write_1h_tokens",
+  "output_tokens",
+  "reasoning_tokens",
+] as const;
+
+/** The usage_events of each of these Arena sessions, added up and priced by the catalog. */
 export function queryRunsUsage(
   db: Db,
   catalog: PriceCatalog,
   sessionIds: readonly string[],
 ): Map<string, ArenaRunUsageDto> {
-  const result = new Map<string, ArenaRunUsageDto>();
-  if (sessionIds.length === 0) return result;
-
-  const unique = [...new Set(sessionIds)];
-  const placeholders = unique.map(() => "?").join(", ");
+  const result = new Map(sessionIds.map((id) => [id, emptyRunUsage()]));
   const rows = db
     .prepare(
-      `SELECT session_id, ts, provider, model, service_tier, input_tokens, cache_read_tokens, ` +
-        `cache_write_5m_tokens, cache_write_1h_tokens, output_tokens, reasoning_tokens, ` +
-        `web_search_requests FROM usage_events WHERE session_id IN (${placeholders}) ORDER BY ts, id`,
+      `SELECT session_id, ts, provider, model, service_tier, web_search_requests, ` +
+        `${TOKEN_KEYS.join(", ")} FROM usage_events ` +
+        "WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY ts, id",
     )
-    .all(...unique) as UsageEventRow[];
-
-  const accumulators = new Map<
-    string,
-    {
-      events: number;
-      input: number;
-      cacheRead: number;
-      cacheWrite5m: number;
-      cacheWrite1h: number;
-      output: number;
-      reasoning: number;
-      webSearch: number;
-      knownCost: number;
-      unpriced: number;
-    }
-  >();
-
+    .all(JSON.stringify([...result.keys()])) as UsageEventRow[];
   for (const row of rows) {
-    let acc = accumulators.get(row.session_id);
-    if (acc === undefined) {
-      acc = {
-        events: 0,
-        input: 0,
-        cacheRead: 0,
-        cacheWrite5m: 0,
-        cacheWrite1h: 0,
-        output: 0,
-        reasoning: 0,
-        webSearch: 0,
-        knownCost: 0,
-        unpriced: 0,
-      };
-      accumulators.set(row.session_id, acc);
+    const usage = result.get(row.session_id)!;
+    usage.usage_events += 1;
+    usage.web_search_requests += row.web_search_requests;
+    for (const key of TOKEN_KEYS) {
+      usage[key] += row[key];
+      usage.total_tokens = (usage.total_tokens ?? 0) + row[key];
     }
-    acc.events += 1;
-    acc.input += row.input_tokens;
-    acc.cacheRead += row.cache_read_tokens;
-    acc.cacheWrite5m += row.cache_write_5m_tokens;
-    acc.cacheWrite1h += row.cache_write_1h_tokens;
-    acc.output += row.output_tokens;
-    acc.reasoning += row.reasoning_tokens;
-    acc.webSearch += row.web_search_requests;
-
-    const priced = priceForRecord(catalog, row);
-    if (priced.priceStatus === "known" && priced.costUsd !== null) {
-      acc.knownCost += priced.costUsd;
-    } else {
-      acc.unpriced += 1;
-    }
+    const { costUsd } = priceForRecord(catalog, row);
+    if (costUsd === null) usage.unpriced_events += 1;
+    else usage.cost_usd = (usage.cost_usd ?? 0) + costUsd;
   }
-
-  for (const sessionId of unique) {
-    const acc = accumulators.get(sessionId);
-    if (acc === undefined) {
-      result.set(sessionId, emptyRunUsage());
-      continue;
-    }
-    const totalTokens =
-      acc.input + acc.cacheRead + acc.cacheWrite5m + acc.cacheWrite1h + acc.output + acc.reasoning;
-    // Unknown price stays null (unknown), never 0.
-    const costUsd = acc.unpriced > 0 ? null : roundUsd(acc.knownCost);
-    result.set(sessionId, {
-      usage_events: acc.events,
-      total_tokens: totalTokens,
-      input_tokens: acc.input,
-      cache_read_tokens: acc.cacheRead,
-      cache_write_5m_tokens: acc.cacheWrite5m,
-      cache_write_1h_tokens: acc.cacheWrite1h,
-      output_tokens: acc.output,
-      reasoning_tokens: acc.reasoning,
-      web_search_requests: acc.webSearch,
-      cost_usd: costUsd,
-      unpriced_events: acc.unpriced,
-    });
+  for (const usage of result.values()) {
+    // An unknown price stays unknown, never 0.
+    if (usage.unpriced_events > 0) usage.cost_usd = null;
+    if (usage.cost_usd !== null) usage.cost_usd = roundUsd(usage.cost_usd);
   }
-
   return result;
 }
 
-function latestSnapshotAtOrBefore(
+type Reading = Pick<LimitSnapshot, "used_percent" | "resets_at" | "observed_at">;
+
+/** Whether anything but this run used the subscription from the reading before it to `untilMs`. */
+function hasOtherUse(
   db: Db,
-  provider: LimitProvider,
-  window: LimitWindow,
-  atMs: number,
-): LimitSnapshot | undefined {
-  return db
+  kind: LimitProvider,
+  run: ArenaRunRow,
+  beforeMs: number,
+  untilMs: number,
+  kindOf: LimitKindOf,
+): boolean {
+  // An Arena run that ended before this one began is no other use: its last events may be stamped
+  // a moment after the reading that already counts them.
+  const events = db
     .prepare(
-      `SELECT ${SNAPSHOT_COLUMNS} FROM limit_snapshots ` +
+      "SELECT 1 FROM usage_events u WHERE provider = ? AND ts > ? AND ts <= ? " +
+        "AND session_id IS NOT ? AND NOT EXISTS (SELECT 1 FROM arena_runs r " +
+        "WHERE r.session_id = u.session_id AND r.ended_at <= ?) LIMIT 1",
+    )
+    .get(kind, beforeMs, untilMs, run.session_id, run.started_at);
+  if (events !== undefined) return true;
+
+  // What ran meanwhile may have used it without a record yet.
+  const span = {
+    before: new Date(beforeMs).toISOString(),
+    start: run.started_at,
+    until: new Date(untilMs).toISOString(),
+    run: run.id,
+  };
+  const accounts = db
+    .prepare(
+      "SELECT provider FROM agent_sessions WHERE started_at < @until " +
+        "AND (ended_at IS NULL OR ended_at > @before) " +
+        "UNION SELECT provider FROM applier_runs WHERE started_at <= @until " +
+        "AND (state = 'running' OR COALESCE(ended_at, started_at) > @before) " +
+        "UNION SELECT account.value FROM arena_runs r, json_each(r.provider_accounts) account " +
+        "WHERE r.id <> @run AND r.started_at < @until AND (r.ended_at IS NULL OR r.ended_at > @start)",
+    )
+    .pluck()
+    .all(span) as string[];
+  return accounts.some((account) => kindOf(account) === kind);
+}
+
+/** How much of one window a finished run used, or why that cannot be said. */
+function limitDelta(
+  db: Db,
+  run: ArenaRunRow,
+  window: LimitWindow,
+  kindOf: LimitKindOf,
+): ArenaLimitDeltaDto {
+  const blank = (
+    blank_reason: ArenaLimitBlankReason,
+    before?: Reading,
+    after?: Reading,
+  ): ArenaLimitDeltaDto => ({
+    before_percent: before?.used_percent ?? null,
+    after_percent: after?.used_percent ?? null,
+    delta_percent: null,
+    blank_reason,
+  });
+  const accounts = JSON.parse(run.provider_accounts) as string[];
+  if (accounts.length > 1) return blank("multiple_accounts");
+  const kind = kindOf(accounts[0]!);
+  if (kind === undefined) return blank("unsupported_provider");
+
+  const startMs = Date.parse(run.started_at!);
+  const endMs = Date.parse(run.ended_at!);
+  const before = db
+    .prepare(
+      "SELECT used_percent, resets_at, observed_at FROM limit_snapshots " +
         "WHERE provider = ? AND window = ? AND observed_at <= ? " +
         "ORDER BY observed_at DESC, id DESC LIMIT 1",
     )
-    .get(provider, window, atMs) as LimitSnapshot | undefined;
-}
+    .get(kind, window, startMs) as Reading | undefined;
+  if (before === undefined) return blank("missing_before_reading");
+  if (startMs - before.observed_at > MAX_LIMIT_READING_AGE_MS) {
+    return blank("stale_before_reading", before);
+  }
 
-function latestSnapshotAfterBefore(
-  db: Db,
-  provider: LimitProvider,
-  window: LimitWindow,
-  before: LimitSnapshot,
-  runStartMs: number,
-): LimitSnapshot | undefined {
-  return db
+  // A reading taken while the run still worked does not know what the rest of it used.
+  const lastUse = db
+    .prepare("SELECT MAX(ts) FROM usage_events WHERE session_id = ?")
+    .pluck()
+    .get(run.session_id) as number | null;
+  const after = db
     .prepare(
-      `SELECT ${SNAPSHOT_COLUMNS} FROM limit_snapshots ` +
-        "WHERE provider = ? AND window = ? AND observed_at >= ? " +
-        "AND (observed_at > ? OR id > ?) " +
-        "ORDER BY observed_at DESC, id DESC LIMIT 1",
+      "SELECT used_percent, resets_at, observed_at FROM limit_snapshots " +
+        "WHERE provider = @kind AND window = @window AND observed_at >= @lastUse " +
+        "AND observed_at > @before " +
+        "UNION ALL SELECT s.used_percent, s.resets_at, r.observed_at FROM limit_repeats r " +
+        "JOIN limit_snapshots s ON s.id = r.snapshot_id " +
+        "WHERE r.provider = @kind AND r.window = @window AND r.observed_at >= @lastUse " +
+        "AND r.observed_at > @before ORDER BY observed_at LIMIT 1",
     )
-    .get(provider, window, runStartMs, before.observed_at, before.id) as LimitSnapshot | undefined;
-}
-
-function hasOtherActivityOnProvider(
-  db: Db,
-  provider: LimitProvider,
-  runId: string,
-  sessionId: string,
-  beforeObservedAtMs: number,
-  runStartMs: number,
-  windowStartMs: number,
-  windowEndMs: number,
-): boolean {
-  // 1. Any usage_events for this provider after the before snapshot from another session or source.
-  const otherUsage = db
-    .prepare(
-      "SELECT 1 FROM usage_events WHERE provider = ? AND ts > ? AND ts <= ? " +
-        "AND (session_id IS NULL OR session_id != ?) LIMIT 1",
-    )
-    .get(provider, beforeObservedAtMs, windowEndMs, sessionId);
-  if (otherUsage !== undefined) return true;
-
-  const startIso = new Date(windowStartMs).toISOString();
-  const runStartIso = new Date(runStartMs).toISOString();
-  const endIso = new Date(windowEndMs).toISOString();
-
-  // 2. Any Work agent session on the same provider overlapping the reading span (half-open).
-  const sessions = db
-    .prepare(
-      "SELECT provider FROM agent_sessions WHERE started_at < ? " +
-        "AND (ended_at IS NULL OR ended_at > ?)",
-    )
-    .all(endIso, startIso) as { provider: string }[];
-  if (sessions.some((row) => limitProviderOf(row.provider) === provider)) return true;
-
-  // 3. Any other Arena run using the same tracked limit provider active during this run's
-  // execution or after-reading window. Prior serial runs that ended before `runStartMs` only
-  // taint this run if they emitted usage_events after `beforeObservedAtMs` (checked in step 1).
-  const otherRuns = db
-    .prepare(
-      "SELECT provider_accounts FROM arena_runs WHERE id != ? AND started_at IS NOT NULL " +
-        "AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)",
-    )
-    .all(runId, endIso, runStartIso) as { provider_accounts: string }[];
-  for (const row of otherRuns) {
-    const accounts = JSON.parse(row.provider_accounts) as string[];
-    if (accounts.some((account) => limitProviderOf(account) === provider)) return true;
+    .get({ kind, window, lastUse: lastUse ?? endMs, before: before.observed_at }) as
+    Reading | undefined;
+  if (after === undefined) return blank("missing_after_reading", before);
+  if (after.observed_at - endMs > MAX_LIMIT_READING_AGE_MS) {
+    return blank("stale_after_reading", before, after);
   }
-
-  // 4. Any Applier run on the same provider that was active during the span.
-  const applierRuns = db
-    .prepare(
-      "SELECT provider FROM applier_runs WHERE state = 'running' " +
-        "OR (COALESCE(ended_at, started_at) > ? AND started_at <= ?)",
-    )
-    .all(new Date(beforeObservedAtMs).toISOString(), endIso) as { provider: string }[];
-  if (applierRuns.some((row) => limitProviderOf(row.provider) === provider)) return true;
-
-  return false;
-}
-
-/** Captures the latest before-run limit readings for a recipe right before execution starts. */
-export function captureBeforeLimits(
-  db: Db,
-  recipe: StoredRecipe,
-  runStartMs: number,
-): RunLimitCapture {
-  const accounts = recipeAccounts(recipe);
-  const provider = limitProviderOf(recipe.tool) ?? limitProviderOf(recipe.provider_account);
-  if (accounts.length > 1) {
-    return { provider, multipleAccounts: true, before5h: undefined, before7d: undefined };
-  }
-  if (provider === null) {
-    return { provider: null, multipleAccounts: false, before5h: undefined, before7d: undefined };
-  }
-  return {
-    provider,
-    multipleAccounts: false,
-    before5h: latestSnapshotAtOrBefore(db, provider, "5h", runStartMs),
-    before7d: latestSnapshotAtOrBefore(db, provider, "7d", runStartMs),
-  };
-}
-
-function resolveWindowDelta(
-  db: Db,
-  capture: RunLimitCapture,
-  window: LimitWindow,
-  before: LimitSnapshot | undefined,
-  runId: string,
-  sessionId: string,
-  runStartMs: number,
-  runEndMs: number,
-): ArenaLimitDeltaDto {
-  if (capture.multipleAccounts) {
-    return {
-      before_percent: null,
-      after_percent: null,
-      delta_percent: null,
-      blank_reason: "multiple_accounts",
-    };
-  }
-  if (capture.provider === null) {
-    return {
-      before_percent: null,
-      after_percent: null,
-      delta_percent: null,
-      blank_reason: "unsupported_provider",
-    };
-  }
-  if (before === undefined) {
-    return {
-      before_percent: null,
-      after_percent: null,
-      delta_percent: null,
-      blank_reason: "missing_before_reading",
-    };
-  }
-  if (runStartMs - before.observed_at > MAX_LIMIT_READING_AGE_MS) {
-    return {
-      before_percent: before.used_percent,
-      after_percent: null,
-      delta_percent: null,
-      blank_reason: "stale_before_reading",
-    };
-  }
-  const after = latestSnapshotAfterBefore(db, capture.provider, window, before, runStartMs);
-  if (after === undefined) {
-    return {
-      before_percent: before.used_percent,
-      after_percent: null,
-      delta_percent: null,
-      blank_reason: "missing_after_reading",
-    };
-  }
-  if (runEndMs - after.observed_at > MAX_LIMIT_READING_AGE_MS) {
-    return {
-      before_percent: before.used_percent,
-      after_percent: after.used_percent,
-      delta_percent: null,
-      blank_reason: "stale_after_reading",
-    };
-  }
-  const resetChanged =
+  if (
     Math.abs(after.resets_at - before.resets_at) > LIMIT_RULES.resetToleranceSeconds ||
     before.resets_at * 1_000 < after.observed_at ||
-    after.used_percent < before.used_percent;
-  if (resetChanged) {
-    return {
-      before_percent: before.used_percent,
-      after_percent: after.used_percent,
-      delta_percent: null,
-      blank_reason: "window_reset",
-    };
-  }
-
-  const spanStart = Math.min(before.observed_at, runStartMs);
-  const spanEnd = Math.max(after.observed_at, runEndMs);
-  if (
-    hasOtherActivityOnProvider(
-      db,
-      capture.provider,
-      runId,
-      sessionId,
-      before.observed_at,
-      runStartMs,
-      spanStart,
-      spanEnd,
-    )
+    after.used_percent < before.used_percent
   ) {
-    return {
-      before_percent: before.used_percent,
-      after_percent: after.used_percent,
-      delta_percent: null,
-      blank_reason: "other_account_usage",
-    };
+    return blank("window_reset", before, after);
   }
-
+  const untilMs = Math.max(after.observed_at, endMs);
+  if (hasOtherUse(db, kind, run, before.observed_at, untilMs, kindOf)) {
+    return blank("other_account_usage", before, after);
+  }
   return {
     before_percent: before.used_percent,
     after_percent: after.used_percent,
@@ -486,56 +380,11 @@ function resolveWindowDelta(
   };
 }
 
-/** Evaluates before/after percent-of-plan deltas for both 5h and 7d windows after a run ends. */
-export function resolveRunLimits(
-  db: Db,
-  capture: RunLimitCapture,
-  runId: string,
-  sessionId: string,
-  runStartMs: number,
-  runEndMs: number,
-  finished: boolean,
-): { limit_5h: ArenaLimitDeltaDto; limit_7d: ArenaLimitDeltaDto } {
-  if (!finished) {
-    const blank: ArenaLimitDeltaDto = {
-      before_percent: capture.before5h?.used_percent ?? null,
-      after_percent: null,
-      delta_percent: null,
-      blank_reason: "run_not_finished",
-    };
-    const blank7d: ArenaLimitDeltaDto = {
-      before_percent: capture.before7d?.used_percent ?? null,
-      after_percent: null,
-      delta_percent: null,
-      blank_reason: "run_not_finished",
-    };
-    return { limit_5h: blank, limit_7d: blank7d };
-  }
-  return {
-    limit_5h: resolveWindowDelta(
-      db,
-      capture,
-      "5h",
-      capture.before5h,
-      runId,
-      sessionId,
-      runStartMs,
-      runEndMs,
-    ),
-    limit_7d: resolveWindowDelta(
-      db,
-      capture,
-      "7d",
-      capture.before7d,
-      runId,
-      sessionId,
-      runStartMs,
-      runEndMs,
-    ),
-  };
-}
-
-export function runRowToDto(row: ArenaRunRow, usage: ArenaRunUsageDto): ArenaRunDto {
+export function runRowToDto(
+  row: ArenaRunRow,
+  usage: ArenaRunUsageDto,
+  phase: ArenaRunPhase | null = null,
+): ArenaRunDto {
   return {
     id: row.id,
     match_id: row.match_id,
@@ -549,13 +398,21 @@ export function runRowToDto(row: ArenaRunRow, usage: ArenaRunUsageDto): ArenaRun
     schedule_order: row.schedule_order,
     status: row.status,
     failure: row.failure,
+    phase,
     session_id: row.session_id,
     check_passed: row.check_passed === null ? null : row.check_passed === 1,
     check_exit_code: row.check_exit_code,
+    cases_passed: row.cases_passed,
+    cases_total: row.cases_total,
+    files_changed: row.files_changed,
+    lines_added: row.lines_added,
+    lines_removed: row.lines_removed,
+    has_evidence: row.has_evidence === 1,
     started_at: row.started_at,
     ended_at: row.ended_at,
     duration_ms: row.duration_ms,
     questions: row.questions,
+    refusals: row.refusals,
     stops: row.stops,
     usage,
     limit_5h: {
@@ -573,63 +430,68 @@ export function runRowToDto(row: ArenaRunRow, usage: ArenaRunUsageDto): ArenaRun
   };
 }
 
-type MatchRunSummaryInput = Pick<
-  ArenaRunRow,
-  "status" | "recipe_id" | "recipe_version" | "check_passed"
->;
+/**
+ * The pairs of a match that still need the owner's vote: runs of two setups with the same repeat
+ * number, both ended with something to look at.
+ */
+export function openPairs(
+  runs: readonly ArenaRunRow[],
+  ballots: readonly BallotRow[],
+): [ArenaRunRow, ArenaRunRow][] {
+  const key = (left: string, right: string) => [left, right].sort().join(" ");
+  const voted = new Set(
+    ballots
+      .filter((ballot) => ballot.vote !== null)
+      .map((ballot) => key(ballot.left_run_id, ballot.right_run_id)),
+  );
+  const shown = runs.filter((run) => run.has_evidence === 1 && isMeasured(run));
+  return shown.flatMap((run, index) =>
+    shown
+      .slice(index + 1)
+      .filter(
+        (other) =>
+          other.repeat_number === run.repeat_number &&
+          (other.recipe_id !== run.recipe_id || other.recipe_version !== run.recipe_version) &&
+          !voted.has(key(run.id, other.id)),
+      )
+      .map((other): [ArenaRunRow, ArenaRunRow] => [run, other]),
+  );
+}
 
 export function summarizeMatch(
   match: ArenaMatchRow,
-  runs: readonly MatchRunSummaryInput[],
+  runs: readonly ArenaRunRow[],
+  ballots: readonly BallotRow[],
+  nameOf: (recipeId: string, version: number) => string,
 ): ArenaMatchSummaryDto {
-  let completed = 0;
-  let running = 0;
-  let queued = 0;
-  let cancelled = 0;
-  let interrupted = 0;
-  const contenderMap = new Map<string, ArenaMatchContenderSummaryDto>();
-  for (const run of runs) {
-    if (run.status === "finished" || run.status === "timed_out" || run.status === "failed") {
-      completed += 1;
-    } else if (run.status === "running") {
-      running += 1;
-    } else if (run.status === "queued") {
-      queued += 1;
-    } else if (run.status === "cancelled") {
-      cancelled += 1;
-    } else if (run.status === "interrupted") {
-      interrupted += 1;
-    }
-    const key = `${run.recipe_id}\0${run.recipe_version}`;
-    let contender = contenderMap.get(key);
-    if (contender === undefined) {
-      contender = {
-        recipe_id: run.recipe_id,
-        recipe_version: run.recipe_version,
-        passed_runs: 0,
-        counted_runs: 0,
-        failed_runs: 0,
-      };
-      contenderMap.set(key, contender);
-    }
-    if (run.status === "finished" || run.status === "timed_out" || run.status === "failed") {
-      contender.counted_runs += 1;
-      if (run.status === "finished" && run.check_passed === 1) {
-        contender.passed_runs += 1;
-      } else if (run.status === "failed") {
-        contender.failed_runs += 1;
-      }
-    }
-  }
+  const bySetup = groupBy(runs, (run) => `${run.recipe_id}\0${run.recipe_version}`);
+  const contenders = [...bySetup.values()].map((own): ArenaMatchContenderSummaryDto => {
+    const [{ recipe_id, recipe_version }] = own as [ArenaRunRow];
+    const count = (...wanted: ArenaRunVerdict[]) =>
+      own.filter((run) => wanted.includes(verdictOf(run)));
+    const shares = count("passed", "failed").flatMap((run) => caseShare(run) ?? []);
+    return {
+      recipe_id,
+      recipe_version,
+      recipe_name: nameOf(recipe_id, recipe_version),
+      passed_runs: count("passed").length,
+      counted_runs: count("passed", "failed").length,
+      ungraded_runs: count("ungraded").length,
+      broken_runs: count("broken").length,
+      score: shares.length === 0 ? null : mean(shares),
+    };
+  });
+  const having = (status: ArenaRunStatus) => runs.filter((run) => run.status === status).length;
   return {
     ...match,
     total_runs: runs.length,
-    completed_runs: completed,
-    running_runs: running,
-    queued_runs: queued,
-    cancelled_runs: cancelled,
-    interrupted_runs: interrupted,
-    contenders: [...contenderMap.values()],
+    completed_runs: having("finished") + having("timed_out") + having("failed"),
+    running_runs: having("running"),
+    queued_runs: having("queued"),
+    cancelled_runs: having("cancelled"),
+    interrupted_runs: having("interrupted"),
+    contenders,
+    votes_open: openPairs(runs, ballots).length,
   };
 }
 
@@ -651,14 +513,15 @@ export class ArenaStore {
   addWaiting(match: WaitingMatch): void {
     this.db
       .prepare(
-        "INSERT INTO arena_waiting (id, task_id, task_version, setups, repeats, created_at) " +
-          "VALUES (@id, @task_id, @task_version, @setups, @repeats, @created_at)",
+        "INSERT INTO arena_waiting (id, task_id, task_version, setups, repeats, created_at, " +
+          "total_tokens, total_cost_usd) VALUES (@id, @task_id, @task_version, @setups, " +
+          "@repeats, @created_at, @total_tokens, @total_cost_usd)",
       )
       .run({ ...match, setups: JSON.stringify(match.setups) });
   }
 
   /** When the last run that spent from a subscription started, in ms; 0 for none. */
-  lastRunStart(kind: LimitProvider): number {
+  lastRunStart(kind: LimitProvider, kindOf: LimitKindOf): number {
     const rows = this.db
       .prepare(
         "SELECT provider_accounts, MAX(started_at) AS started_at FROM arena_runs " +
@@ -670,7 +533,7 @@ export class ArenaStore {
       ...rows
         .filter((row) =>
           (JSON.parse(row.provider_accounts) as string[]).some(
-            (account) => limitProviderOf(account) === kind,
+            (account) => kindOf(account) === kind,
           ),
         )
         .map((row) => Date.parse(row.started_at)),
@@ -713,33 +576,22 @@ export class ArenaStore {
       ArenaMatchRow | undefined;
   }
 
-  listMatches(): ArenaMatchSummaryDto[] {
-    const matches = this.db
+  listMatches(): ArenaMatchRow[] {
+    return this.db
       .prepare("SELECT * FROM arena_matches ORDER BY created_at DESC, id DESC")
       .all() as ArenaMatchRow[];
-    if (matches.length === 0) return [];
-    const runRows = this.db
-      .prepare(
-        "SELECT match_id, recipe_id, recipe_version, status, check_passed " +
-          "FROM arena_runs ORDER BY schedule_order ASC",
-      )
-      .all() as (MatchRunSummaryInput & { match_id: string })[];
-    const byMatch = new Map<string, MatchRunSummaryInput[]>();
-    for (const row of runRows) {
-      let list = byMatch.get(row.match_id);
-      if (list === undefined) {
-        list = [];
-        byMatch.set(row.match_id, list);
-      }
-      list.push(row);
-    }
-    return matches.map((match) => summarizeMatch(match, byMatch.get(match.id) ?? []));
   }
 
-  listRunsForMatch(matchId: string): ArenaRunRow[] {
+  listRuns(
+    filter: Partial<
+      Pick<ArenaRunRow, "match_id" | "task_id" | "task_version" | "recipe_id" | "recipe_version">
+    > = {},
+  ): ArenaRunRow[] {
+    const columns = Object.keys(filter);
+    const where = columns.map((column) => `${column} = @${column}`).join(" AND ") || "1";
     return this.db
-      .prepare("SELECT * FROM arena_runs WHERE match_id = ? ORDER BY schedule_order ASC")
-      .all(matchId) as ArenaRunRow[];
+      .prepare(`SELECT * FROM arena_runs WHERE ${where} ORDER BY match_id, schedule_order`)
+      .all(filter) as ArenaRunRow[];
   }
 
   markRunRunning(runId: string, startedAt: string): boolean {
@@ -751,38 +603,107 @@ export class ArenaStore {
     return result.changes > 0;
   }
 
-  completeRun(runId: string, update: CompletedRunUpdate): void {
+  completeRun(runId: string, ended: EndedRun): void {
     this.db
       .prepare(
         "UPDATE arena_runs SET status = @status, failure = @failure, check_passed = @check_passed, " +
-          "check_exit_code = @check_exit_code, started_at = @started_at, ended_at = @ended_at, " +
-          "duration_ms = @duration_ms, questions = @questions, stops = @stops, " +
-          "limit_5h_before = @limit_5h_before, limit_5h_after = @limit_5h_after, " +
-          "limit_5h_delta = @limit_5h_delta, limit_5h_blank_reason = @limit_5h_blank_reason, " +
-          "limit_7d_before = @limit_7d_before, limit_7d_after = @limit_7d_after, " +
-          "limit_7d_delta = @limit_7d_delta, limit_7d_blank_reason = @limit_7d_blank_reason " +
+          "check_exit_code = @check_exit_code, cases_passed = @cases_passed, " +
+          "cases_total = @cases_total, files_changed = @files_changed, " +
+          "lines_added = @lines_added, lines_removed = @lines_removed, " +
+          "has_evidence = @has_evidence, started_at = @started_at, ended_at = @ended_at, " +
+          "duration_ms = @duration_ms, questions = @questions, refusals = @refusals, " +
+          "stops = @stops, limit_5h_blank_reason = @blank, limit_7d_blank_reason = @blank " +
           "WHERE id = @id",
       )
       .run({
+        ...ended,
         id: runId,
-        status: update.status,
-        failure: update.failure,
-        check_passed: update.check_passed === null ? null : update.check_passed ? 1 : 0,
-        check_exit_code: update.check_exit_code,
-        started_at: update.started_at,
-        ended_at: update.ended_at,
-        duration_ms: update.duration_ms,
-        questions: update.questions,
-        stops: update.stops,
-        limit_5h_before: update.limit_5h.before_percent,
-        limit_5h_after: update.limit_5h.after_percent,
-        limit_5h_delta: update.limit_5h.delta_percent,
-        limit_5h_blank_reason: update.limit_5h.blank_reason,
-        limit_7d_before: update.limit_7d.before_percent,
-        limit_7d_after: update.limit_7d.after_percent,
-        limit_7d_delta: update.limit_7d.delta_percent,
-        limit_7d_blank_reason: update.limit_7d.blank_reason,
+        check_passed: ended.check_passed === null ? null : Number(ended.check_passed),
+        has_evidence: Number(ended.has_evidence),
+        // `measureLimits` fills in the others.
+        blank:
+          ended.status === "finished" || ended.status === "timed_out" ? null : "run_not_finished",
       });
+  }
+
+  /**
+   * Works out what part of the plan each ended run used, where that is still open. The reading
+   * after a run can arrive later than its end, so for a day this is asked whenever runs are read.
+   */
+  measureLimits(kindOf: LimitKindOf, nowMs: number): void {
+    const open = (window: LimitWindow) =>
+      `(limit_${window}_delta IS NULL AND ` +
+      `COALESCE(limit_${window}_blank_reason, 'missing_after_reading') = 'missing_after_reading')`;
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM arena_runs WHERE status IN ('finished', 'timed_out') " +
+          "AND started_at IS NOT NULL AND ended_at IS NOT NULL " +
+          "AND (ended_at > ? OR limit_5h_blank_reason IS NULL AND limit_5h_delta IS NULL) " +
+          `AND (${open("5h")} OR ${open("7d")})`,
+      )
+      .all(new Date(nowMs - LATE_READING_MS).toISOString()) as ArenaRunRow[];
+    for (const row of rows) {
+      for (const window of LIMIT_WINDOWS) {
+        const measured = limitDelta(this.db, row, window, kindOf);
+        const known = row[`limit_${window}_blank_reason`];
+        if (known !== null && known === measured.blank_reason) continue;
+        this.db
+          .prepare(
+            `UPDATE arena_runs SET limit_${window}_before = @before_percent, ` +
+              `limit_${window}_after = @after_percent, limit_${window}_delta = @delta_percent, ` +
+              `limit_${window}_blank_reason = @blank_reason WHERE id = @id AND ${open(window)}`,
+          )
+          .run({ ...measured, id: row.id });
+      }
+    }
+  }
+
+  /** The evidence of a run turned out to be gone. */
+  forgetEvidence(runId: string): void {
+    this.db.prepare("UPDATE arena_runs SET has_evidence = 0 WHERE id = ?").run(runId);
+  }
+
+  ballots(matchId?: string): BallotRow[] {
+    return this.db
+      .prepare(
+        "SELECT id, match_id, left_run_id, right_run_id, vote FROM arena_ballots " +
+          "WHERE @matchId IS NULL OR match_id = @matchId",
+      )
+      .all({ matchId: matchId ?? null }) as BallotRow[];
+  }
+
+  getBallot(id: string): BallotRow | undefined {
+    return this.db
+      .prepare(
+        "SELECT id, match_id, left_run_id, right_run_id, vote FROM arena_ballots WHERE id = ?",
+      )
+      .get(id) as BallotRow | undefined;
+  }
+
+  addBallot(ballot: Omit<BallotRow, "vote">, createdAt: string): void {
+    this.db
+      .prepare(
+        "INSERT INTO arena_ballots (id, match_id, left_run_id, right_run_id, created_at) " +
+          "VALUES (@id, @match_id, @left_run_id, @right_run_id, @createdAt)",
+      )
+      .run({ ...ballot, createdAt });
+  }
+
+  castVote(id: string, vote: ArenaVote, votedAt: string): void {
+    this.db
+      .prepare("UPDATE arena_ballots SET vote = ?, voted_at = ? WHERE id = ? AND vote IS NULL")
+      .run(vote, votedAt, id);
+  }
+
+  /** Removes a match with its runs and votes. The usage records of its runs stay. */
+  deleteMatch(id: string): void {
+    this.db
+      .transaction(() => {
+        this.db.prepare("DELETE FROM arena_ballots WHERE match_id = ?").run(id);
+        this.db.prepare("DELETE FROM arena_runs WHERE match_id = ?").run(id);
+        this.db.prepare("DELETE FROM arena_matches WHERE id = ?").run(id);
+      })
+      .immediate();
   }
 
   cancelMatch(matchId: string, endedAt: string): { cancelledRuns: number; completedRuns: number } {
@@ -846,38 +767,5 @@ export class ArenaStore {
         return { matches, runs };
       })
       .immediate();
-  }
-
-  /** Earlier finished runs of one exact (task_id, task_version, recipe_id, recipe_version) for estimates. */
-  listFinishedRunsForEstimate(
-    taskId: string,
-    taskVersion: string,
-    recipeId: string,
-    recipeVersion: number,
-  ): ArenaRunRow[] {
-    return this.db
-      .prepare(
-        "SELECT * FROM arena_runs WHERE task_id = ? AND task_version = ? " +
-          "AND recipe_id = ? AND recipe_version = ? AND status = 'finished' " +
-          "ORDER BY started_at ASC, id ASC",
-      )
-      .all(taskId, taskVersion, recipeId, recipeVersion) as ArenaRunRow[];
-  }
-
-  listAllRuns(filter: { taskId?: string; taskVersion?: string } = {}): ArenaRunRow[] {
-    const clauses: string[] = [];
-    const params: unknown[] = [];
-    if (filter.taskId !== undefined) {
-      clauses.push("task_id = ?");
-      params.push(filter.taskId);
-    }
-    if (filter.taskVersion !== undefined) {
-      clauses.push("task_version = ?");
-      params.push(filter.taskVersion);
-    }
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    return this.db
-      .prepare(`SELECT * FROM arena_runs ${where} ORDER BY task_id ASC, task_version ASC, id ASC`)
-      .all(...params) as ArenaRunRow[];
   }
 }

@@ -55,6 +55,7 @@ function createMinimalTask(
     schema_version: 1,
     id: "sample-task",
     title: "Sample task",
+    summary: "Add two numbers.",
     tier: "S",
     kind: "bulk-implementation",
     time_limit_seconds: 300,
@@ -187,7 +188,7 @@ describe("task folder loading and deterministic versioning", () => {
 
     // Invalid tier ("L" not yet in scope)
     const badTierDir = createMinimalTask(makeTempDir(), {
-      manifest: { tier: "L" },
+      manifest: { tier: "XL" },
     });
     await expect(loadArenaTask(badTierDir)).rejects.toThrowError(ArenaTaskError);
 

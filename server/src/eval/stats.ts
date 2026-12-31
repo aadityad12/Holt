@@ -30,11 +30,12 @@ export function quantile(sorted: readonly number[], fraction: number): number {
   return lower + (upper - lower) * (position - index);
 }
 
-/** Two-sided 95% percentile bootstrap interval for median(right) - median(left). */
-export function bootstrapMedianDifference(
+/** Two-sided 95% percentile bootstrap interval for statistic(right) - statistic(left). */
+function bootstrapDifference(
   left: readonly number[],
   right: readonly number[],
   seed: number,
+  statistic: (sample: number[]) => number,
 ): Interval | null {
   if (left.length === 0 || right.length === 0) return null;
   let state = seed >>> 0;
@@ -42,19 +43,41 @@ export function bootstrapMedianDifference(
     state = (Math.imul(1664525, state) + 1013904223) >>> 0;
     return state / 2 ** 32;
   };
-  const resampledMedian = (values: readonly number[]) => {
-    const sample = Array.from(
-      { length: values.length },
-      () => values[Math.floor(random() * values.length)]!,
+  const resampled = (values: readonly number[]) =>
+    statistic(
+      Array.from({ length: values.length }, () => values[Math.floor(random() * values.length)]!),
     );
-    sample.sort((a, b) => a - b);
-    return quantile(sample, 0.5);
-  };
-  const differences = Array.from(
-    { length: 2_000 },
-    () => resampledMedian(right) - resampledMedian(left),
-  ).sort((a, b) => a - b);
+  const differences = Array.from({ length: 2_000 }, () => resampled(right) - resampled(left)).sort(
+    (a, b) => a - b,
+  );
   return { lower: quantile(differences, 0.025), upper: quantile(differences, 0.975) };
+}
+
+export function median(values: readonly number[]): number {
+  return quantile(
+    [...values].sort((a, b) => a - b),
+    0.5,
+  );
+}
+
+export function mean(values: readonly number[]): number {
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+export function bootstrapMedianDifference(
+  left: readonly number[],
+  right: readonly number[],
+  seed: number,
+): Interval | null {
+  return bootstrapDifference(left, right, seed, median);
+}
+
+export function bootstrapMeanDifference(
+  left: readonly number[],
+  right: readonly number[],
+  seed: number,
+): Interval | null {
+  return bootstrapDifference(left, right, seed, mean);
 }
 
 /**

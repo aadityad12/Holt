@@ -38,6 +38,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/srv/holt/transcripts/`                     | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                                 |
 | `/var/lib/holt/archive/`                     | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                                    |
 | `/var/lib/holt/holt.db`                      | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                                        |
+| `/var/lib/holt/arena/`                       | `holt`       | `0700` | setups, your own tasks and what Arena runs left, see [Arena](arena.md)                                    |
 | `/var/lib/holt/backups/`                     | `holt`       | `0700` | `holt-admin backup` copies, `holt-<UTC time>.db` mode `0600`, the newest 7, see [Backups](#backups)       |
 | `/var/lib/holt/data-repo/`                   | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                                    |
 | `/var/lib/holt/dashboard-last-good.json`     | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                                         |
@@ -1302,6 +1303,8 @@ behind the first.
 `GET /api/usage/quota` has all of it. `PUT /api/usage/quota` takes the three numbers and
 `PUT /api/usage/quota/apps` the rule of one app. They are for the signed-in owner only.
 Migration 0033 has the tables `quota_settings`, `quota_apps` and `arena_waiting`.
+A match also stops waiting to start, as `changed`, when its tokens or cost have grown by
+more than a quarter since you confirmed it.
 
 ### Providers
 
@@ -2580,6 +2583,9 @@ so a request without a valid session answers `401`.
 | `quota.settings`, `quota.rule`                                  | `owner:<device>`                   | the rules of [Saving quota](#saving-quota) were changed; the target of a rule is the app                                                                                                                                       | `threshold_percent`, `leftover`, `leftover_hours`; `when_low`, `also` |
 | `quota.choice`                                                  | `system`                           | Holt chose the subscription of a job, let it wait, or let a chat go on into the reserve; the target is the run, item, match or chat                                                                                            | `app`, `outcome`, `provider`, `reason`, `readings`                    |
 | `arena.match_wait`, `arena.match_unwait`                        | `owner:<device>`                   | a match was put on the list that waits for left over quota, or taken off it                                                                                                                                                    | `task_id`, `task_version`, `setup_count`, `repeats`                   |
+| `arena.match_delete`                                            | `owner:<device>`                   | an ended match was deleted, with its runs and votes                                                                                                                                                                            | `run_count`                                                           |
+| `arena.vote`                                                    | `owner:<device>`                   | a vote on a pair of results; the target is the pair, and which one won is not in the row                                                                                                                                       | `match_id`                                                            |
+| `arena.task_create`, `arena.task_delete`                        | `owner:<device>`                   | an own Arena task was made from a project, or deleted                                                                                                                                                                          | `task_version`, `project_id`, `file_count`, `has_check`               |
 | `usage.ingest`                                                  | `device:<label>`                   | a `usage:push` device pushed usage (#36); never a record                                                                                                                                                                       | `device_label`, `inserted`, `updated`, `duplicate`, `rejected`        |
 
 The two dispatch rows have the item's key as `target` and the details `key`,

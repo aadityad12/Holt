@@ -65,6 +65,9 @@ Subcommands:
     file-list <dir>                 print the files of a clone as JSON, without
                                     those git ignores
     file-read <dir> <path>          print one file's text and version as JSON
+    commit-files <dir> <start>      print the files of one commit as JSON, with their
+                                    contents. Links and submodules are left out
+                                    and counted; no filter of the clone runs
     file-write <dir> <path> <version> <size>
                                     replace one existing file with <size> bytes of
                                     stdin, if it still has <version>
@@ -96,6 +99,7 @@ deletes a branch, cleans, or removes the clone.
 Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
 
+import base64
 import contextlib
 import ctypes
 import datetime
@@ -132,6 +136,7 @@ USAGE = (
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
     "agentctl changes <dir> <scope> [<file id> <view>] | "
     "agentctl file-list <dir> | agentctl file-read <dir> <path> | "
+    "agentctl commit-files <dir> <start> | "
     "agentctl file-write <dir> <path> <version> <size> | "
     "agentctl publish-record <dir> <owner/repo> <login> <branch> <head> | "
     "agentctl usage-read <id8> <cursor>"
@@ -336,9 +341,12 @@ def run_command(
     pass_fds: tuple[int, ...] = (),
     env: dict[str, str] | None = None,
     stdin_file=None,
+    stdout_file=None,
     preserve_newlines: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Runs one argument list, never through a shell, in the working folder.
+
+    Output that is not text goes to `stdout_file` as it is.
 
     A command that has to stop (the time limit, or SIGTERM sent to agentctl) is
     asked with SIGTERM first, so git removes a half-made clone. `env` replaces
@@ -350,7 +358,7 @@ def run_command(
         cwd=".",
         pass_fds=pass_fds,
         stdin=subprocess.DEVNULL if stdin_file is None else stdin_file,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.PIPE if stdout_file is None else stdout_file,
         stderr=subprocess.PIPE,
     )
     previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: process.terminate())
@@ -372,7 +380,7 @@ def run_command(
         text = data.decode("utf-8", "replace")
         return text if preserve_newlines else text.replace("\r\n", "\n").replace("\r", "\n")
 
-    return subprocess.CompletedProcess(argv, process.returncode, decode(out), decode(err))
+    return subprocess.CompletedProcess(argv, process.returncode, decode(out or b""), decode(err))
 
 
 def fail(message: str) -> int:
@@ -917,7 +925,8 @@ class Clone:
         self._porcelain = ""
 
     def run(
-        self, *args: str, accept: tuple[int, ...] = (0,), config: tuple[str, ...] = (), stdin_file=None
+        self, *args: str, accept: tuple[int, ...] = (0,), config: tuple[str, ...] = (), stdin_file=None,
+        stdout_file=None
     ) -> subprocess.CompletedProcess[str]:
         """`config` holds more `name=value` settings; `args` starts with the command."""
         argv = [
@@ -938,6 +947,7 @@ class Clone:
                 offline=True,
                 pass_fds=self.pinned,
                 **({} if stdin_file is None else {"stdin_file": stdin_file}),
+                **({} if stdout_file is None else {"stdout_file": stdout_file}),
                 **({"preserve_newlines": True} if self.preserve_newlines else {}),
             )
         if result.returncode not in accept:
@@ -2475,6 +2485,79 @@ def cmd_file_read(args: list[str], runner, root: str) -> int:
     return 0
 
 
+# --- one commit, as the start of an Arena task ---------------------------------
+
+MAX_COMMIT_FILES = 5000
+MAX_COMMIT_BYTES = 16 * 1024 * 1024
+COMMIT_START = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
+
+
+def read_commit(clone: Clone, start: str) -> dict:
+    """The files of the commit that `start` names. git reads its objects only: nothing is checked
+    out, so no hook, filter, conversion or attribute of the clone has a say."""
+    found = clone.run("rev-parse", "--verify", "--quiet", f"{start}^{{commit}}", accept=(0, 1, 128))
+    commit = found.stdout.strip()
+    if found.returncode != 0 or not OBJECT_ID.fullmatch(commit):
+        return {"state": "commit_missing"}
+    entries = []
+    skipped = 0
+    total = 0
+    for item in clone.run("ls-tree", "-r", "-l", "-z", "--full-tree", commit).stdout.split("\0"):
+        if not item:
+            continue
+        header, path = item.split("\t", 1)
+        mode, _, oid, size = header.split()
+        if mode not in ("100644", "100755", "100664"):
+            skipped += 1
+            continue
+        try:
+            change_path(path)
+        except Failure:
+            skipped += 1
+            continue
+        if not size.isdigit():
+            raise Failure("the clone lacks a file of that commit")
+        total += int(size)
+        entries.append((path, mode == "100755", oid, int(size)))
+        if total > MAX_COMMIT_BYTES or len(entries) > MAX_COMMIT_FILES:
+            return {"state": "too_large"}
+    files = []
+    with tempfile.TemporaryFile() as wanted, tempfile.TemporaryFile() as blobs:
+        wanted.write("".join(f"{oid}\n" for _, _, oid, _ in entries).encode())
+        wanted.seek(0)
+        clone.run("cat-file", "--batch", stdin_file=wanted, stdout_file=blobs)
+        blobs.seek(0)
+        for path, executable, oid, size in entries:
+            header = blobs.readline(200)
+            data = blobs.read(size)
+            if header != f"{oid} blob {size}\n".encode() or len(data) != size or blobs.read(1) != b"\n":
+                raise Failure("the clone lacks a file of that commit")
+            files.append(
+                {"path": path, "executable": executable, "data": base64.b64encode(data).decode()}
+            )
+    return {"state": "ok", "commit": commit, "files": files, "skipped": skipped}
+
+
+def cmd_commit_files(args: list[str], runner, root: str) -> int:
+    if len(args) != 2:
+        return fail("commit-files takes <dir> <start>")
+    if not COMMIT_START.fullmatch(args[1]) or not safe_switch_branch(args[1]):
+        return fail("bad branch, tag or commit name")
+    try:
+        with inspection_directory(root, args[0]) as (directory, clone_fd, git_fd, home):
+            git_dir = os.path.join(directory, ".git")
+            settings = read_settings(git_fd, git_dir)
+            with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+                clone = Clone(directory, clone_fd, shadow, pinned, home, runner, preserve_newlines=True)
+                answer = read_commit(clone, args[1])
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
+    print(json.dumps(answer))
+    return 0
+
+
 def cmd_file_write(args: list[str], runner, root: str) -> int:
     """Replaces one file, for the owner's editor. It must be there and have the given version,
     so nothing the agent wrote meanwhile is lost. No symlink is followed."""
@@ -3492,6 +3575,7 @@ COMMANDS = {
     "file-list": cmd_file_list,
     "file-read": cmd_file_read,
     "file-write": cmd_file_write,
+    "commit-files": cmd_commit_files,
     "publish-record": cmd_publish_record,
     "usage-read": cmd_usage_read,
     "usage-read-batch": cmd_usage_read_batch,

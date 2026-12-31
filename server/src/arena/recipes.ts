@@ -272,12 +272,52 @@ export function assertRecipeId(id: string): void {
   }
 }
 
+/**
+ * Why Arena can never run a setup, each with its field; empty when it can. Saving refuses these.
+ * A setup stored before the rule stays readable, so whatever runs one asks this too.
+ */
+export function recipeRunProblems(
+  recipe: Pick<RecipeInput, "tool" | "provider_account" | "skill_files" | "helper_agents">,
+): string[] {
+  const problems: string[] = [];
+  const paths = new Set(recipe.skill_files.map((file) => file.path));
+  for (const [index, { path }] of recipe.skill_files.entries()) {
+    const parts = path.split("/");
+    const folder = parts[0]!;
+    let problem: string | undefined;
+    if (parts.length < 2 || !/^[a-z0-9][a-z0-9_-]*$/.test(folder)) {
+      problem = 'must be inside a folder named for the skill, such as "review/SKILL.md"';
+    } else if (folder === "synced") {
+      problem = 'must not be in "synced", which the tool uses itself';
+    } else if (!paths.has(`${folder}/SKILL.md`)) {
+      problem = `needs "${folder}/SKILL.md" beside it`;
+    } else if (parts.some((part) => Buffer.byteLength(part) > 255)) {
+      problem = "has a name that is too long";
+    } else if (parts.some((_, end) => end > 0 && paths.has(parts.slice(0, end).join("/")))) {
+      problem = "is inside another skill file";
+    }
+    if (problem !== undefined) problems.push(`skill_files.${index}.path: ${problem}`);
+  }
+  if (recipe.helper_agents.length > 0 && recipe.tool !== "claude") {
+    problems.push("helper_agents: only Claude Code setups can have helpers");
+  }
+  for (const [index, helper] of recipe.helper_agents.entries()) {
+    for (const field of ["tool", "provider_account"] as const) {
+      if (helper[field] !== undefined && helper[field] !== recipe[field]) {
+        problems.push(`helper_agents.${index}.${field}: must be the same as the setup's`);
+      }
+    }
+  }
+  return problems;
+}
+
 /** Validates raw user input for a setup recipe. Unknown fields are rejected. */
 export function parseRecipeInput(raw: unknown): RecipeInput {
   const parsed = recipeInputSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new ArenaRecipeError(formatZodProblems(parsed.error));
-  }
+  const problems = parsed.success
+    ? recipeRunProblems(parsed.data)
+    : formatZodProblems(parsed.error);
+  if (!parsed.success || problems.length > 0) throw new ArenaRecipeError(problems);
   return parsed.data;
 }
 

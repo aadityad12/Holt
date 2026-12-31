@@ -152,9 +152,15 @@ function insertSnapshot(db: Db, snapshot: NewSnapshot): number | undefined {
     previous.resets_at === resetsAt &&
     previous.reset_inferred <= snapshot.reset_inferred &&
     snapshot.observed_at - previous.observed_at < LIMIT_RULES.snapshotIntervalMs
-  )
+  ) {
+    db.prepare(
+      "INSERT INTO limit_repeats (provider, window, snapshot_id, observed_at) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT (provider, window) DO UPDATE SET snapshot_id = excluded.snapshot_id, " +
+        "observed_at = excluded.observed_at WHERE excluded.observed_at > limit_repeats.observed_at",
+    ).run(snapshot.provider, snapshot.window, previous.id, snapshot.observed_at);
     // The confirmation was saved by moving the inferred readings.
     return confirmed > 0 ? previous.id : undefined;
+  }
 
   return db
     .prepare(
