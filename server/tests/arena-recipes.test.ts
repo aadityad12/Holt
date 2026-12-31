@@ -47,8 +47,8 @@ const BASE_RECIPE = {
   provider_account: "claude-personal",
   prompt: "Plan first, then implement cleanly.",
   skill_files: [
-    { path: "skills/orchestrate.md", content: "# Orchestrate\nSplit work carefully.\n" },
-    { path: "AGENTS.md", content: "Run tests before finishing.\n" },
+    { path: "orchestrate/SKILL.md", content: "# Orchestrate\nSplit work carefully.\n" },
+    { path: "orchestrate/checks.md", content: "Run tests before finishing.\n" },
   ],
   helper_agents: [
     {
@@ -61,10 +61,10 @@ const BASE_RECIPE = {
     {
       name: "reviewer",
       role: "Reviews diffs",
-      tool: "codex",
-      model: "gpt-5.4",
+      tool: "claude",
+      model: "sonnet",
       effort: "low" as const,
-      provider_account: "codex-work",
+      provider_account: "claude-personal",
     },
   ],
 };

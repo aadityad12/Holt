@@ -5,7 +5,7 @@
  *
  * Only one match may run at a time.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -13,16 +13,24 @@ import { fileURLToPath } from "node:url";
 import {
   ARENA_ID_RE,
   ARENA_MAX_WAITING,
+  ARENA_TASK_TIERS,
   LIMIT_WINDOWS,
+  type ArenaBallotResponse,
   type ArenaCreateMatchRequest,
+  type ArenaCreateTaskRequest,
   type ArenaEstimateRequest,
   type ArenaEstimateResponse,
   type ArenaMatchDetailDto,
   type ArenaMatchSummaryDto,
   type ArenaMatchesResponse,
   type ArenaResultsResponse,
+  type ArenaRunEvidenceDto,
+  type ArenaRunPhase,
   type ArenaSetupEstimateDto,
+  type ArenaTaskDetailResponse,
   type ArenaTaskSummaryDto,
+  type ArenaVote,
+  type ArenaVoteResponse,
   type ArenaWaitingMatchDto,
   type LimitProvider,
 } from "@holt/shared";
@@ -30,19 +38,25 @@ import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import type { MatchNeed, QuotaSaver } from "../limits/quota.js";
 import type { PriceCatalog } from "../usage/prices.js";
+import { errorEvidence, EvidenceStore, type NewEvidence } from "./evidence.js";
+import { createCommitReader, OwnTasks, type ReadCommit } from "./own-tasks.js";
 import { ArenaRecipeError, RecipeStore, type StoredRecipe } from "./recipes.js";
-import { queryArenaResults } from "./results.js";
-import type { ArenaRunner } from "./runner.js";
+import { medianOf, queryArenaResults } from "./results.js";
+import type { ArenaRunner, ArenaRunResult } from "./runner.js";
 import {
   ArenaStore,
-  captureBeforeLimits,
-  emptyRunUsage,
+  groupBy,
+  isMeasured,
   limitProviderOf,
+  openPairs,
   queryRunsUsage,
   recipeAccounts,
-  resolveRunLimits,
   runRowToDto,
   summarizeMatch,
+  type ArenaRunRow,
+  type BallotRow,
+  type EndedRun,
+  type LimitKindOf,
   type NewArenaRun,
 } from "./store.js";
 import { ArenaTaskError, loadArenaTask, loadArenaTasks, type LoadedArenaTask } from "./tasks.js";
@@ -58,6 +72,8 @@ const CANCEL_SETTLE_TIMEOUT_MS = 2_000;
 const MAX_FAILURE_CODE_CHARS = 64;
 /** Readings are whole percents, so a run that moved none may still have used most of one. */
 const LEAST_RUN_PERCENT = 1;
+/** A waiting match whose estimate grew by more than this is no longer the one the owner confirmed. */
+const MAX_WAITING_GROWTH = 1.25;
 const SAFE_FAILURE_CODE_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 
 export interface ArenaActorContext {
@@ -78,6 +94,11 @@ export interface ArenaServiceOptions {
   hasCapacity?: () => boolean;
   /** Optional hook to ingest usage and limit logs for a session right after a run finishes. */
   collectUsage?: (sessionId: string, provider: string) => Promise<void>;
+  /** The subscription an account spends from, by the owner's provider settings. */
+  kindOf?: LimitKindOf;
+  /** The folder of a project, for a task made from it. */
+  projectDir?: (projectId: string) => string | undefined;
+  readCommit?: ReadCommit;
   /** Interval in ms between capacity re-checks while waiting for a free slot. */
   capacityPollMs?: number;
   /** Says when quota is left over. Without it no match waits for that. */
@@ -96,19 +117,21 @@ export type ArenaErrorResult = {
 
 export type ArenaOutcome<T> = ({ ok: true } & T) | ArenaErrorResult;
 
-const MATCH_IN_PROGRESS: ArenaErrorResult = {
-  ok: false,
-  status: 409,
-  error: "match_in_progress",
-  message: "Another Arena match is already running.",
-};
+const refuse = (
+  status: ArenaErrorResult["status"],
+  error: string,
+  message: string,
+): ArenaErrorResult => ({ ok: false, status, error, message });
 
-const AUDIT_UNAVAILABLE: ArenaErrorResult = {
-  ok: false,
-  status: 503,
-  error: "audit_unavailable",
-  message: "Unable to record audit entry.",
-};
+const MATCH_IN_PROGRESS = refuse(
+  409,
+  "match_in_progress",
+  "Another Arena match is already running.",
+);
+const AUDIT_UNAVAILABLE = refuse(503, "audit_unavailable", "Unable to record audit entry.");
+const matchNotFound = (id: string) =>
+  refuse(404, "match_not_found", `Match "${id}" was not found.`);
+const taskNotFound = (id: string) => refuse(404, "task_not_found", `Task "${id}" was not found.`);
 
 const newMatchId = (): string => `match-${randomBytes(8).toString("hex")}`;
 
@@ -121,7 +144,8 @@ interface ActiveMatchState {
   task: LoadedArenaTask;
   pending: PlannedRun[];
   busyAccounts: Set<string>;
-  inFlight: Map<string, Promise<void>>;
+  /** What each run that holds a slot is doing. */
+  inFlight: Map<string, ArenaRunPhase>;
   controller: AbortController;
   stopReason: "cancelled" | "interrupted" | null;
   retryTimer: NodeJS.Timeout | undefined;
@@ -139,45 +163,33 @@ function sanitizeFailureCode(value: string | null): string | null {
   return SAFE_FAILURE_CODE_RE.test(trimmed) ? trimmed : "runner_error";
 }
 
-function taskSummaryOf(task: LoadedArenaTask): ArenaTaskSummaryDto {
+function taskSummaryOf(
+  { id, version, manifest }: LoadedArenaTask,
+  source: ArenaTaskSummaryDto["source"],
+): ArenaTaskSummaryDto {
   return {
-    id: task.id,
-    title: task.manifest.title,
-    tier: task.manifest.tier,
-    kind: task.manifest.kind,
-    time_limit_seconds: task.manifest.time_limit_seconds,
-    version: task.version,
+    id,
+    title: manifest.title,
+    summary: manifest.summary,
+    tier: manifest.tier,
+    kind: manifest.kind,
+    source,
+    has_check: manifest.check_command !== undefined,
+    cases: manifest.cases ?? null,
+    time_limit_seconds: manifest.time_limit_seconds,
+    version,
   };
 }
 
+/**
+ * What the owner confirms: the versions, the runs and their cost. Whether a tool is ready this
+ * minute is no part of it.
+ */
 function computeEstimateHash(estimate: Omit<ArenaEstimateResponse, "estimate_hash">): string {
-  const canonical = {
-    task_id: estimate.task_id,
-    task_version: estimate.task_version,
-    repeats: estimate.repeats,
-    total_runs: estimate.total_runs,
-    status: estimate.status,
-    total_tokens: estimate.total_tokens,
-    total_cost_usd: estimate.total_cost_usd,
-    setups: estimate.setups.map((setup) => ({
-      recipe_id: setup.recipe_id,
-      recipe_version: setup.recipe_version,
-      provider_account: setup.provider_account,
-      provider_accounts: setup.provider_accounts,
-      sample_count: setup.sample_count,
-      status: setup.status,
-      tokens_per_run: setup.tokens_per_run,
-      cost_usd_per_run: setup.cost_usd_per_run,
-      duration_ms_per_run: setup.duration_ms_per_run,
-      estimated_tokens: setup.estimated_tokens,
-      estimated_cost_usd: setup.estimated_cost_usd,
-      estimated_duration_ms: setup.estimated_duration_ms,
-      unavailable_reason: setup.unavailable_reason,
-    })),
-  };
+  const setups = estimate.setups.map((setup) => ({ ...setup, unavailable_reason: null }));
   return createHash("sha256")
-    .update("holt-arena-estimate-v1\0")
-    .update(JSON.stringify(canonical), "utf8")
+    .update("holt-arena-estimate-v2\0")
+    .update(JSON.stringify({ ...estimate, setups }), "utf8")
     .digest("hex");
 }
 
@@ -186,9 +198,24 @@ function parseTimestampMs(value: string, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** Null when one of them is unknown. */
+function sumKnown(values: readonly (number | null)[]): number | null {
+  return values.reduce<number | null>(
+    (sum, value) => (sum === null || value === null ? null : sum + value),
+    0,
+  );
+}
+
+const hasGrown = (now: number | null, confirmed: number | null): boolean =>
+  now !== null && confirmed !== null && now > confirmed * MAX_WAITING_GROWTH;
+
 export class ArenaService {
   readonly recipes: RecipeStore;
   readonly store: ArenaStore;
+  private readonly evidenceFiles: EvidenceStore;
+  private readonly ownTasks: OwnTasks;
+  private readonly recipeNames = new Map<string, string>();
+  private readonly kindOf: LimitKindOf;
   private readonly db: Db;
   private readonly catalog: PriceCatalog;
   private readonly audit: AuditFn;
@@ -214,7 +241,7 @@ export class ArenaService {
     return migrated === undefined ? undefined : new ArenaService(options);
   }
 
-  constructor(options: ArenaServiceOptions) {
+  constructor(private readonly options: ArenaServiceOptions) {
     this.db = options.db;
     this.catalog = options.catalog;
     this.audit = options.audit;
@@ -234,6 +261,9 @@ export class ArenaService {
     }
     this.recipes = new RecipeStore(options.dataDir, { now: this.now });
     this.store = new ArenaStore(options.db);
+    this.evidenceFiles = new EvidenceStore(options.dataDir);
+    this.ownTasks = new OwnTasks(join(options.dataDir, "arena", "tasks"), this.logger);
+    this.kindOf = (account) => options.kindOf?.(account) ?? limitProviderOf(account);
     // Any match or run left in progress before this server started cannot resume.
     this.store.interruptInProgress(new Date(this.now()).toISOString());
   }
@@ -255,29 +285,41 @@ export class ArenaService {
     this.closed = true;
     const state = this.activeMatch;
     if (state === undefined) return;
-    state.stopReason = "interrupted";
-    state.pending.length = 0;
-    if (state.retryTimer !== undefined) {
-      clearTimeout(state.retryTimer);
-      state.retryTimer = undefined;
-    }
-    state.controller.abort();
     if (this.db.open) {
       this.store.interruptInProgress(new Date(this.now()).toISOString());
     }
+    await this.stop(state, "interrupted");
+  }
+
+  /** Ends what runs and what waits for a slot, and waits a moment for it to unwind. */
+  private async stop(
+    state: ActiveMatchState,
+    reason: NonNullable<ActiveMatchState["stopReason"]>,
+  ): Promise<void> {
+    state.stopReason = reason;
+    state.pending.length = 0;
+    state.controller.abort();
+    // With no run in flight nothing else would end the match.
+    this.pump(state);
     await Promise.race([state.settled, sleep(CANCEL_SETTLE_TIMEOUT_MS)]);
   }
 
   // --- tasks ---------------------------------------------------------------
 
+  /** Smallest first, starters and the owner's own together. */
   async listTasks(): Promise<ArenaTaskSummaryDto[]> {
-    if (!existsSync(this.tasksDir)) return [];
-    const tasks = await loadArenaTasks(this.tasksDir);
-    return tasks.map(taskSummaryOf);
+    const starters = existsSync(this.tasksDir) ? await loadArenaTasks(this.tasksDir) : [];
+    return [
+      ...starters.map((task) => taskSummaryOf(task, "starter")),
+      ...(await this.ownTasks.list()).map((task) => taskSummaryOf(task, "own")),
+    ].sort(
+      (a, b) =>
+        ARENA_TASK_TIERS.indexOf(a.tier) - ARENA_TASK_TIERS.indexOf(b.tier) ||
+        a.title.localeCompare(b.title),
+    );
   }
 
-  private async loadTaskById(taskId: string): Promise<LoadedArenaTask | undefined> {
-    if (!ARENA_ID_RE.test(taskId)) return undefined;
+  private async loadStarter(taskId: string): Promise<LoadedArenaTask | undefined> {
     const dir = join(this.tasksDir, taskId);
     if (!existsSync(dir)) return undefined;
     try {
@@ -287,6 +329,86 @@ export class ArenaService {
       if (error instanceof ArenaTaskError) return undefined;
       throw error;
     }
+  }
+
+  private async loadTaskById(taskId: string): Promise<LoadedArenaTask | undefined> {
+    if (!ARENA_ID_RE.test(taskId)) return undefined;
+    return (await this.loadStarter(taskId)) ?? this.ownTasks.get(taskId);
+  }
+
+  async getTask(id: string): Promise<ArenaTaskDetailResponse | undefined> {
+    const task = await this.loadTaskById(id);
+    if (task === undefined) return undefined;
+    const { source } = task.manifest;
+    return {
+      task: taskSummaryOf(task, this.ownTasks.has(task.id) ? "own" : "starter"),
+      instructions: task.instructions,
+      files: [...task.startingPointFiles],
+      ...(source === undefined ? {} : { skipped: source.skipped }),
+    };
+  }
+
+  async createTask(
+    request: ArenaCreateTaskRequest,
+    context: ArenaActorContext,
+  ): Promise<ArenaOutcome<{ detail: ArenaTaskDetailResponse }>> {
+    const dir = this.options.projectDir?.(request.project_id);
+    if (dir === undefined) {
+      return refuse(404, "project_not_found", "This project was not found.");
+    }
+    let task: LoadedArenaTask;
+    try {
+      const read = this.options.readCommit ?? createCommitReader();
+      task = await this.ownTasks.create(request, await read(dir, request.start_at));
+    } catch (error) {
+      if (error instanceof ArenaTaskError) {
+        return refuse(400, "invalid_task", error.message);
+      }
+      this.logger?.warn({ err: error }, "an Arena task could not be made from a project");
+      return refuse(503, "project_unreadable", "Holt could not copy this project's files.");
+    }
+    const audited = this.audit({
+      ...context,
+      action: "arena.task_create",
+      target: task.id,
+      result: "ok",
+      detail: {
+        task_version: task.version,
+        project_id: request.project_id,
+        file_count: task.startingPointFiles.length,
+        has_check: request.check_command !== null,
+      },
+    });
+    if (!audited.ok) {
+      await this.ownTasks.remove(task.id);
+      return AUDIT_UNAVAILABLE;
+    }
+    return { ok: true, detail: (await this.getTask(task.id))! };
+  }
+
+  /** The results of a deleted task stay readable. */
+  async deleteTask(id: string, context: ArenaActorContext): Promise<ArenaOutcome<object>> {
+    const task = await this.loadTaskById(id);
+    if (task === undefined) return taskNotFound(id);
+    if (!this.ownTasks.has(task.id)) {
+      return refuse(409, "starter_task", "Only your own tasks can be deleted.");
+    }
+    if (this.activeMatch?.task.id === id) {
+      return refuse(
+        409,
+        "task_in_use",
+        "A running match uses this task. Wait for it or cancel it.",
+      );
+    }
+    const audited = this.audit({
+      ...context,
+      action: "arena.task_delete",
+      target: id,
+      result: "ok",
+    });
+    if (!audited.ok) return AUDIT_UNAVAILABLE;
+    await this.ownTasks.remove(id);
+    return { ok: true };
   }
 
   // --- recipes -------------------------------------------------------------
@@ -378,14 +500,7 @@ export class ArenaService {
     request: ArenaEstimateRequest,
   ): Promise<ArenaOutcome<{ task: LoadedArenaTask; recipes: StoredRecipe[] }>> {
     const task = await this.loadTaskById(request.task_id);
-    if (task === undefined) {
-      return {
-        ok: false,
-        status: 404,
-        error: "task_not_found",
-        message: `Task "${request.task_id}" was not found.`,
-      };
-    }
+    if (task === undefined) return taskNotFound(request.task_id);
 
     const recipes: StoredRecipe[] = [];
     const seen = new Set<string>();
@@ -395,31 +510,25 @@ export class ArenaService {
         stored = this.recipes.get(ref.recipe_id, ref.recipe_version);
       } catch (error) {
         if (error instanceof ArenaRecipeError) {
-          return {
-            ok: false,
-            status: 400,
-            error: "invalid_recipe",
-            message: error.message,
-          };
+          return refuse(400, "invalid_recipe", error.message);
         }
         throw error;
       }
       if (stored === undefined) {
-        return {
-          ok: false,
-          status: 404,
-          error: "recipe_not_found",
-          message: `Recipe "${ref.recipe_id}"${ref.recipe_version === undefined ? "" : ` v${ref.recipe_version}`} was not found.`,
-        };
+        const version = ref.recipe_version === undefined ? "" : ` v${ref.recipe_version}`;
+        return refuse(
+          404,
+          "recipe_not_found",
+          `Recipe "${ref.recipe_id}"${version} was not found.`,
+        );
       }
       const key = `${stored.id}\0${stored.version}`;
       if (seen.has(key)) {
-        return {
-          ok: false,
-          status: 400,
-          error: "duplicate_setup",
-          message: `Recipe "${stored.id}" v${stored.version} is listed more than once.`,
-        };
+        return refuse(
+          400,
+          "duplicate_setup",
+          `Recipe "${stored.id}" v${stored.version} is listed more than once.`,
+        );
       }
       seen.add(key);
       recipes.push(stored);
@@ -428,139 +537,133 @@ export class ArenaService {
     return { ok: true, task, recipes };
   }
 
+  /** The earlier runs of a setup on this very task that say what one more will use. */
+  private measuredRuns(task: LoadedArenaTask, recipe: StoredRecipe): ArenaRunRow[] {
+    return this.store
+      .listRuns({
+        task_id: task.id,
+        task_version: task.version,
+        recipe_id: recipe.id,
+        recipe_version: recipe.version,
+      })
+      .filter(isMeasured);
+  }
+
   private buildEstimate(
     task: LoadedArenaTask,
     recipes: readonly StoredRecipe[],
     repeats: number,
   ): ArenaEstimateResponse {
-    const setupEstimates: ArenaSetupEstimateDto[] = recipes.map((recipe) => {
-      const accounts = recipeAccounts(recipe);
-      const finishedRuns = this.store.listFinishedRunsForEstimate(
-        task.id,
-        task.version,
-        recipe.id,
-        recipe.version,
-      );
-      const unavailableReason =
-        this.runner === undefined
-          ? "No Arena runner is configured."
-          : this.runner.unavailable(recipe);
-
-      if (finishedRuns.length === 0) {
-        return {
-          recipe_id: recipe.id,
-          recipe_version: recipe.version,
-          recipe_name: recipe.name,
-          provider_account: recipe.provider_account,
-          provider_accounts: accounts,
-          sample_count: 0,
-          status: "unknown",
-          tokens_per_run: null,
-          cost_usd_per_run: null,
-          duration_ms_per_run: null,
-          estimated_tokens: null,
-          estimated_cost_usd: null,
-          estimated_duration_ms: null,
-          unavailable_reason: unavailableReason,
-        };
-      }
-
-      const usageMap = queryRunsUsage(
-        this.db,
-        this.catalog,
-        finishedRuns.map((run) => run.session_id),
-      );
-      const tokenSamples: number[] = [];
-      const costSamples: number[] = [];
-      const durationSamples: number[] = [];
-      let anyUnpriced = false;
-
-      for (const run of finishedRuns) {
-        const usage = usageMap.get(run.session_id) ?? emptyRunUsage();
-        if (usage.total_tokens !== null) {
-          tokenSamples.push(usage.total_tokens);
-        }
-        if (usage.unpriced_events > 0) {
-          anyUnpriced = true;
-        } else if (usage.cost_usd !== null) {
-          costSamples.push(usage.cost_usd);
-        }
-        if (run.duration_ms !== null) {
-          durationSamples.push(run.duration_ms);
-        }
-      }
-
-      const tokensPerRun =
-        tokenSamples.length > 0
-          ? Math.round(tokenSamples.reduce((sum, v) => sum + v, 0) / tokenSamples.length)
-          : null;
-      const costPerRun =
-        !anyUnpriced && costSamples.length > 0 && costSamples.length === tokenSamples.length
-          ? roundUsd(costSamples.reduce((sum, v) => sum + v, 0) / costSamples.length)
-          : null;
-      const durationPerRun =
-        durationSamples.length > 0
-          ? Math.round(durationSamples.reduce((sum, v) => sum + v, 0) / durationSamples.length)
-          : null;
-
+    const setups = recipes.map((recipe): ArenaSetupEstimateDto => {
+      const runs = this.measuredRuns(task, recipe);
+      const usages = [
+        ...queryRunsUsage(
+          this.db,
+          this.catalog,
+          runs.map((run) => run.session_id),
+        ).values(),
+      ];
+      const costs = usages.map((usage) => usage.cost_usd);
+      const tokens = medianOf(usages.map((usage) => usage.total_tokens));
+      const cost = medianOf(costs);
+      const duration = medianOf(runs.map((run) => run.duration_ms));
+      const tokensPerRun = tokens === null ? null : Math.round(tokens);
+      const durationPerRun = duration === null ? null : Math.round(duration);
       return {
         recipe_id: recipe.id,
         recipe_version: recipe.version,
         recipe_name: recipe.name,
         provider_account: recipe.provider_account,
-        provider_accounts: accounts,
-        sample_count: finishedRuns.length,
-        status: tokensPerRun !== null ? "known" : "unknown",
+        provider_accounts: recipeAccounts(recipe),
+        sample_count: runs.length,
+        cost_sample_count: costs.filter((known) => known !== null).length,
+        status: tokensPerRun === null ? "unknown" : "known",
         tokens_per_run: tokensPerRun,
-        cost_usd_per_run: costPerRun,
+        cost_usd_per_run: cost === null ? null : roundUsd(cost),
         duration_ms_per_run: durationPerRun,
         estimated_tokens: tokensPerRun === null ? null : tokensPerRun * repeats,
-        estimated_cost_usd: costPerRun === null ? null : roundUsd(costPerRun * repeats),
+        estimated_cost_usd: cost === null ? null : roundUsd(cost * repeats),
         estimated_duration_ms: durationPerRun === null ? null : durationPerRun * repeats,
-        unavailable_reason: unavailableReason,
+        unavailable_reason:
+          this.runner === undefined
+            ? "No Arena runner is configured."
+            : this.runner.unavailable(recipe),
       };
     });
-
-    const allKnown = setupEstimates.every((setup) => setup.status === "known");
-    const allTokensKnown = setupEstimates.every((setup) => setup.estimated_tokens !== null);
-    const allCostsKnown = setupEstimates.every((setup) => setup.estimated_cost_usd !== null);
-    const totalTokens = allTokensKnown
-      ? setupEstimates.reduce((sum, setup) => sum + (setup.estimated_tokens ?? 0), 0)
-      : null;
-    const totalCostUsd = allCostsKnown
-      ? roundUsd(setupEstimates.reduce((sum, setup) => sum + (setup.estimated_cost_usd ?? 0), 0))
-      : null;
-
+    const totalCost = sumKnown(setups.map((setup) => setup.estimated_cost_usd));
     const base: Omit<ArenaEstimateResponse, "estimate_hash"> = {
       task_id: task.id,
       task_version: task.version,
       repeats,
       total_runs: recipes.length * repeats,
-      status: allKnown ? "known" : "unknown",
-      setups: setupEstimates,
-      total_tokens: totalTokens,
-      total_cost_usd: totalCostUsd,
+      status: setups.every((setup) => setup.status === "known") ? "known" : "unknown",
+      setups,
+      total_tokens: sumKnown(setups.map((setup) => setup.estimated_tokens)),
+      total_cost_usd: totalCost === null ? null : roundUsd(totalCost),
     };
-
-    return {
-      ...base,
-      estimate_hash: computeEstimateHash(base),
-    };
+    return { ...base, estimate_hash: computeEstimateHash(base) };
   }
 
+  /** What the match will use, and which of its tools cannot start right now. */
   async estimateMatch(
     request: ArenaEstimateRequest,
   ): Promise<ArenaOutcome<{ estimate: ArenaEstimateResponse }>> {
     const resolved = await this.resolveMatchInputs(request);
     if (!resolved.ok) return resolved;
-    const estimate = this.buildEstimate(resolved.task, resolved.recipes, request.repeats);
+    const { task, recipes } = resolved;
+    const estimate = this.buildEstimate(task, recipes, request.repeats);
+    // One question for each tool: they share its sandbox and its login.
+    const asked = new Map<string, Promise<string | null>>();
+    for (const [index, recipe] of recipes.entries()) {
+      if (estimate.setups[index]!.unavailable_reason === null && !asked.has(recipe.tool)) {
+        asked.set(recipe.tool, this.askReady(recipe, task));
+      }
+    }
+    for (const [index, recipe] of recipes.entries()) {
+      const setup = estimate.setups[index]!;
+      setup.unavailable_reason ??= (await asked.get(recipe.tool)) ?? null;
+    }
     return { ok: true, estimate };
+  }
+
+  private async askReady(recipe: StoredRecipe, task: LoadedArenaTask): Promise<string | null> {
+    try {
+      return await this.runner!.notReady(recipe, task.manifest.time_limit_seconds);
+    } catch (error) {
+      this.logger?.warn({ err: error }, "an Arena tool could not be checked");
+      return "Holt could not check whether this tool is ready.";
+    }
   }
 
   // --- matches -------------------------------------------------------------
 
+  private recipeName(id: string, version: number): string {
+    const key = `${id}\0${version}`;
+    let name = this.recipeNames.get(key);
+    if (name !== undefined) return name;
+    try {
+      name = this.recipes.get(id, version)?.name;
+    } catch (error) {
+      if (!(error instanceof ArenaRecipeError)) throw error;
+    }
+    if (name === undefined) return id;
+    this.recipeNames.set(key, name);
+    return name;
+  }
+
   listMatches(): ArenaMatchSummaryDto[] {
-    return this.store.listMatches();
+    const runs = groupBy(this.store.listRuns(), (run) => run.match_id);
+    const ballots = groupBy(this.store.ballots(), (ballot) => ballot.match_id);
+    return this.store
+      .listMatches()
+      .map((match) =>
+        summarizeMatch(
+          match,
+          runs.get(match.id) ?? [],
+          ballots.get(match.id) ?? [],
+          this.recipeName.bind(this),
+        ),
+      );
   }
 
   overview(): ArenaMatchesResponse {
@@ -582,18 +685,23 @@ export class ArenaService {
   getMatch(id: string): ArenaMatchDetailDto | undefined {
     const match = this.store.getMatch(id);
     if (match === undefined) return undefined;
-    const runRows = this.store.listRunsForMatch(id);
-    const usageBySession = queryRunsUsage(
+    this.store.measureLimits(this.kindOf, this.now());
+    const rows = this.store.listRuns({ match_id: id });
+    const usage = queryRunsUsage(
       this.db,
       this.catalog,
-      runRows.map((row) => row.session_id),
+      rows.map((row) => row.session_id),
     );
-    const runs = runRows.map((row) =>
-      runRowToDto(row, usageBySession.get(row.session_id) ?? emptyRunUsage()),
-    );
+    const phases = this.activeMatch?.inFlight;
     return {
-      ...summarizeMatch(match, runRows),
-      runs,
+      ...summarizeMatch(match, rows, this.store.ballots(id), this.recipeName.bind(this)),
+      runs: rows.map((row) =>
+        runRowToDto(
+          row,
+          usage.get(row.session_id)!,
+          row.status === "running" ? phases?.get(row.id) : null,
+        ),
+      ),
     };
   }
 
@@ -602,41 +710,42 @@ export class ArenaService {
   }
 
   /** The match the owner confirmed, if it can still run as they saw it. */
-  private async confirmed(
-    request: ArenaCreateMatchRequest,
-  ): Promise<ArenaOutcome<{ task: LoadedArenaTask; recipes: StoredRecipe[] }>> {
+  private async confirmed(request: ArenaCreateMatchRequest): Promise<
+    ArenaOutcome<{
+      task: LoadedArenaTask;
+      recipes: StoredRecipe[];
+      estimate: ArenaEstimateResponse;
+    }>
+  > {
     if (this.runner === undefined) {
-      return {
-        ok: false,
-        status: 503,
-        error: "runner_unavailable",
-        message: "No Arena runner is configured.",
-      };
+      return refuse(503, "runner_unavailable", "No Arena runner is configured.");
     }
     const resolved = await this.resolveMatchInputs(request);
     if (!resolved.ok) return resolved;
     const estimate = this.buildEstimate(resolved.task, resolved.recipes, request.repeats);
     if (estimate.estimate_hash !== request.estimate_hash) {
+      const fresh = await this.estimateMatch(request);
+      if (!fresh.ok) return fresh;
       return {
-        ok: false,
-        status: 409,
-        error: "estimate_changed",
-        message: "The estimate changed before the match started. Review and confirm again.",
-        estimate,
+        ...refuse(
+          409,
+          "estimate_changed",
+          "The estimate changed before the match started. Review and confirm again.",
+        ),
+        estimate: fresh.estimate,
       };
     }
 
     const unavailable = estimate.setups.find((setup) => setup.unavailable_reason !== null);
     if (unavailable !== undefined) {
-      return {
-        ok: false,
-        status: 400,
-        error: "recipe_unavailable",
-        message: `Recipe "${unavailable.recipe_id}" cannot run here: ${unavailable.unavailable_reason}`,
-      };
+      return refuse(
+        400,
+        "recipe_unavailable",
+        `Recipe "${unavailable.recipe_id}" cannot run here: ${unavailable.unavailable_reason}`,
+      );
     }
 
-    return resolved;
+    return { ...resolved, estimate };
   }
 
   async createMatch(
@@ -758,25 +867,23 @@ export class ArenaService {
     context: ArenaActorContext,
   ): Promise<ArenaOutcome<object>> {
     const isOff = () => this.quota?.settings().leftover !== true;
-    const off: ArenaErrorResult = {
-      ok: false,
-      status: 409,
-      error: "leftover_off",
-      message: "Using quota before it resets is off. Turn it on in Usage, under Limits.",
-    };
+    const off = refuse(
+      409,
+      "leftover_off",
+      "Using quota before it resets is off. Turn it on in Usage, under Limits.",
+    );
     if (isOff()) return off;
     const resolved = await this.confirmed(request);
     if (!resolved.ok) return resolved;
     if (isOff()) return off;
     if (this.store.waiting().length >= ARENA_MAX_WAITING) {
-      return {
-        ok: false,
-        status: 409,
-        error: "waiting_full",
-        message: `${ARENA_MAX_WAITING} matches are waiting already. Remove one first.`,
-      };
+      return refuse(
+        409,
+        "waiting_full",
+        `${ARENA_MAX_WAITING} matches are waiting already. Remove one first.`,
+      );
     }
-    const { task, recipes } = resolved;
+    const { task, recipes, estimate } = resolved;
     const id = newMatchId();
     const audited = this.audit({
       ...context,
@@ -798,6 +905,8 @@ export class ArenaService {
       setups: recipes.map((recipe) => ({ recipe_id: recipe.id, recipe_version: recipe.version })),
       repeats: request.repeats,
       created_at: new Date(this.now()).toISOString(),
+      total_tokens: estimate.total_tokens,
+      total_cost_usd: estimate.total_cost_usd,
     });
     return { ok: true };
   }
@@ -815,7 +924,8 @@ export class ArenaService {
     if (quota?.settings().leftover !== true || this.runner === undefined || this.isLooking) return;
     this.isLooking = true;
     try {
-      for (const { id, task_version, ...request } of this.store.waiting()) {
+      for (const waiting of this.store.waiting()) {
+        const { id, ...request } = waiting;
         const resolved = await this.resolveMatchInputs(request);
         // The owner may have started or removed one while the task was read. Nothing below awaits.
         if (this.closed || !this.db.open || this.matchInProgress()) return;
@@ -826,7 +936,9 @@ export class ArenaService {
         if (
           !resolved.ok ||
           estimate === undefined ||
-          resolved.task.version !== task_version ||
+          resolved.task.version !== waiting.task_version ||
+          hasGrown(estimate.total_tokens, waiting.total_tokens) ||
+          hasGrown(estimate.total_cost_usd, waiting.total_cost_usd) ||
           estimate.setups.some((setup) => setup.unavailable_reason !== null)
         ) {
           this.refusals.set(id, "changed");
@@ -857,30 +969,29 @@ export class ArenaService {
     { task, recipes }: { task: LoadedArenaTask; recipes: StoredRecipe[] },
     { repeats, setups }: ArenaEstimateResponse,
   ): Map<LimitProvider, MatchNeed> | undefined {
+    this.store.measureLimits(this.kindOf, this.now());
     const needs = new Map<LimitProvider, MatchNeed>();
-    const sum = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
     for (const [index, recipe] of recipes.entries()) {
-      const runs = this.store.listFinishedRunsForEstimate(
-        task.id,
-        task.version,
-        recipe.id,
-        recipe.version,
-      );
+      const runs = this.measuredRuns(task, recipe);
       const durationMs = setups[index]?.estimated_duration_ms ?? null;
-      for (const kind of new Set(recipeAccounts(recipe).map(limitProviderOf))) {
-        if (kind === null) return undefined;
+      for (const kind of new Set(recipeAccounts(recipe).map(this.kindOf))) {
+        if (kind === undefined) return undefined;
         const before = needs.get(kind) ?? {
           percent: { "5h": 0, "7d": 0 },
           durationMs: 0,
-          since: this.store.lastRunStart(kind),
+          since: this.store.lastRunStart(kind, this.kindOf),
         };
         const percent = { ...before.percent };
         for (const window of LIMIT_WINDOWS) {
           const used = runs.flatMap((run) => run[`limit_${window}_delta`] ?? []);
           const most = used.length === 0 ? null : Math.max(LEAST_RUN_PERCENT, ...used) * repeats;
-          percent[window] = sum(percent[window], most);
+          percent[window] = sumKnown([percent[window], most]);
         }
-        needs.set(kind, { ...before, percent, durationMs: sum(before.durationMs, durationMs) });
+        needs.set(kind, {
+          ...before,
+          percent,
+          durationMs: sumKnown([before.durationMs, durationMs]),
+        });
       }
     }
     return needs;
@@ -891,34 +1002,12 @@ export class ArenaService {
     context: ArenaActorContext,
   ): Promise<ArenaOutcome<{ match: ArenaMatchDetailDto }>> {
     const existing = this.store.getMatch(id);
-    if (existing === undefined) {
-      return {
-        ok: false,
-        status: 404,
-        error: "match_not_found",
-        message: `Match "${id}" was not found.`,
-      };
-    }
+    if (existing === undefined) return matchNotFound(id);
     if (existing.status !== "running") {
-      return {
-        ok: false,
-        status: 409,
-        error: "match_not_running",
-        message: `Match "${id}" is already ${existing.status}.`,
-      };
+      return refuse(409, "match_not_running", `Match "${id}" is already ${existing.status}.`);
     }
 
     const nowIso = new Date(this.now()).toISOString();
-    const state = this.activeMatch?.matchId === id ? this.activeMatch : undefined;
-    if (state !== undefined) {
-      state.stopReason = "cancelled";
-      state.pending.length = 0;
-      if (state.retryTimer !== undefined) {
-        clearTimeout(state.retryTimer);
-        state.retryTimer = undefined;
-      }
-    }
-
     const counts = this.store.cancelMatch(id, nowIso);
     this.audit({
       actor: context.actor,
@@ -933,21 +1022,108 @@ export class ArenaService {
       },
     });
 
-    if (state !== undefined) {
-      state.controller.abort();
-      await Promise.race([state.settled, sleep(CANCEL_SETTLE_TIMEOUT_MS)]);
-    }
+    if (this.activeMatch?.matchId === id) await this.stop(this.activeMatch, "cancelled");
+    return { ok: true, match: this.getMatch(id)! };
+  }
 
-    const match = this.getMatch(id);
-    if (match === undefined) {
-      return {
-        ok: false,
-        status: 404,
-        error: "match_not_found",
-        message: `Match "${id}" was not found.`,
-      };
+  /** Forgets an ended match: its runs, what they left and the votes. Usage records stay. */
+  deleteMatch(id: string, context: ArenaActorContext): ArenaOutcome<object> {
+    const match = this.store.getMatch(id);
+    if (match === undefined) return matchNotFound(id);
+    // A cancelled match may still have a run that is ending.
+    if (match.status === "running" || this.activeMatch?.matchId === id) {
+      return refuse(409, "match_running", "This match still runs. Cancel it or wait for its end.");
     }
-    return { ok: true, match };
+    const runs = this.store.listRuns({ match_id: id });
+    const audited = this.audit({
+      ...context,
+      action: "arena.match_delete",
+      target: id,
+      result: "ok",
+      detail: { run_count: runs.length },
+    });
+    if (!audited.ok) return AUDIT_UNAVAILABLE;
+    for (const run of runs) this.evidenceFiles.remove(run.id);
+    this.store.deleteMatch(id);
+    return { ok: true };
+  }
+
+  // --- what a run left, and blind votes ---------------------------------------
+
+  /** Undefined when there is no such run, or it left nothing. */
+  evidence(runId: string): ArenaRunEvidenceDto | undefined {
+    return ARENA_ID_RE.test(runId) ? this.evidenceFiles.read(runId) : undefined;
+  }
+
+  /** Two results to choose between, without a word on who made them; undefined for no match. */
+  ballot(matchId: string): ArenaBallotResponse | undefined {
+    if (this.store.getMatch(matchId) === undefined) return undefined;
+    for (;;) {
+      const ballots = this.store.ballots(matchId);
+      const open = openPairs(this.store.listRuns({ match_id: matchId }), ballots);
+      if (open.length === 0) return { ballot: null, remaining: 0 };
+      // One that was shown already comes back as it was, so a reload gives nothing away.
+      const shown = ballots.find(
+        ({ vote, left_run_id, right_run_id }) =>
+          vote === null &&
+          open.some((pair) => pair.every(({ id }) => id === left_run_id || id === right_run_id)),
+      );
+      const { id, ...sides } = shown ?? this.newBallot(matchId, open[randomInt(open.length)]!);
+      const left = this.evidenceFiles.read(sides.left_run_id);
+      const right = this.evidenceFiles.read(sides.right_run_id);
+      if (left !== undefined && right !== undefined) {
+        const side = ({ diff, diff_cut, answer }: ArenaRunEvidenceDto) => ({
+          diff,
+          diff_cut,
+          answer,
+        });
+        return {
+          ballot: { id, left: side(left), right: side(right) },
+          remaining: open.length,
+        };
+      }
+      if (left === undefined) this.store.forgetEvidence(sides.left_run_id);
+      if (right === undefined) this.store.forgetEvidence(sides.right_run_id);
+    }
+  }
+
+  private newBallot(matchId: string, pair: [ArenaRunRow, ArenaRunRow]): Omit<BallotRow, "vote"> {
+    const [left, right] = randomInt(2) === 0 ? pair : [pair[1], pair[0]];
+    const ballot = {
+      id: `ballot-${randomBytes(8).toString("hex")}`,
+      match_id: matchId,
+      left_run_id: left.id,
+      right_run_id: right.id,
+    };
+    this.store.addBallot(ballot, new Date(this.now()).toISOString());
+    return ballot;
+  }
+
+  vote(
+    ballotId: string,
+    vote: ArenaVote,
+    context: ArenaActorContext,
+  ): ArenaOutcome<{ result: ArenaVoteResponse }> {
+    const ballot = this.store.getBallot(ballotId);
+    if (ballot === undefined) return refuse(404, "ballot_not_found", "This pair was not found.");
+    if (ballot.vote !== null) {
+      return refuse(409, "already_voted", "You voted on this pair already.");
+    }
+    const { match_id, left_run_id, right_run_id } = ballot;
+    const audited = this.audit({
+      ...context,
+      action: "arena.vote",
+      target: ballotId,
+      result: "ok",
+      detail: { match_id },
+    });
+    if (!audited.ok) return AUDIT_UNAVAILABLE;
+    this.store.castVote(ballotId, vote, new Date(this.now()).toISOString());
+    const { length: remaining } = openPairs(
+      this.store.listRuns({ match_id }),
+      this.store.ballots(match_id),
+    );
+    return { ok: true, result: { vote, left_run_id, right_run_id, remaining } };
   }
 
   // --- results -------------------------------------------------------------
@@ -955,35 +1131,26 @@ export class ArenaService {
   async results(
     filter: { taskId?: string; taskVersion?: string } = {},
   ): Promise<ArenaResultsResponse> {
-    const taskTitles = new Map<string, string>();
+    let tasks: ArenaTaskSummaryDto[] = [];
     try {
-      const tasks = await this.listTasks();
-      for (const task of tasks) {
-        taskTitles.set(task.id, task.title);
-      }
+      tasks = await this.listTasks();
     } catch {
       // Historical results stay readable even if a task folder has been edited or removed.
     }
+    this.store.measureLimits(this.kindOf, this.now());
     return queryArenaResults({
       db: this.db,
       catalog: this.catalog,
-      recipes: this.recipes,
-      taskTitles,
-      ...(filter.taskId === undefined ? {} : { taskId: filter.taskId }),
-      ...(filter.taskVersion === undefined ? {} : { taskVersion: filter.taskVersion }),
+      tasks,
+      nameOf: this.recipeName.bind(this),
+      ...filter,
     });
   }
 
   // --- scheduler -----------------------------------------------------------
 
   private finishActiveMatch(state: ActiveMatchState): void {
-    if (state.retryTimer !== undefined) {
-      clearTimeout(state.retryTimer);
-      state.retryTimer = undefined;
-    }
-    if (this.activeMatch === state) {
-      this.activeMatch = undefined;
-    }
+    if (this.activeMatch === state) this.activeMatch = undefined;
     state.resolveSettled();
   }
 
@@ -1019,7 +1186,7 @@ export class ArenaService {
       for (const account of candidate.provider_accounts) {
         state.busyAccounts.add(account);
       }
-      this.launchRun(state, candidate);
+      void this.executeRun(state, candidate);
     }
 
     if (state.pending.length === 0 && state.inFlight.size === 0) {
@@ -1039,128 +1206,133 @@ export class ArenaService {
     }
   }
 
-  private launchRun(state: ActiveMatchState, run: PlannedRun): void {
-    const runner = this.runner!;
-    const runStartMs = this.now();
-    const runStartIso = new Date(runStartMs).toISOString();
-    const beforeCapture = captureBeforeLimits(this.db, run.recipe, runStartMs);
-    this.store.markRunRunning(run.id, runStartIso);
-
-    const taskPromise = (async () => {
-      try {
-        // Lets the caller register this run first, so a runner that throws at once still ends it.
-        await Promise.resolve();
-        const result = await runner.run(
-          {
-            sessionId: run.session_id,
-            task: state.task,
-            recipe: run.recipe,
-          },
+  /** One run, from its login check to its row. */
+  private async executeRun(state: ActiveMatchState, run: PlannedRun): Promise<void> {
+    const startedMs = this.now();
+    const ended = (status: EndedRun["status"], failure: string | null = null): EndedRun => {
+      const endedMs = Math.max(startedMs, this.now());
+      return {
+        status,
+        failure,
+        check_passed: null,
+        check_exit_code: null,
+        cases_passed: null,
+        cases_total: null,
+        files_changed: null,
+        lines_added: null,
+        lines_removed: null,
+        has_evidence: false,
+        started_at: new Date(startedMs).toISOString(),
+        ended_at: new Date(endedMs).toISOString(),
+        duration_ms: endedMs - startedMs,
+        questions: 0,
+        refusals: 0,
+        stops: 0,
+      };
+    };
+    this.store.markRunRunning(run.id, new Date(startedMs).toISOString());
+    state.inFlight.set(run.id, "signing_in");
+    try {
+      // Lets `pump` finish its round first, so that a runner that throws at once does not re-enter it.
+      await null;
+      const { recipe, session_id: sessionId } = run;
+      const { task } = state;
+      const notReady = await this.runner!.notReady(recipe, task.manifest.time_limit_seconds);
+      let result: ArenaRunResult | undefined;
+      if (notReady === null && state.stopReason === null) {
+        const onPhase = (phase: ArenaRunPhase) => {
+          if (state.inFlight.has(run.id)) state.inFlight.set(run.id, phase);
+        };
+        result = await this.runner!.run(
+          { sessionId, task, recipe, onPhase },
           state.controller.signal,
         );
-        if (this.collectUsage !== undefined) {
-          await this.collectUsage(run.session_id, run.provider_account).catch(() => undefined);
-        }
-        const nowEndMs = Math.max(runStartMs, this.now());
-        if (!this.db.open) return;
-
-        if (state.stopReason !== null) {
-          const stoppedAtIso = new Date(nowEndMs).toISOString();
-          const limits = resolveRunLimits(
-            this.db,
-            beforeCapture,
-            run.id,
-            run.session_id,
-            runStartMs,
-            nowEndMs,
-            false,
-          );
-          this.store.completeRun(run.id, {
-            status: state.stopReason,
-            failure: null,
-            check_passed: null,
-            check_exit_code: null,
-            started_at: runStartIso,
-            ended_at: stoppedAtIso,
-            duration_ms: Math.max(0, nowEndMs - runStartMs),
-            questions: 0,
-            stops: 0,
-            ...limits,
-          });
-          return;
-        }
-
-        const effectiveStartMs = parseTimestampMs(result.startedAt, runStartMs);
-        const effectiveEndMs = Math.max(
-          effectiveStartMs,
-          parseTimestampMs(result.endedAt, nowEndMs),
-        );
-        const limitEndMs = Math.max(nowEndMs, effectiveEndMs);
-        const finished = result.outcome === "finished" || result.outcome === "timed_out";
-        const limits = resolveRunLimits(
-          this.db,
-          beforeCapture,
-          run.id,
-          run.session_id,
-          Math.min(runStartMs, effectiveStartMs),
-          limitEndMs,
-          finished,
-        );
-
-        this.store.completeRun(run.id, {
-          status: result.outcome,
-          failure: result.outcome === "failed" ? sanitizeFailureCode(result.failure) : null,
-          check_passed: result.check === null ? null : result.check.passed,
-          check_exit_code: result.check === null ? null : result.check.exitCode,
-          started_at: Number.isFinite(Date.parse(result.startedAt))
-            ? result.startedAt
-            : runStartIso,
-          ended_at: Number.isFinite(Date.parse(result.endedAt))
-            ? result.endedAt
-            : new Date(nowEndMs).toISOString(),
-          duration_ms: Math.max(0, Math.round(effectiveEndMs - effectiveStartMs)),
-          questions: Math.max(0, Math.trunc(result.questions)),
-          stops: Math.max(0, Math.trunc(result.stops)),
-          ...limits,
-        });
-      } catch {
-        const nowEndMs = Math.max(runStartMs, this.now());
-        if (!this.db.open) return;
-        const endedAtIso = new Date(nowEndMs).toISOString();
-        const limits = resolveRunLimits(
-          this.db,
-          beforeCapture,
-          run.id,
-          run.session_id,
-          runStartMs,
-          nowEndMs,
-          false,
-        );
-        const status = state.stopReason ?? "failed";
-        this.store.completeRun(run.id, {
-          status,
-          failure: status === "failed" ? "runner_error" : null,
-          check_passed: null,
-          check_exit_code: null,
-          started_at: runStartIso,
-          ended_at: endedAtIso,
-          duration_ms: Math.max(0, nowEndMs - runStartMs),
-          questions: 0,
-          stops: 0,
-          ...limits,
-        });
-        if (status === "failed") {
-          this.logger?.warn({ match_id: state.matchId, run_id: run.id }, "arena run failed");
-        }
-      } finally {
-        state.inFlight.delete(run.id);
-        for (const account of run.provider_accounts) {
-          state.busyAccounts.delete(account);
-        }
-        this.pump(state);
+        await this.collectUsage?.(sessionId, run.provider_account).catch(() => undefined);
       }
-    })();
+      if (!this.db.open) return;
+      if (state.stopReason !== null) {
+        this.store.completeRun(run.id, ended(state.stopReason));
+      } else if (result !== undefined) {
+        this.store.completeRun(run.id, {
+          ...ended(result.outcome),
+          ...this.outcomeOf(task, result, startedMs),
+          has_evidence: result.evidence !== null && this.saveEvidence(run.id, result.evidence),
+        });
+      } else if (notReady !== null) {
+        // The rest of this setup would be told the same.
+        const isSame = (other: PlannedRun) =>
+          other.recipe_id === recipe.id && other.recipe_version === recipe.version;
+        const others = state.pending.filter(isSame);
+        state.pending = state.pending.filter((other) => !isSame(other));
+        const failed = ended("failed", "not_ready");
+        for (const { id } of [run, ...others]) {
+          this.store.completeRun(id, {
+            ...failed,
+            ...(id === run.id ? {} : { started_at: null, duration_ms: null }),
+            has_evidence: this.saveEvidence(id, errorEvidence(notReady)),
+          });
+        }
+      }
+    } catch (error) {
+      if (!this.db.open) return;
+      const { matchId: match_id, stopReason } = state;
+      this.logger?.warn({ err: error, match_id, run_id: run.id }, "arena run failed");
+      this.store.completeRun(
+        run.id,
+        stopReason === null ? ended("failed", "runner_error") : ended(stopReason),
+      );
+    } finally {
+      state.inFlight.delete(run.id);
+      for (const account of run.provider_accounts) state.busyAccounts.delete(account);
+      this.pump(state);
+    }
+  }
 
-    state.inFlight.set(run.id, taskPromise);
+  private outcomeOf(
+    { manifest }: LoadedArenaTask,
+    { check, changes, evidence, ...result }: ArenaRunResult,
+    launchedMs: number,
+  ): Partial<EndedRun> {
+    const startedMs = parseTimestampMs(result.startedAt, launchedMs);
+    const endedMs = Math.max(startedMs, parseTimestampMs(result.endedAt, this.now()));
+    const total = manifest.cases;
+    const cases = evidence?.cases;
+    // No case at all with a check that passed means its report was not understood.
+    const isCounted =
+      total !== undefined &&
+      check !== null &&
+      cases !== undefined &&
+      (cases.length > 0 || !check.passed);
+    const passed = isCounted ? cases.filter((one) => one.passed).length : null;
+    const count = (value: number | undefined) =>
+      value === undefined ? null : Math.max(0, Math.trunc(value));
+    return {
+      failure: result.outcome === "failed" ? sanitizeFailureCode(result.failure) : null,
+      // Code that ends the test program early must not pass by the tests that never ran.
+      check_passed: check && check.passed && (passed === null || passed >= total!),
+      check_exit_code: check?.exitCode ?? null,
+      cases_passed: passed,
+      cases_total: passed === null ? null : total!,
+      files_changed: count(changes?.files),
+      lines_added: count(changes?.added),
+      lines_removed: count(changes?.removed),
+      started_at: new Date(startedMs).toISOString(),
+      ended_at: new Date(endedMs).toISOString(),
+      duration_ms: endedMs - startedMs,
+      questions: count(result.questions)!,
+      refusals: count(result.refusals)!,
+      stops: count(result.stops)!,
+    };
+  }
+
+  /** Whether it was kept. A run counts all the same without it. */
+  private saveEvidence(runId: string, evidence: NewEvidence): boolean {
+    try {
+      this.evidenceFiles.save(runId, evidence);
+      return true;
+    } catch (error) {
+      this.logger?.warn({ err: error, run_id: runId }, "what a run left could not be kept");
+      return false;
+    }
   }
 }

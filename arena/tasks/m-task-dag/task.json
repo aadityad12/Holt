@@ -2,11 +2,13 @@
   "schema_version": 1,
   "id": "m-task-dag",
   "title": "Task dependency DAG planner and concurrent scheduler CLI",
+  "summary": "Plan the order of tasks that depend on each other and run them side by side, with a command line.",
   "tier": "M",
   "kind": "bulk-implementation",
   "time_limit_seconds": 900,
   "starting_point": "starting-point",
   "instructions": "instructions.md",
   "hidden_tests": "hidden-tests",
-  "check_command": ["node", "--test", "test/hidden/check.test.mjs"]
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 5
 }

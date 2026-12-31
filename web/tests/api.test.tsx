@@ -4,9 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   apiRequest,
+  deleteArenaMatch,
+  deleteArenaTask,
   fetchScout,
   fetchStatus,
   redirectToPair,
+  removeWaitingArenaMatch,
   UnauthorizedError,
 } from "../src/api.js";
 import { App } from "../src/App.js";
@@ -16,6 +19,20 @@ describe("API client", () => {
     cleanup();
     vi.restoreAllMocks();
   });
+
+  it.each([deleteArenaMatch, deleteArenaTask, removeWaitingArenaMatch])(
+    "sends JSON with a delete, which the server takes nothing else for",
+    async (remove) => {
+      const fetchFn = vi.fn<typeof fetch>(
+        async () => new Response(JSON.stringify({ matches: [], tasks: [] }), { status: 404 }),
+      );
+      await expect(remove("some-id", { fetchFn })).rejects.toThrow();
+      expect(fetchFn.mock.calls[0]?.[1]).toMatchObject({
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  );
 
   it("enables zod jitless mode and sets Content-Type only when a request body is present", async () => {
     expect(z.config().jitless).toBe(true);

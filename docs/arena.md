@@ -46,8 +46,10 @@ Field rules:
 - `effort` (optional, nullable): one of `low`, `medium`, `high`, `xhigh`, `max`, or `null` / omitted for the model's default.
 - `provider_account` (required): lowercase identifier matching `/^[a-z][a-z0-9_-]{0,63}$/` identifying which provider account the setup uses.
 - `prompt` (optional): inline prompt text, up to 64 KiB UTF-8, no NUL bytes.
-- `skill_files` (optional, default `[]`): up to 32 entries (`path` + `content`), at most 256 KiB per file and 1 MiB total. Every `path` must be a unique relative POSIX path with no leading or trailing `/`, no backslashes, no control characters, and no `.`, `..`, or `.git` segments.
-- `helper_agents` (optional, default `[]`): up to 16 entries with unique `name`s (`/^[a-z][a-z0-9_-]{0,63}$/`), required `model`, and optional `role`, `tool`, `effort`, `provider_account`, and `prompt`.
+- `skill_files` (optional, default `[]`): up to 32 entries (`path` + `content`), at most 256 KiB per file and 1 MiB total. Every `path` must be a unique relative POSIX path with no leading or trailing `/`, no backslashes, no control characters, and no `.`, `..`, or `.git` segments. It starts with the skill's folder, which has a `SKILL.md` and is not `synced`.
+- `helper_agents` (optional, default `[]`): up to 16 entries with unique `name`s (`/^[a-z][a-z0-9_-]{0,63}$/`), required `model`, and optional `role`, `tool`, `effort`, `provider_account`, and `prompt`. Only Claude Code setups can have helpers, and a helper's `tool` and `provider_account` must be the setup's own.
+
+`recipeRunProblems` refuses setups that could never run when they are saved, with the field named. One stored before that rule stays readable.
 
 ### Immutable versioned storage
 
@@ -83,13 +85,15 @@ arena/tasks/<id>/
   "schema_version": 1,
   "id": "s-env-template",
   "title": "Env file parser and schema validator CLI",
+  "summary": "Write a parser for .env files that checks them against a schema, and a command for it.",
   "tier": "S",
   "kind": "bulk-implementation",
   "time_limit_seconds": 300,
   "starting_point": "starting-point",
   "instructions": "instructions.md",
   "hidden_tests": "hidden-tests",
-  "check_command": ["node", "--test", "test/hidden/check.test.mjs"]
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 5
 }
 ```
 
@@ -97,11 +101,14 @@ Validation rules:
 
 - Unknown fields are rejected (`z.strictObject`).
 - `id`: `/^[a-z0-9][a-z0-9_-]{0,63}$/`, matching the folder name when loaded through `loadArenaTasks`.
-- `tier`: `"S"` or `"M"`.
-- `kind`: `"bulk-implementation"`.
+- `summary`: one plain sentence on the work, up to 300 characters.
+- `tier`: `"S"`, `"M"` or `"L"`.
+- `kind`: one of `ARENA_TASK_KINDS` in `@holt/shared`.
 - `time_limit_seconds`: integer from `30` to `7200`.
 - `starting_point`, `instructions`, and `hidden_tests`: safe relative POSIX paths inside the task folder that do not overlap each other and contain no `.`, `..`, or `.git` segments.
-- `check_command`: non-empty argument list (never run through a shell); `check_command[0]` must be a bare program name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`).
+- `check_command`: non-empty argument list (never run through a shell); `check_command[0]` must be a bare program name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`). A task without one is judged by votes only, and has no `hidden_tests` or `cases`.
+- `cases` (optional): how many top-level tests the check reports. The score is out of them, so the check must list them (`--test-reporter=tap`).
+- `source` (own tasks only): the commit the starting point is from, and how many of its files were left out.
 - No relative file path inside `hidden_tests` may collide with a file in `starting_point`.
 - Symlinks, special files (FIFOs, sockets, devices), and `.git` directories anywhere inside a task folder are refused.
 
@@ -193,67 +200,141 @@ Starter tasks live in `arena/tasks/`, with matching reference solutions stored s
 5. Add a reference solution under `arena/reference-solutions/<id>/` containing the files that solve the task.
 6. Run `pnpm --filter @holt/server test` — `server/tests/arena-starter-tasks.test.ts` automatically discovers every task in `arena/tasks/` and verifies that the untouched starting point fails `check_command` while the reference solution passes both `check_command` and `node --test`.
 
+## Your own tasks
+
+A task can also come from one of your projects: a commit to start from, what to do, and
+maybe a check. `POST /api/arena/tasks` makes one and `DELETE /api/arena/tasks/:id` removes
+it; its results stay. Each is a folder in the format above under
+`<data_dir>/arena/tasks/own-<16 hex>/`, readable only by `holt`, and is listed with the
+starter tasks. A task never changes: make a new one instead.
+
+- **The starting point** is what is committed at `start_at` (a branch, tag or commit), not
+  what lies in the folder. `agentctl commit-files` reads it from git's objects as `agent`:
+  nothing is checked out, so no hook, filter, conversion or Git LFS of the project runs. Links
+  and submodules are left out and counted (`skipped`). More than 5,000 files or 16 MB is refused.
+- **The check** is a program and its arguments, with up to 16 hidden files of up to 256 KiB each. A
+  hidden file cannot replace a file of the starting point.
+- **Without a check** nothing says passed or failed: such runs are `ungraded`, and only your
+  blind votes judge them.
+- `requirePrivateTaskTree` in `tasks.ts` is what the runner asks before it uses such a folder:
+  all of it must belong to the server's user and be closed to everybody else.
+
 ## Matches (`server/src/arena/match.ts`, `store.ts`, `runner.ts`)
 
-A match runs one task version against two or more recipe versions for `N` repeats (default `3`, maximum `50`). Only one match runs at a time; starting a second while one is running returns `409 Conflict`.
+A match runs one task version with one or more recipe versions for `N` repeats (default `3`, maximum `50`). Only one match runs at a time; starting a second while one is running returns `409 Conflict`.
 
 ### Scheduling and shared limits
 
 - **Account isolation:** Every recipe occupies its `provider_account` plus any `provider_account` named by its `helper_agents`. Runs that share any account never overlap. Runs with disjoint accounts run side by side.
 - **Fair interleaving:** Runs are queued by repeat across setups (`repeat 1: A, B; repeat 2: A, B; ...`) rather than running all repeats of one setup before the next.
 - **Shared session limit:** Active Arena runs count toward `sessions.max_sessions` alongside Work sessions and Applier drafts. When capacity is full, queued Arena runs wait for a free slot rather than exceeding the limit.
+- **Ready first:** Before each run Holt asks whether the tool can start and its login lasts (`runner.notReady`). If not, the run ends `failed` with `not_ready` and the reason, and so do the other runs of that setup, without asking again. Other setups go on.
 - **Cancel and restart:** Cancelling a match aborts active runs and marks queued and active runs `cancelled`. After a server restart, any match or run left in progress becomes `interrupted`; it is never silently repeated and never counted as passed or failed.
-- **Database storage (`0019_arena.sql`):** `arena_matches` and `arena_runs` store only ids, version hashes, accounts, timings, check results, question/stop counts, and limit readings — never prompt text, instructions, transcripts, or agent output.
+- **Deleting:** An ended match can be deleted with its runs, what they left and its votes. Usage records stay.
 - **No runner configured:** Holt sets up the runner in production only (`NODE_ENV=production`, which the systemd unit sets). Without it, all read endpoints and recipe edits still work, while `POST /api/arena/matches` refuses with `503`.
+
+### What a run counts as
+
+`arenaRunVerdict` in `@holt/shared` is the one rule, for results, summaries and estimates:
+
+| Verdict    | Run                                            | In the pass rate | Measured |
+| ---------- | ---------------------------------------------- | ---------------- | -------- |
+| `passed`   | finished, its check passed                     | yes              | yes      |
+| `failed`   | finished, its check failed; or out of time     | yes              | yes      |
+| `ungraded` | finished, the task has no check                | no               | yes      |
+| `broken`   | Holt or the tool failed (`status` is `failed`) | no               | no       |
+| `stopped`  | cancelled or interrupted                       | no               | no       |
+| `active`   | queued or running                              | no               | no       |
+
+"Measured" runs are in the medians of tokens, cost, time and the rest. The others are counted
+under `excluded`.
+
+**The score** of a run is the share of the task's `cases` that passed. A run whose check does
+not list its cases scores 1 or 0. A run out of time never passes, but scores what it finished.
+A check that says it passed with fewer passed cases than the task has counts as failed: code
+that ends the test program early must not pass.
+
+### What a run leaves
+
+The change as a diff, the agent's last message, its steps, the check's cases and output, and
+why it broke go into `<data_dir>/arena/runs/<run id>.json` (`0600`, not in the database and not
+in its backup). Secrets are taken out first. A file that is damaged reads as none. If it cannot
+be written, the run counts all the same. What a run does at the moment (`phase`) is kept in memory
+only. The tables `arena_matches` and `arena_runs` hold ids, versions, accounts, times, counts,
+check results and limit readings, and no text.
 
 ### Estimate confirmation
 
-Before starting a match, call `POST /api/arena/estimate`. Estimates are computed strictly from earlier `finished` runs of the exact same task version and recipe version. When there are none (or usage is unpriced), the estimate reports `unknown` instead of guessing.
+Before starting a match, call `POST /api/arena/estimate`. An estimate is the median of the earlier measured runs of exactly this task version and recipe version. `sample_count` says how many there are. The cost is the median of those with a known cost, `cost_sample_count` of them. With none it is `unknown`, never a guess. It also asks each tool of the match once whether it is ready, side by side, and says what is wrong as `unavailable_reason`.
 
-The estimate response includes a deterministic `estimate_hash`. `POST /api/arena/matches` must echo that `estimate_hash`. If the task version, earlier runs, or availability changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
+The response includes an `estimate_hash` over the versions, the repeats and the numbers; whether a tool is ready is no part of it. `POST /api/arena/matches` must echo it. If the task version or the earlier runs changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
 
 ### Waiting for left over quota
 
-With **Use quota up** turned on in Usage → Limits, a confirmed match can wait instead of starting: `POST /api/arena/waiting` takes the same body as `POST /api/arena/matches`, with the same `estimate_hash`, and `DELETE /api/arena/waiting/:id` takes it off the list. `GET /api/arena/matches` has the list as `waiting`, each with what stood in the way. The list is the table `arena_waiting` (migration 0033), pins the task and recipe versions, and holds at most 10 matches. When a match starts and what it must fit in is in [Saving quota](operations.md#saving-quota); it keeps its id.
+With **Use quota up** turned on in Usage → Limits, a confirmed match can wait instead of starting: `POST /api/arena/waiting` takes the same body as `POST /api/arena/matches`, with the same `estimate_hash`, and `DELETE /api/arena/waiting/:id` takes it off the list. `GET /api/arena/matches` has the list as `waiting`, each with what stood in the way. The list is the table `arena_waiting` (migrations 0033 and 0039), pins the task and recipe versions, keeps the estimate you confirmed, and holds at most 10 matches. If the tokens or the cost have grown by more than a quarter since, the match does not start and says `changed`. When a match starts and what it must fit in is in [Saving quota](operations.md#saving-quota); it keeps its id.
 
 ### Measurements per run
 
-- **Tokens and API-equivalent dollars:** Read from `usage_events` by the run's `holt-<8 hex>` session id using the price catalog (`prices/models.toml`). Unknown prices stay `null` (`unknown`), never `0`.
-- **Percent of plan (`5h` and `7d`):** Computed from `limit_snapshots` before and after the run, and left blank with a reason code whenever attribution would be misleading:
-  - `missing_before_reading` / `missing_after_reading` — no snapshot before or after (the normal case for Claude, where readings are entered by hand)
-  - `stale_before_reading` / `stale_after_reading` — snapshot is older than the freshness bound
+- **Tokens and API-equivalent dollars:** Read from `usage_events` by the run's `holt-<8 hex>` session id using the price catalog (`prices/models.toml`). Unknown prices stay `null` (`unknown`), never `0`. The events carry the app `arena`.
+- **Percent of plan (`5h` and `7d`):** The last limit reading before the run against the first one after its last use. That one may come minutes later, so it is filled in then. An account belongs to the subscription of its provider in `config.toml`, whatever its name. The value is blank, with a reason code, whenever it would mislead:
+  - `missing_before_reading` / `missing_after_reading` — no reading before, or none after yet
+  - `stale_before_reading` / `stale_after_reading` — the reading is too far from the run
   - `window_reset` — the subscription window reset between readings
-  - `other_account_usage` — another usage event, Work session, Applier draft, or overlapping run used the same provider during the span
+  - `other_account_usage` — a chat, a draft, an overlapping run or anything else used the same subscription between the readings. An Arena run that had ended before is no other use
   - `multiple_accounts` — the recipe spans multiple provider accounts
-  - `unsupported_provider` — the setup's tool has no tracked limit snapshots
-  - `run_not_finished` — the run was cancelled, interrupted, or failed before finishing
-- **Other counts:** Wall-clock duration (`duration_ms`), `questions`, and `stops`.
+  - `unsupported_provider` — the setup's tool has no tracked limit readings
+  - `run_not_finished` — the run was cancelled, interrupted, or broke
+- **Other counts:** files and lines changed, wall-clock duration (`duration_ms`), `questions`, `refusals` and `stops`.
+
+### Blind votes
+
+Two results of one match with the same repeat number, from two setups, make a pair to vote on
+once both have ended and left something. `GET /api/arena/matches/:id/ballot` gives one pair:
+only the two diffs and last messages, on random sides. It has no names, run ids, times or
+order. The same pair comes back on a reload until it is voted on, with
+`POST /api/arena/ballots/:id/vote` and `left`, `right` or `tie`. Only that answer says which
+runs they were. A pair is voted on once. What an agent wrote about itself is not removed.
 
 ### Results and statistical rules (`server/src/arena/results.ts`)
 
-Results are grouped strictly by `(task_id, task_version)`. Two versions of a task are never mixed. `interrupted`, `cancelled`, and in-progress runs are excluded and counted visibly. Every reported metric carries its own sample count `n`.
+Results are grouped strictly by `(task_id, task_version)`. Two versions of a task are never mixed. Every reported metric carries its own sample count `n`.
 
 Pairwise comparisons reuse `server/src/eval/stats.ts`:
 
 - **Under 10 runs per setup:** `"too few to compare"`, and no setup is named as better.
 - **10 to 29 runs per setup:** `"inconclusive"`, and no setup is named as better.
-- **30 or more runs per setup:** `"difference found in this sample"` only for a metric whose 95% interval for the difference excludes zero (Newcombe-Wilson for pass rate; percentile bootstrap for continuous medians). Otherwise `"inconclusive"`.
+- **30 or more runs per setup:** `"difference found in this sample"` only for a metric whose 95% interval for the difference excludes zero (Newcombe-Wilson for the pass rate; percentile bootstrap of the means for the score and of the medians for the others). Otherwise `"inconclusive"`.
+
+**Rankings** put setups in order over the tasks of one kind and tier, by the current version of
+each task. Every task weighs the same, however many runs it has. Rows only compare over the
+same tasks, so the least-run tasks are left out until at least two setups have run all the
+rest; setups that lack one of those are listed as `missing`. The order is the mean score, then the
+pass rate. A value is `null` unless it is known for each of the tasks; tasks without a check have no
+part in score and pass rate. There is no ranking while no two setups share a task, nor when
+the results are asked for one task.
 
 ## HTTP API (`/api/arena`)
 
-All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and agent-socket requests (`403`), and set `cache-control: no-store`. Match creation, cancellation, and recipe changes are recorded in the audit log with ids and counts only.
+All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and agent-socket requests (`403`), and set `cache-control: no-store`. Changes are recorded in the [audit log](operations.md#audit-log) with ids and counts only.
 
-- `GET /api/arena/tasks` — list available tasks (`id`, `title`, `tier`, `kind`, `time_limit_seconds`, `version`; never hidden-test names, hidden-test contents, or reference solutions).
+- `GET /api/arena/tasks` — list the tasks, smallest first (never hidden-test names, hidden-test contents, or reference solutions).
+- `GET /api/arena/tasks/:id` — one task with its instructions and the paths of its starting point.
+- `POST /api/arena/tasks` — make a task from a project.
+- `DELETE /api/arena/tasks/:id` — delete one of your own tasks. Refused (`409`) for a starter task and while a match runs it.
 - `GET /api/arena/recipes` — list the latest version of every setup recipe.
 - `GET /api/arena/recipes/:id` — read one recipe and all of its stored versions.
 - `POST /api/arena/recipes` — create a recipe at version `1`.
 - `PUT /api/arena/recipes/:id` — save a new immutable version of an existing recipe.
-- `POST /api/arena/estimate` — calculate an estimate and confirmation `estimate_hash`.
+- `POST /api/arena/estimate` — calculate an estimate and confirmation `estimate_hash`. A setup may name its `recipe_version`; otherwise it is the latest.
 - `POST /api/arena/matches` — start a match after confirming `estimate_hash`.
-- `GET /api/arena/matches` — list matches newest first.
+- `GET /api/arena/matches` — list matches newest first, each with its setups' counts and score.
 - `GET /api/arena/matches/:id` — get one match and all of its runs with measurements.
 - `POST /api/arena/matches/:id/cancel` — cancel a running match.
-- `GET /api/arena/results` — get grouped results and comparisons (optional `task_id` and `task_version` query filters).
+- `DELETE /api/arena/matches/:id` — delete an ended match.
+- `GET /api/arena/runs/:id/evidence` — what one run left.
+- `GET /api/arena/matches/:id/ballot` — the next pair to vote on, and how many remain.
+- `POST /api/arena/ballots/:id/vote` — vote on it.
+- `GET /api/arena/results` — results, comparisons and rankings (optional `task_id` and `task_version` query filters).
 
 ## Web pages (`web/src/arena/`)
 

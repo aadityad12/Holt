@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkPricesFile } from "../../scripts/check-prices.js";
+import { ArenaStore } from "../src/arena/store.js";
 import { createAudit } from "../src/audit.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { createHoltMetrics } from "../src/holt-metrics.js";
@@ -11,7 +12,7 @@ import { createLogger } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
 import { UsageCollector } from "../src/usage/ingest.js";
 import { loadPriceCatalog, parsePriceCatalog, priceForRecord } from "../src/usage/prices.js";
-import { formatCsvCell } from "../src/usage/store.js";
+import { formatCsvCell, querySessionUsage } from "../src/usage/store.js";
 
 const SYNTHETIC_PRICES_TOML = `
 schema = 1
@@ -212,6 +213,90 @@ describe("usage collector, SQLite upsert, routes, CSV export, and metrics", () =
     for (const dir of dirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("files what an Arena run used under Arena, and finds it by its session", async () => {
+    const { db, dir } = openTestDb();
+    dirs.push(dir);
+    const catalog = parsePriceCatalog(SYNTHETIC_PRICES_TOML);
+    const at = "2026-12-17T12:00:00.000Z";
+    const hash = "0".repeat(64);
+    const store = new ArenaStore(db);
+    store.createMatch(
+      {
+        id: "match-0123456789abcdef",
+        task_id: "s-demo",
+        task_version: hash,
+        repeats: 1,
+        status: "running",
+        estimate_hash: hash,
+        created_at: at,
+        started_at: at,
+        ended_at: null,
+      },
+      [
+        {
+          id: "run-1",
+          match_id: "match-0123456789abcdef",
+          task_id: "s-demo",
+          task_version: hash,
+          recipe_id: "setup",
+          recipe_version: 1,
+          provider_account: "claude",
+          provider_accounts: ["claude"],
+          repeat_number: 1,
+          schedule_order: 0,
+          session_id: "holt-0a1b2c3d",
+        },
+      ],
+    );
+    insertSession(db, "holt-11223344", { key: "org/lib#9", repo: "org/lib", provider: "claude" });
+    const collector = new UsageCollector({
+      db,
+      catalog,
+      now: () => Date.parse(at),
+      reader: {
+        readUsage: async (id8: string) => ({
+          records: [
+            {
+              ts: Date.parse(at) - 1_000,
+              provider: "claude",
+              model: "test-claude-1",
+              native_session_id: `native-${id8}`,
+              dedupe_id: `message-${id8}`,
+              service_tier: "standard",
+              input_tokens: 100,
+              cache_read_tokens: 0,
+              cache_write_5m_tokens: 0,
+              cache_write_1h_tokens: 0,
+              output_tokens: 20,
+              reasoning_tokens: 0,
+              web_search_requests: 0,
+              cache_split_assumed: false,
+              parser_version: 1,
+            },
+          ],
+          cursor: "1|c1:1:50|",
+          skipped_unparsed: 0,
+          skipped_unknown_shape: 0,
+        }),
+      },
+    });
+    await collector.pollSessionById("holt-0a1b2c3d", "claude");
+    await collector.pollSessionById("holt-11223344", "claude");
+    const apps = db.prepare("SELECT session_id, app FROM usage_events ORDER BY session_id").all();
+    expect(apps).toEqual([
+      { session_id: "holt-0a1b2c3d", app: "arena" },
+      { session_id: "holt-11223344", app: null },
+    ]);
+    expect(querySessionUsage(db, catalog, "holt-0a1b2c3d")).toBeDefined();
+    // Also a row from before runs were tagged, and one whose match is gone.
+    db.prepare("UPDATE usage_events SET app = NULL").run();
+    expect(querySessionUsage(db, catalog, "holt-0a1b2c3d")).toBeDefined();
+    db.prepare("UPDATE usage_events SET app = 'arena' WHERE session_id = 'holt-0a1b2c3d'").run();
+    store.deleteMatch("match-0123456789abcdef");
+    expect(querySessionUsage(db, catalog, "holt-0a1b2c3d")).toBeDefined();
+    expect(querySessionUsage(db, catalog, "holt-ffffffff")).toBeUndefined();
   });
 
   it("ingests incrementally, resumes cursors across restart, deduplicates, and updates Prometheus metrics", async () => {

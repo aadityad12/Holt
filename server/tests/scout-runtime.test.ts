@@ -305,6 +305,7 @@ describe("the Arena runner in startServer", () => {
     const config = makeConfig(makeTempDir());
     const createArenaRunner = vi.fn<NonNullable<StartOptions["createArenaRunner"]>>(() => ({
       unavailable: () => null,
+      notReady: vi.fn(),
       run: vi.fn(),
     }));
     const server = await startServer(config, { ...options, createArenaRunner });

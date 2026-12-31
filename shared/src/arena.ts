@@ -97,6 +97,8 @@ export const arenaTaskDetailResponseSchema = z.strictObject({
   instructions: z.string(),
   /** Paths of the starting point. */
   files: z.array(z.string()),
+  /** For an own task: how many links and submodules of its commit were left out. */
+  skipped: z.number().int().nonnegative().optional(),
 });
 export type ArenaTaskDetailResponse = z.infer<typeof arenaTaskDetailResponseSchema>;
 

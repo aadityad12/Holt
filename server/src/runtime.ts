@@ -636,13 +636,14 @@ export async function startServer(
       },
       () => chatModels.providers(),
     );
+    const kindOf = (name: string) => {
+      const provider = providers.get(name);
+      return provider === undefined ? undefined : chatKind(provider);
+    };
     const quota = QuotaSaver.open({
       db,
       audit,
-      kindOf: (name) => {
-        const provider = providers.get(name);
-        return provider === undefined ? undefined : chatKind(provider);
-      },
+      kindOf,
       logger,
     });
     const applier = Applier.open({
@@ -932,6 +933,8 @@ export async function startServer(
       audit,
       hasCapacity: () => sessions.hasCapacity(),
       quota,
+      kindOf,
+      projectDir: (id) => workspaces.projects.get(id)?.dir,
       collectUsage: (sessionId, provider) => usageCollector.pollSessionById(sessionId, provider),
       logger,
       ...(options.createArenaRunner === undefined
