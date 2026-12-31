@@ -687,7 +687,7 @@ describe("Arena match page", () => {
     serve({}, [none]);
     open(`/arena/${none.id}`);
     await heading("No run worked.");
-    expect(href("Repeat all 2 setups, 1 run each (2 in total)")).toContain(
+    expect(href("Repeat these 2 setups, 1 run each (2 in total)")).toContain(
       "setup=opus-high%401&setup=codex%401&repeats=1",
     );
     cleanup();
@@ -699,7 +699,7 @@ describe("Arena match page", () => {
     ]);
     serve({}, [uneven]);
     open(`/arena/${uneven.id}`);
-    await screen.findByRole("link", { name: "Repeat all 2 setups, 5 runs each (10 in total)" });
+    await screen.findByRole("link", { name: "Repeat these 2 setups, 5 runs each (10 in total)" });
   });
 
   it("says that a cancelled match still stops, and asks until it has ended", async () => {

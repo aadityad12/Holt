@@ -144,7 +144,7 @@ function BrokenRuns({
       ))}
       {broken.length > 1 && taskId !== undefined ? (
         <ArenaLink to={newMatch(taskId, broken, most)} className="btn-secondary">
-          Repeat all {broken.length} setups, {plural(most, "run")} each ({most * broken.length} in
+          Repeat these {broken.length} setups, {plural(most, "run")} each ({most * broken.length} in
           total)
         </ArenaLink>
       ) : null}
