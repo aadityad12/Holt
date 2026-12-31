@@ -49,7 +49,7 @@ const PAGES: [string, string][] = [
   ["/work", "Keep hot tiles in the cache"],
   ["/usage", "Cost per day"],
   ["/usage/limits", "Is the plan worth it?"],
-  ["/arena", "Structured JSONL request-log rollup CLI"],
+  ["/arena", "Task dependency scheduler"],
   ["/applier", "Backend Engineer, Payments"],
   ["/history", "Pull request #82 opened"],
 ];
