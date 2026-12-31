@@ -19,7 +19,7 @@ import {
   loadProviders,
 } from "../src/sessions/providers.js";
 import { limitProviderOf } from "../src/arena/store.js";
-import { type ArenaRunnerParts, createArenaAgentRunner } from "../src/arena/agent-runner.js";
+import { createArenaAgentRunner } from "../src/arena/agent-runner.js";
 import { loadPriceCatalog, priceForRecord } from "../src/usage/prices.js";
 import { makeTempDir } from "./helpers.js";
 
@@ -863,8 +863,6 @@ describe("Gemini server, Arena, pricing, and migration integration", () => {
       // Verify Arena accepts gemini recipes
       const arena = createArenaAgentRunner({
         providers,
-        documents: {} as ArenaRunnerParts["documents"],
-        launcher: {} as ArenaRunnerParts["launcher"],
         launch: () => {
           throw new Error("not run");
         },

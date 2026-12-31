@@ -293,51 +293,6 @@ class DocumentWorkspaceTest(unittest.TestCase):
                 self.thread.join(timeout=3)
                 self.assert_nothing_written()
 
-    def renew(self, script, **config):
-        codex = self.control.parent / "codex"
-        codex.write_text(script)
-        codex.chmod(0o700)
-        self.provider = codex
-        server, client = socket.socketpair()
-        self.addCleanup(client.close)
-        client.settimeout(8)
-        threading.Thread(target=broker.handle, args=(server,), daemon=True).start()
-        lines = client.makefile("rb")
-        self.addCleanup(lines.close)
-        self.client = client
-        self.send({"dir": None, "session_id": "holt-0a1b2c3d"})
-        self.send({"mode": "renew", "command": str(codex), "args": [], "env": {}, **config})
-        return [json.loads(line)["type"] for line in lines]
-
-    def test_codex_renews_its_sign_in_without_a_model_and_says_nothing_of_it(self):
-        fake = f"""#!/usr/bin/python3
-import json, sys
-assert sys.argv[1:] == ["app-server"]
-with open({str(self.control / "asked")!r}, "w") as log:
-    for line in sys.stdin:
-        message = json.loads(line)
-        log.write(message["method"] + json.dumps(message.get("params", {{}}).get("refreshToken")) + " ")
-        log.flush()
-        if "id" in message:
-            print(json.dumps({{"method":"account/updated","params":{{}}}}), flush=True)
-            print(json.dumps({{"id":message["id"],"result":{{"account":{{"email":"owner@example.com"}}}}}}), flush=True)
-"""
-        self.assertEqual(self.renew(fake), ["status", "document_cleaned"])
-        self.assertEqual(
-            (self.control / "asked").read_text().split(), ["initializenull", "initializednull", "account/readtrue"]
-        )
-
-    def test_a_renewal_that_fails_or_names_another_program_is_an_error(self):
-        refuses = """#!/usr/bin/python3
-import json, sys
-print(json.dumps({"id":json.loads(sys.stdin.readline())["id"],"error":{"message":"secret"}}), flush=True)
-sys.stdin.read()
-"""
-        self.assertEqual(self.renew(refuses), ["status", "error", "document_cleaned"])
-        self.assertEqual(self.renew("#!/bin/sh\nexit 0\n"), ["status", "error", "document_cleaned"])
-        self.assertEqual(self.renew(refuses, command="/bin/sh"), ["error", "document_cleaned"])
-        self.assertEqual(self.renew(refuses, args=["exec"]), ["error", "document_cleaned"])
-
     def test_a_cleanup_failure_is_logged_without_a_path_and_is_not_acknowledged(self):
         class Stuck(ReadOnlyWorkspace):
             def cleanup(self):

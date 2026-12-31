@@ -2,11 +2,7 @@ import { spawn } from "node:child_process";
 import { chmod, cp, mkdir, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import {
-  type ArenaRunnerParts,
-  createArenaAgentRunner,
-  shareStarter,
-} from "../src/arena/agent-runner.js";
+import { createArenaAgentRunner, shareStarter } from "../src/arena/agent-runner.js";
 import { RecipeStore } from "../src/arena/recipes.js";
 import * as tasks from "../src/arena/tasks.js";
 import { loadArenaTask } from "../src/arena/tasks.js";
@@ -21,8 +17,17 @@ const provider = (name: string, tool: string): Provider => ({
   readOnlyArgs: [],
 });
 
-/** Readiness has tests of its own (arena-ready.test.ts). */
-const unused = { documents: {}, launcher: {} } as Pick<ArenaRunnerParts, "documents" | "launcher">;
+/** A folder whose files look like root's, as the starter tasks are. */
+let rootOwned: string | undefined;
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  const lstat = async (path: string) => {
+    const info = await fs.lstat(path);
+    if (rootOwned !== undefined && path.startsWith(rootOwned)) info.uid = 0;
+    return info;
+  };
+  return { ...fs, lstat };
+});
 
 async function fixture() {
   const dir = makeTempDir();
@@ -43,7 +48,7 @@ async function fixture() {
     provider_account: "claude-test",
   });
   return {
-    runner: createArenaAgentRunner({ providers, stagingRoot, launch, ...unused }),
+    runner: createArenaAgentRunner({ providers, stagingRoot, launch }),
     recipe,
     launch,
   };
@@ -117,7 +122,6 @@ describe("Arena recipe availability", () => {
         ]),
         launch: vi.fn(),
         stagingRoot: "/nonexistent",
-        ...unused,
       }).unavailable({
         tool: "claude",
         model: "opus",
@@ -168,6 +172,7 @@ async function run(
   {
     keepCheck = true,
     keepHidden = true,
+    isStarter = false,
     spareSeconds = 20,
     signal = new AbortController().signal,
   } = {},
@@ -176,7 +181,9 @@ async function run(
   const stagingRoot = join(dir, "staging");
   await mkdir(stagingRoot, { mode: 0o750 });
   // Private to this user, as the owner's own tasks are.
-  const taskDir = join(dir, "own", "s-env-template");
+  const taskRoot = join(dir, "tasks-of-root");
+  const taskDir = join(isStarter ? join(taskRoot, "tasks") : join(dir, "own"), "s-env-template");
+  rootOwned = isStarter ? taskRoot : undefined;
   await cp(new URL("../../arena/tasks/s-env-template", import.meta.url).pathname, taskDir, {
     recursive: true,
   });
@@ -185,7 +192,7 @@ async function run(
     await chmod(path, isFolder ? 0o700 : 0o600);
     if (isFolder) for (const name of await readdir(path)) await close(join(path, name));
   };
-  await close(taskDir);
+  await close(isStarter ? taskRoot : taskDir);
   const task = await loadArenaTask(taskDir);
   const original = tasks.loadArenaTask;
   vi.spyOn(tasks, "loadArenaTask").mockImplementation(async (path) => {
@@ -201,6 +208,7 @@ async function run(
   const runner = createArenaAgentRunner({
     providers: new Map([["claude-test", provider("claude-test", "claude")]]),
     stagingRoot,
+    ...(isStarter ? { taskRoot } : {}),
     spareSeconds: spareSeconds - task.manifest.time_limit_seconds - 60,
     launch: (id) => {
       const relay = spawn(
@@ -211,7 +219,6 @@ async function run(
       pids.push(relay.pid!);
       return relay;
     },
-    ...unused,
   });
   const recipe = new RecipeStore(dir).create("setup", {
     name: "Fixture",
@@ -280,6 +287,18 @@ describe("an Arena run", () => {
       { keepHidden: false },
     );
     expect(result.check).toEqual({ passed: true, exitCode: 0, casesPassed: 0 });
+  });
+
+  it("opens the network for the check of the owner's own task, and not of a starter task", async () => {
+    const script = `say({ type: "finished", ...left });
+      const { network } = await hear();
+      if (typeof network !== "boolean") process.exit(1);
+      say({ type: "check", code: 0, passed: network ? 1 : 0, output: "", output_cut: false, cases: [] });`;
+    expect((await run(script)).result.check?.casesPassed).toBe(1);
+    expect((await run(script, { isStarter: true })).result).toMatchObject({
+      failure: null,
+      check: { casesPassed: 0 },
+    });
   });
 
   it("keeps the story of a broken run and a fixed code for why", async () => {

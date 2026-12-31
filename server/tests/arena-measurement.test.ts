@@ -138,49 +138,40 @@ describe("what a run is recorded as", () => {
     expect(groups[0]!.setups[0]!.score.mean).toBe(count / 2);
   });
 
-  it("is free again at once when a match is cancelled while it signs in", async () => {
+  it("starts no run of a match that is cancelled while its tool is asked", async () => {
     const run = vi.fn(() => finished());
-    let isHeld = true;
-    const notReady = vi.fn<ArenaRunner["notReady"]>((_recipe, _seconds, starting) =>
-      starting === undefined || !isHeld
-        ? Promise.resolve(null)
-        : new Promise((resolve) => starting.addEventListener("abort", () => resolve(null))),
-    );
-    const h = harness({ runner: runnerOf(run, notReady) });
+    let answer!: () => void;
+    const asked = new Promise<null>((resolve) => (answer = () => resolve(null)));
+    const h = harness({
+      runner: runnerOf(run, () =>
+        h.service.activeRunCount() === 0 ? Promise.resolve(null) : asked,
+      ),
+    });
     const id = await start(h, ["setup-a"]);
-    // The estimate may not renew a sign-in, so it hands over no signal.
-    expect(notReady.mock.calls[0]).toEqual([expect.anything(), 120]);
-    expect(h.service.getMatch(id)!.runs[0]!.phase).toBe("signing_in");
-    expect(await h.service.cancelMatch(id, ACTOR)).toMatchObject({
+    const cancelled = h.service.cancelMatch(id, ACTOR);
+    answer();
+    expect(await cancelled).toMatchObject({
       match: { status: "cancelled", runs: [{ status: "cancelled" }] },
     });
     expect(run).not.toHaveBeenCalled();
-    isHeld = false;
     expect(await play(h, ["setup-a"])).toMatchObject({ status: "completed" });
   });
 
   it("shows what a running run does, in memory only", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
-    let ready!: () => void;
-    const isReady = new Promise<null>((resolve) => (ready = () => resolve(null)));
     let phase!: (phase: ArenaRunPhase) => void;
     const h = harness({
-      runner: runnerOf(
-        async (request) => {
-          phase = request.onPhase!;
-          phase("working");
-          await held;
-          return finished();
-        },
-        () => (h.service.activeRunCount() === 0 ? Promise.resolve(null) : isReady),
-      ),
+      runner: runnerOf(async (request) => {
+        phase = request.onPhase!;
+        await held;
+        return finished();
+      }),
     });
     const id = await start(h, ["setup-a", "setup-b"]);
     const phases = () => h.service.getMatch(id)!.runs.map((run) => run.phase);
-    expect(phases()).toEqual(["signing_in", null]);
-    ready();
-    await vi.waitFor(() => expect(phases()).toEqual(["working", null]));
+    expect(phases()).toEqual(["working", null]);
+    await vi.waitFor(() => expect(phase).toBeDefined());
     phase("checking");
     expect(phases()).toEqual(["checking", null]);
     const late = phase;
@@ -292,7 +283,6 @@ describe("a tool that is not ready", () => {
     const match = h.service.getMatch(created.match.id)!;
     expect(started).toEqual(["setup-b", "setup-b", "setup-b"]);
     expect(notReady.mock.calls.filter(([recipe]) => recipe.id === "setup-a")).toHaveLength(1);
-    expect(notReady).toHaveBeenCalledWith(expect.anything(), 120, expect.any(AbortSignal));
     expect(match.status).toBe("completed");
     const broken = match.runs.filter((run) => run.recipe_id === "setup-a");
     expect(broken).toHaveLength(3);

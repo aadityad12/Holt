@@ -194,7 +194,6 @@ export const failureText = (code: string | null): string =>
   lookup(FAILURES, code ?? "") ?? "The run stopped for a reason Holt does not know. Repeat it.";
 
 export const PHASES: Readonly<Record<NonNullable<ArenaRunDto["phase"]>, string>> = {
-  signing_in: "Signing in",
   working: "Working",
   checking: "Testing the result",
 };
