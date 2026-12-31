@@ -42,9 +42,10 @@ const eventSchema = z.discriminatedUnion("type", [
     questions: count.catch(0),
     refusals: count.catch(0),
     stops: count.catch(0),
+    duration_ms: count.nullable().catch(null),
     changes: z.strictObject({ files: count, added: count, removed: count }).nullable().catch(null),
   }),
-  z.looseObject({ type: z.literal("check"), code: count.max(255).nullable() }),
+  z.looseObject({ type: z.literal("check"), code: count.max(255).nullable(), passed: count }),
 ]);
 
 /** What the server hands the runner of Arena matches. */
@@ -205,6 +206,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
         failure: null,
         startedAt: new Date().toISOString(),
         endedAt: "",
+        durationMs: null,
         questions: 0,
         refusals: 0,
         stops: 0,
@@ -215,6 +217,8 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
       const stage = join(staging, sessionId);
       let failure = "start_failed";
       let owned = false;
+      /** The files being staged. Stopped or not, they are removed only once this has ended. */
+      let staged: Promise<void> = Promise.resolve();
       let relay: ReturnType<typeof launchArena> | undefined;
       let exited: Promise<unknown> = Promise.resolve();
 
@@ -248,12 +252,17 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
         const { check_command: command, time_limit_seconds: seconds } = current.manifest;
         failure = "start_failed";
         goOn();
-        await mkdir(stage, { mode: 0o750 });
-        owned = true;
-        await chmod(stage, 0o2750);
-        const starter = join(stage, "starter");
-        await createTaskWorkspace(current, starter);
-        await shareStarter(starter);
+        staged = (async () => {
+          await mkdir(stage, { mode: 0o750 });
+          owned = true;
+          await chmod(stage, 0o2750);
+          const starter = join(stage, "starter");
+          goOn();
+          await createTaskWorkspace(current, starter);
+          goOn();
+          await shareStarter(starter);
+        })();
+        await staged;
         goOn();
 
         const broker = launch(sessionId);
@@ -304,7 +313,8 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
               cases,
             });
             if (seen.success) result.evidence = seen.data;
-            result.check = { passed: event.code === 0, exitCode: event.code };
+            const { code, passed } = event;
+            result.check = { passed: code === 0, exitCode: code, casesPassed: passed };
             result.outcome = outcome;
             return;
           }
@@ -313,6 +323,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
             result.questions = event.questions;
             result.refusals = event.refusals;
             result.stops = event.stops;
+            result.durationMs = event.duration_ms;
             result.changes = event.changes;
             const { diff, diff_cut, answer, steps, steps_cut, error } = event;
             const left = { diff, diff_cut, answer, steps, steps_cut, error };
@@ -338,12 +349,16 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
           const gradingTask = await loadTrusted(task);
           const hasHidden = gradingTask.hiddenTestsDir !== null;
           if (hasHidden) {
-            const hidden = join(stage, "hidden");
             goOn();
-            await mkdir(hidden, { mode: 0o750 });
-            await chmod(hidden, 0o2750);
-            await copyHiddenTests(gradingTask, hidden);
-            await shareStarter(hidden);
+            staged = (async () => {
+              const hidden = join(stage, "hidden");
+              await mkdir(hidden, { mode: 0o750 });
+              await chmod(hidden, 0o2750);
+              await copyHiddenTests(gradingTask, hidden);
+              goOn();
+              await shareStarter(hidden);
+            })();
+            await staged;
           }
           failure = "check_failed";
           publish({ check: command, seconds: CHECK_SECONDS, hidden: hasHidden });
@@ -366,18 +381,19 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
         signal.removeEventListener("abort", end);
         clearTimeout(ceiling);
         if (relay !== undefined) await endRelay(relay, exited);
-        if (owned) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const isClean = await Promise.race([
-            rm(stage, { recursive: true, force: true }).then(
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const isClean = await Promise.race([
+          staged
+            .catch(() => undefined)
+            .then(() => (owned ? rm(stage, { recursive: true, force: true }) : undefined))
+            .then(
               () => true,
               () => false,
             ),
-            new Promise<false>((done) => (timer = setTimeout(done, CLEANUP_MS, false))),
-          ]);
-          clearTimeout(timer);
-          if (!isClean && result.outcome === "failed") result.failure = "cleanup_failed";
-        }
+          new Promise<false>((done) => (timer = setTimeout(done, CLEANUP_MS, false))),
+        ]);
+        clearTimeout(timer);
+        if (!isClean && result.outcome === "failed") result.failure = "cleanup_failed";
         result.endedAt ||= new Date().toISOString();
       }
       return result;

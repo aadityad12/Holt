@@ -142,19 +142,19 @@ Holt stages the deterministic starting point and sends the recipe through `agent
 
 **What the agent may do.** The same for Claude Code, Codex and Gemini: a command or tool runs where a chat with Full access would run it unasked, and Holt's guard looks at every call. What Full access puts to the owner is refused and counted (`refusals`), because nobody is there to ask. A question gets “Use your best judgment and continue with the task as written.” and is counted too (`questions`). `stops` counts the interruptions and the time limit. All three tools have the network. Codex cannot start its own sandbox inside Arena's, so in Arena it runs with its `externalSandbox` policy and asks Holt about every command; the runner ends the run if Codex reports anything else. That policy is allowed only by `/usr/local/lib/holt/arena/codex/requirements.toml`, which `provision.sh` makes from the requirements of chats and only `holt-arena.service` sees. The [threat model](threat-model.md) says what this gives up.
 
-**Whether a tool can start.** `notReady` asks the broker through `agentctl arena-ready <tool> <seconds>`. The answer is `ready`, or one of three codes: `sandbox_unavailable`, `login_unavailable`, or `login_too_close_to_expiry` with the seconds that are left. A run gets a copy of the sign-in without its refresh token, and the live login directory stays outside the sandbox, so the access token has to last for the time limit and ten minutes more. When it does not, Holt renews it outside Arena first: Claude Code with one short message to Haiku, Codex by asking its app server about the account, without a model. The tools renew a sign-in only shortly before it ends, so Holt may answer with the time to come back instead. Gemini has no renewal; use it in a chat. The provider can still revoke an access token during a run.
+**Whether a tool can start.** `notReady` asks the broker through `agentctl arena-ready <tool> <seconds>`. The answer is `ready`, or one of three codes: `sandbox_unavailable`, `login_unavailable`, or `login_too_close_to_expiry` with the seconds that are left. A run gets a copy of the sign-in without its refresh token, and the live login directory stays outside the sandbox, so the access token has to last for the time limit and ten minutes more. When it does not, the start of a run renews it outside Arena first: Claude Code with one short message to Haiku, Codex by asking its app server about the account, without a model. An estimate only asks: it renews nothing, and a sign-in that a start will renew counts as ready. Claude Code renews its sign-in only in its last five minutes, so before that Holt answers with the time to come back instead. Cancelling a match ends the wait and the renewal. Gemini has no renewal; use it in a chat. The provider can still revoke an access token during a run.
 
 For Gemini the broker copies only the JSON files directly in `~/.gemini`, `antigravity`, `antigravity-cli` and `config` there, without `hooks.json` and `mcp_config.json`. A file that is no JSON, or an access token without a readable end, counts as `login_unavailable`. Holt's own hook file is mounted read-only in the run, as it is for chats.
 
 **The end of a run.** At the time limit the tool is told to stop and has 8 seconds to write down its usage. After 15 seconds the broker kills it. Usage that a tool never wrote down stays unknown.
 
-**What is kept of a run** (`ArenaRunEvidenceDto`). All of it is untrusted text, cut to the sizes in `shared/src/arena.ts` and without control codes. Output that is too long or broken cuts it and never fails the run.
+**What is kept of a run** (`ArenaRunEvidenceDto`). All of it is untrusted text, cut to the sizes in `shared/src/arena.ts` and without control codes. The broker takes out the access tokens it gave the run, also what is left of a cut one. Output that is too long or broken cuts it and never fails the run.
 
 - The diff: made after the agent has ended and before the hidden tests are there, in a sandbox without network or login. Both trees go into a new git repository, so the agent's `.git`, attributes and settings have no say. What the starting point's own `.gitignore` ignores is left out, and a file over 1 MiB is only named. If the diff cannot be made in 30 seconds, the run counts without it.
 - The steps: the agent's messages, its tool calls with their main argument, refusals and errors, each with the seconds since the start. Of more than 400 the middle ones go.
 - The agent's last message, the error a broken run ended with, and what the check printed.
 
-**The check.** When the run's PID namespace has ended, Holt stages the hidden tests and the broker installs them with `copyHiddenTests`. Grading starts in a fresh namespace with a clean home and temporary directory, and no network, CLI login, or run logs. The check may write in the workspace, which is thrown away, but not over the hidden tests. Check commands resolve from `/usr/bin` and receive a fixed environment with Git hooks and fsmonitor disabled. Checks have up to 60 seconds. The verdict is the exit status; the end of the output is kept, and the cases are read from its top-level TAP lines (`ok 1 - name`). Write check code with the assumption that any candidate code imported into its process shares that process's authority. A task without `check_command` is not graded.
+**The check.** When the run's PID namespace has ended, Holt stages the hidden tests and the broker installs them with `copyHiddenTests`. Grading starts in a fresh namespace with a clean home and temporary directory, and no network, CLI login, or run logs. The check may write in the workspace, which is thrown away, but not over the hidden tests. Check commands resolve from `/usr/bin` and receive a fixed environment with Git hooks and fsmonitor disabled. Checks have up to 60 seconds. The end of the output is kept, and the cases are read from its top-level TAP lines (`ok 1 - name`). A skipped or TODO test is not a passed one, and the line Node prints for a file that ran no test, which names the file, is no case. The verdict is the exit status only when the task has no `cases`. Write check code with the assumption that any candidate code imported into its process shares that process's authority. A task without `check_command` is not graded.
 
 **Failure codes.** `usage_limit`, `login_unavailable`, `login_too_close_to_expiry`, `sandbox_unavailable`, `agent_failed` (the tool broke; the evidence has its message), `hidden_tests`, `check_failed`, `start_failed`, `task_permissions`, `unavailable`, `overdue` (the broker did not answer in time), `cleanup_failed` and `aborted`.
 
@@ -266,10 +266,11 @@ A match runs one task version with one or more recipe versions for `N` repeats (
 "Measured" runs are in the medians of tokens, cost, time and the rest. The others are counted
 under `excluded`.
 
-**The score** of a run is the share of the task's `cases` that passed. A run whose check does
-not list its cases scores 1 or 0. A run out of time never passes, but scores what it finished.
-A check that says it passed with fewer passed cases than the task has counts as failed: code
-that ends the test program early must not pass.
+**The score** of a run is the share of the task's `cases` that its check reported as passed, and
+it passes with all of them. The exit status has no say there: code that ends the test program
+early reports nothing and scores 0. A task without `cases` scores 1 or 0 by the exit status. A
+run out of time never passes, but scores what it finished. The count travels apart from the
+evidence, so a run scores the same when that cannot be kept.
 
 ### What a run leaves
 

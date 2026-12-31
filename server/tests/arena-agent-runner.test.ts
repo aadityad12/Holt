@@ -159,7 +159,7 @@ const say = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
 const hear = async () => { const { value } = await lines.next(); return value && JSON.parse(value); };
 const { existsSync, readFileSync } = require("node:fs");
 const stage = process.argv[1];
-const left = { questions: 1, refusals: 2, stops: 0, answer: "Done.", steps: [{ at: 1.5, kind: "text", text: "Done." }],
+const left = { duration_ms: 1500, questions: 1, refusals: 2, stops: 0, answer: "Done.", steps: [{ at: 1.5, kind: "text", text: "Done." }],
   steps_cut: false, error: null, diff: "+x", diff_cut: false, changes: { files: 1, added: 1, removed: 0 } };
 (async () => { const recipe = await hear(); `;
 
@@ -237,14 +237,15 @@ describe("an Arena run", () => {
       say({ type: "finished", ...left });
       const check = await hear();
       if (!check.hidden || !existsSync(stage + "/hidden") || check.seconds !== 60) process.exit(1);
-      say({ type: "check", code: 1, output: "not ok 1 - a\\n", output_cut: true, cases: [{ name: "a", passed: false }] });`);
+      say({ type: "check", code: 1, passed: 3, output: "not ok 1 - a\\n", output_cut: true, cases: [{ name: "a", passed: false }] });`);
     expect(result).toMatchObject({
       outcome: "finished",
       failure: null,
       questions: 1,
       refusals: 2,
       stops: 0,
-      check: { passed: false, exitCode: 1 },
+      durationMs: 1500,
+      check: { passed: false, exitCode: 1, casesPassed: 3 },
       changes: { files: 1, added: 1, removed: 0 },
       evidence: {
         diff: "+x",
@@ -275,10 +276,10 @@ describe("an Arena run", () => {
     const { result } = await run(
       `say({ type: "finished", ...left });
       const { hidden } = await hear();
-      say({ type: "check", code: hidden || existsSync(stage + "/hidden") ? 1 : 0, output: "", output_cut: false, cases: [] });`,
+      say({ type: "check", code: hidden || existsSync(stage + "/hidden") ? 1 : 0, passed: 0, output: "", output_cut: false, cases: [] });`,
       { keepHidden: false },
     );
-    expect(result.check).toEqual({ passed: true, exitCode: 0 });
+    expect(result.check).toEqual({ passed: true, exitCode: 0, casesPassed: 0 });
   });
 
   it("keeps the story of a broken run and a fixed code for why", async () => {
@@ -300,10 +301,10 @@ describe("an Arena run", () => {
     const { result } = await run(`
       say({ type: "finished", ...left, diff: "x".repeat(400_001), changes: { files: -1 }, questions: "many" });
       await hear();
-      say({ type: "check", code: 0, output: 7, output_cut: false, cases: [] });`);
+      say({ type: "check", code: 0, passed: 2, output: 7, output_cut: false, cases: [] });`);
     expect(result).toMatchObject({
       outcome: "finished",
-      check: { passed: true },
+      check: { passed: true, casesPassed: 2 },
       evidence: null,
       changes: null,
       questions: 0,
@@ -315,7 +316,7 @@ describe("an Arena run", () => {
     ["talks nonsense", 'console.log("hello"); await hear();', "start_failed"],
     [
       "grades before the agent ended",
-      'say({ type: "check", code: 0 }); await hear();',
+      'say({ type: "check", code: 0, passed: 0 }); await hear();',
       "start_failed",
     ],
     [
@@ -325,7 +326,12 @@ describe("an Arena run", () => {
     ],
     [
       "reports a check that is none",
-      'say({ type: "finished", ...left }); await hear(); say({ type: "check", code: "0" }); await hear();',
+      'say({ type: "finished", ...left }); await hear(); say({ type: "check", code: "0", passed: 0 }); await hear();',
+      "check_failed",
+    ],
+    [
+      "does not say how many cases passed",
+      'say({ type: "finished", ...left }); await hear(); say({ type: "check", code: 0 }); await hear();',
       "check_failed",
     ],
     [
@@ -342,6 +348,24 @@ describe("an Arena run", () => {
     const stay = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);';
     const { result } = await run(stay, { spareSeconds: 1 });
     expect(result).toMatchObject({ outcome: "failed", failure: "overdue", check: null });
+  });
+
+  it("leaves and shares nothing when it is stopped while the files are staged", async () => {
+    const controller = new AbortController();
+    let starter = "";
+    vi.spyOn(tasks, "createTaskWorkspace").mockImplementationOnce(async (_task, path) => {
+      controller.abort();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      await writeFile(join(path, "private"), "");
+      starter = path;
+      return undefined as never;
+    });
+    const { result } = await run("", { signal: controller.signal });
+    expect(result).toMatchObject({ outcome: "failed", failure: "aborted" });
+    // The copy had ended before the run did, so nothing comes after the cleanup.
+    expect(starter).not.toBe("");
+    await expect(stat(join(starter, ".."))).rejects.toThrow("ENOENT");
   });
 
   it("ends at once when the owner stops the match", async () => {

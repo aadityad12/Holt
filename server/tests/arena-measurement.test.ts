@@ -82,7 +82,8 @@ describe("what a run is recorded as", () => {
       {
         runner: runnerOf(() =>
           finished({
-            check: { passed: false, exitCode: 1 },
+            check: { passed: false, exitCode: 1, casesPassed: 3 },
+            durationMs: 1234,
             refusals: 3,
             changes: { files: 2, added: 40, removed: 5 },
             evidence: evidence({ cases: cases(true, true, true, false) }),
@@ -99,6 +100,7 @@ describe("what a run is recorded as", () => {
       check_passed: false,
       cases_passed: 3,
       cases_total: 4,
+      duration_ms: 1234,
       files_changed: 2,
       lines_added: 40,
       lines_removed: 5,
@@ -121,26 +123,45 @@ describe("what a run is recorded as", () => {
   });
 
   it.each([
-    ["a check that passed without its cases", cases(true), true, false, 1],
-    ["every case and a check that failed", cases(true, true), false, false, 2],
-    ["more cases than the task counts", cases(true, true, true), true, true, 3],
-    ["a check that failed before any case", [], false, false, 0],
-    ["a passed check whose report is not known", [], true, true, null],
-  ])("grades %s", async (_name, reported, passed, isPassed, count) => {
-    const result = finished({
-      check: { passed, exitCode: passed ? 0 : 1 },
-      evidence: evidence({ cases: reported }),
-    });
+    ["a check that passed without its cases", 1, true, false, 1],
+    ["every case and a check that failed", 2, false, true, 2],
+    ["more cases than the task counts", 3, true, true, 2],
+    ["a check that failed before any case", 0, false, false, 0],
+    ["a passed check that reports no case", 0, true, false, 0],
+  ])("grades %s by the cases", async (_name, casesPassed, passed, isPassed, count) => {
+    // Without evidence: a score does not hang on whether that could be kept.
+    const result = finished({ check: { passed, exitCode: passed ? 0 : 1, casesPassed } });
     const h = harness({ runner: runnerOf(() => result) }, { cases: 2 });
     const [run] = (await play(h, ["setup-a"])).runs;
     expect(run).toMatchObject({
       check_passed: isPassed,
       cases_passed: count,
-      cases_total: count === null ? null : 2,
+      cases_total: 2,
+      has_evidence: false,
     });
     const { groups } = await h.service.results();
-    const share = count === null ? 1 : Math.min(count, 2) / 2;
-    expect(groups[0]!.setups[0]!.score.mean).toBe(share);
+    expect(groups[0]!.setups[0]!.score.mean).toBe(count / 2);
+  });
+
+  it("is free again at once when a match is cancelled while it signs in", async () => {
+    const run = vi.fn(() => finished());
+    let isHeld = true;
+    const notReady = vi.fn<ArenaRunner["notReady"]>((_recipe, _seconds, starting) =>
+      starting === undefined || !isHeld
+        ? Promise.resolve(null)
+        : new Promise((resolve) => starting.addEventListener("abort", () => resolve(null))),
+    );
+    const h = harness({ runner: runnerOf(run, notReady) });
+    const id = await start(h, ["setup-a"]);
+    // The estimate may not renew a sign-in, so it hands over no signal.
+    expect(notReady.mock.calls[0]).toEqual([expect.anything(), 120]);
+    expect(h.service.getMatch(id)!.runs[0]!.phase).toBe("signing_in");
+    expect(await h.service.cancelMatch(id, ACTOR)).toMatchObject({
+      match: { status: "cancelled", runs: [{ status: "cancelled" }] },
+    });
+    expect(run).not.toHaveBeenCalled();
+    isHeld = false;
+    expect(await play(h, ["setup-a"])).toMatchObject({ status: "completed" });
   });
 
   it("shows what a running run does, in memory only", async () => {
@@ -178,7 +199,7 @@ describe("what a run is recorded as", () => {
   it("counts by one rule everywhere", async () => {
     const results: Partial<ArenaRunResult>[] = [
       {},
-      { check: { passed: false, exitCode: 1 } },
+      { check: { passed: false, exitCode: 1, casesPassed: 0 } },
       // Out of time is failed, whatever the check says of what it left.
       { outcome: "timed_out" },
       { outcome: "failed", failure: "agent_error", check: null },
@@ -276,7 +297,7 @@ describe("a tool that is not ready", () => {
     const match = h.service.getMatch(created.match.id)!;
     expect(started).toEqual(["setup-b", "setup-b", "setup-b"]);
     expect(notReady.mock.calls.filter(([recipe]) => recipe.id === "setup-a")).toHaveLength(1);
-    expect(notReady).toHaveBeenCalledWith(expect.anything(), 120);
+    expect(notReady).toHaveBeenCalledWith(expect.anything(), 120, expect.any(AbortSignal));
     expect(match.status).toBe("completed");
     const broken = match.runs.filter((run) => run.recipe_id === "setup-a");
     expect(broken).toHaveLength(3);
