@@ -319,7 +319,7 @@ export function arenaRunVerdict(
     case "failed":
       return "broken";
     case "timed_out":
-      return "failed";
+      return run.check_passed === null ? "ungraded" : "failed";
     case "finished":
       return run.check_passed === null ? "ungraded" : run.check_passed ? "passed" : "failed";
   }

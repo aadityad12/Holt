@@ -183,6 +183,7 @@ describe("what a run is recorded as", () => {
       { outcome: "timed_out" },
       { outcome: "failed", failure: "agent_error", check: null },
       { check: null },
+      { outcome: "timed_out", check: null },
     ];
     let next = 0;
     const h = harness({ runner: runnerOf(() => finished(results[next++])) });
@@ -193,21 +194,22 @@ describe("what a run is recorded as", () => {
       "failed",
       "broken",
       "ungraded",
+      "ungraded",
     ]);
     expect(match.contenders[0]).toMatchObject({
       passed_runs: 1,
       counted_runs: 3,
-      ungraded_runs: 1,
+      ungraded_runs: 2,
       broken_runs: 1,
       score: null,
     });
     const { groups } = await h.service.results();
     expect(groups[0]).toMatchObject({
       excluded: { interrupted: 0, cancelled: 0, in_progress: 0, broken: 1 },
-      setups: [{ runs: 4, pass_rate: { n: 3, passed: 1 }, score: { n: 3, unknown_count: 1 } }],
+      setups: [{ runs: 5, pass_rate: { n: 3, passed: 1 }, score: { n: 3, unknown_count: 2 } }],
     });
     const { estimate } = await estimateOf(h, ["setup-a"]);
-    expect(estimate.setups[0]!.sample_count).toBe(4);
+    expect(estimate.setups[0]!.sample_count).toBe(5);
   });
 });
 
