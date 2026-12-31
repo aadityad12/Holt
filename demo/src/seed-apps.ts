@@ -312,6 +312,12 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
       const left = seed.arenaEvidence.find(({ id }) => id === run.evidence);
       if (run.evidence !== undefined && left === undefined)
         throw new Error(`demo seed: there is no Arena evidence ${run.evidence}`);
+      const missed = end === "failed" ? run.missed : 0;
+      if (
+        left !== undefined &&
+        (left.cases.length !== (task.cases ?? 0) || left.failed.length !== missed)
+      )
+        throw new Error(`demo seed: the test cases of ${left.id} are not those of its run`);
       const lines = left?.diff.split("\n") ?? [];
       const changed = (mark: "+" | "-", made: number) =>
         !isMeasured
@@ -345,10 +351,7 @@ export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext):
         limit_7d_blank_reason: unread,
         refusals: left?.steps.filter(({ kind }) => kind === "refused").length ?? 0,
         cases_total: passed === null ? null : task.cases,
-        cases_passed:
-          passed === null || task.cases === null
-            ? null
-            : task.cases - (passed === 1 ? 0 : run.missed),
+        cases_passed: passed === null || task.cases === null ? null : task.cases - missed,
         files_changed: !isMeasured
           ? null
           : left === undefined

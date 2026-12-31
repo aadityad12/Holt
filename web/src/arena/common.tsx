@@ -7,7 +7,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
   ApiResponseError,
   arenaRefusal,
@@ -24,7 +24,7 @@ export interface AuthProps {
 /** How often a page asks again while a match runs. */
 export const ARENA_POLL_MS = 4000;
 
-export const DOLLARS_NOTE = "Dollars are what the tokens would cost through the API, not a bill.";
+export const DOLLARS_NOTE = "API cost is an estimate of equivalent API usage, not a bill.";
 
 /** What went wrong, for the owner: the known refusals in plain words, else the server's message. */
 export function refusalText(failure: unknown, fallback: string): string {
@@ -120,14 +120,35 @@ export function useMatch(id: string, onUnauthorized: () => void) {
   return useLoad(load, isActive);
 }
 
-/** Asked for when `isWanted` turns true. An answer from before that is not kept. */
-export function useResults(onUnauthorized: () => void, isWanted = true) {
+export function useResults(onUnauthorized: () => void) {
   const load = useCallback(
-    (signal: AbortSignal) =>
-      isWanted ? fetchArenaResults({ signal, onUnauthorized }) : Promise.resolve(undefined),
-    [onUnauthorized, isWanted],
+    (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
+    [onUnauthorized],
   );
   return useLoad(load);
+}
+
+/**
+ * What the page shows, kept in its address. A change starts from the one before it, which the
+ * router may not have drawn yet. Undefined takes a name out.
+ */
+export function useQuery() {
+  const { state } = useLocation();
+  const [query, setQuery] = useSearchParams();
+  const latest = useRef(query);
+  useEffect(() => {
+    latest.current = query;
+  }, [query]);
+  const change = (values: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(latest.current);
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) next.delete(name);
+      else next.set(name, value);
+    }
+    latest.current = next;
+    setQuery(next, { replace: true, state });
+  };
+  return [query, change] as const;
 }
 
 /** Runs one request at a time: whether it goes on, and what went wrong with the last one. */
@@ -162,6 +183,55 @@ export function Loading({ children }: { children: ReactNode }) {
     <p className="arena-note" role="status">
       {children}
     </p>
+  );
+}
+
+/** What few need, closed under a short label. */
+export function Fold({
+  label,
+  onOpen,
+  children,
+}: {
+  label: string;
+  onOpen?: (isOpen: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <details className="arena-fold" onToggle={(event) => onOpen?.(event.currentTarget.open)}>
+      <summary>{label}</summary>
+      {children}
+    </details>
+  );
+}
+
+/** A choice of which part to see. */
+export function Segments<T extends string>({
+  label,
+  className = "",
+  options,
+  value,
+  onPick,
+}: {
+  label: string;
+  className?: string;
+  options: readonly { id: T; text: ReactNode; name?: string }[];
+  value: string;
+  onPick: (id: T) => void;
+}) {
+  return (
+    <div className={`arena-segments ${className}`} role="group" aria-label={label}>
+      {options.map(({ id, text, name }) => (
+        <button
+          key={id}
+          type="button"
+          aria-label={name}
+          aria-pressed={id === value}
+          onClick={() => onPick(id)}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
   );
 }
 

@@ -4,12 +4,22 @@
 [[run]]
 id = "semver-opus"
 cases = [
-  "source files pass node --check",
-  "parseSemver rejects invalid versions and accepts valid SemVer 2.0.0 edge cases",
-  "compareSemver follows full SemVer 2.0.0 precedence order",
-  "satisfies handles caret 0.x, tilde, hyphen, unions, and prerelease rules",
-  "maxSatisfying ignores invalid versions and preserves first tie",
-  "CLI runs end-to-end with exit codes 0, 1, and 2",
+  "parseSemver parses core, prerelease, and build metadata",
+  "parseSemver rejects leading v, leading zeros, empty segments, whitespace, and non-strings",
+  "compareSemver orders numeric major, minor, patch and ignores build metadata",
+  "compareSemver follows full SemVer 2.0.0 prerelease precedence",
+  "compareSemver accepts parsed objects and throws TypeError on invalid input",
+  "satisfies evaluates operator comparators and whitespace AND intersections",
+  "satisfies evaluates tilde ranges",
+  "satisfies evaluates caret ranges for major > 0, 0.minor, and 0.0.patch",
+  "satisfies evaluates inclusive hyphen ranges",
+  "satisfies evaluates || union ranges across multiple branches",
+  "satisfies enforces the per-branch prerelease tuple rule",
+  "satisfies returns false for invalid versions and throws SyntaxError for invalid ranges",
+  "maxSatisfying picks highest match, ignores invalid versions, and keeps first tie",
+  "maxSatisfying returns null when no version matches and throws SyntaxError on invalid range",
+  "CLI outputs highest matching version with exit 0 and reports no match with exit 1",
+  "CLI exits 2 on invalid range or fewer than 2 arguments",
 ]
 failed = []
 steps = [
@@ -87,16 +97,26 @@ diff --git a/src/semver.mjs b/src/semver.mjs
 [[run]]
 id = "semver-carbon"
 cases = [
-  "source files pass node --check",
-  "parseSemver rejects invalid versions and accepts valid SemVer 2.0.0 edge cases",
-  "compareSemver follows full SemVer 2.0.0 precedence order",
-  "satisfies handles caret 0.x, tilde, hyphen, unions, and prerelease rules",
-  "maxSatisfying ignores invalid versions and preserves first tie",
-  "CLI runs end-to-end with exit codes 0, 1, and 2",
+  "parseSemver parses core, prerelease, and build metadata",
+  "parseSemver rejects leading v, leading zeros, empty segments, whitespace, and non-strings",
+  "compareSemver orders numeric major, minor, patch and ignores build metadata",
+  "compareSemver follows full SemVer 2.0.0 prerelease precedence",
+  "compareSemver accepts parsed objects and throws TypeError on invalid input",
+  "satisfies evaluates operator comparators and whitespace AND intersections",
+  "satisfies evaluates tilde ranges",
+  "satisfies evaluates caret ranges for major > 0, 0.minor, and 0.0.patch",
+  "satisfies evaluates inclusive hyphen ranges",
+  "satisfies evaluates || union ranges across multiple branches",
+  "satisfies enforces the per-branch prerelease tuple rule",
+  "satisfies returns false for invalid versions and throws SyntaxError for invalid ranges",
+  "maxSatisfying picks highest match, ignores invalid versions, and keeps first tie",
+  "maxSatisfying returns null when no version matches and throws SyntaxError on invalid range",
+  "CLI outputs highest matching version with exit 0 and reports no match with exit 1",
+  "CLI exits 2 on invalid range or fewer than 2 arguments",
 ]
 failed = [
-  "parseSemver rejects invalid versions and accepts valid SemVer 2.0.0 edge cases",
-  "satisfies handles caret 0.x, tilde, hyphen, unions, and prerelease rules",
+  "parseSemver rejects leading v, leading zeros, empty segments, whitespace, and non-strings",
+  "satisfies evaluates caret ranges for major > 0, 0.minor, and 0.0.patch",
 ]
 steps = [
   { at = 2, kind = "tool", text = "Read src/semver.mjs" },

@@ -108,15 +108,14 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
         <>
           <div className="arena-head">
             <h1 className="page-title">Arena</h1>
-            {running === undefined ? (
+            <div className="arena-actions">
+              {running === undefined || /^\/arena\/?$/.test(pathname) ? null : (
+                <ArenaLink to={`/arena/${running.id}`}>Match running</ArenaLink>
+              )}
               <ArenaLink to="/arena/new" className="btn-primary">
                 New match
               </ArenaLink>
-            ) : (
-              <ArenaLink to={`/arena/${running.id}`} className="btn-primary">
-                Watch the match
-              </ArenaLink>
-            )}
+            </div>
           </div>
           <nav className="page-tabs" aria-label="Arena">
             <NavLink to="/arena" end className="page-tab">

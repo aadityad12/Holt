@@ -12,8 +12,6 @@ export interface PlotPoint {
 export interface Placed extends PlotPoint {
   cx: number;
   cy: number;
-  /** Another setup does at least as well for no more, and wins on one of the two. */
-  beaten: boolean;
   label: { text: string; x: number; y: number; anchor: "start" | "end"; leader: boolean };
 }
 
@@ -29,11 +27,6 @@ const LINE = 17;
 const GAP = 11;
 /** Wide enough for the widest letters of the page's font at the chart's text size. */
 const LETTER = 7.4;
-
-export const isBeaten = (point: PlotPoint, all: readonly PlotPoint[]): boolean =>
-  all.some(
-    (other) => other.x <= point.x && other.y >= point.y && (other.x < point.x || other.y > point.y),
-  );
 
 /** A round end for an axis from 0, and its steps. */
 export function ticksTo(max: number): number[] {
@@ -94,6 +87,6 @@ export function placePoints(points: readonly PlotPoint[], maxX: number, area: Bo
     }
     // More names than the plot has lines: the table below still has this one.
     best ??= { text: "", x: spot.cx, y: spot.cy, anchor: "start", leader: false };
-    return { ...spot, beaten: isBeaten(spot, points), label: best };
+    return { ...spot, label: best };
   });
 }
