@@ -1162,6 +1162,7 @@ a {
   padding: 0.45rem 0.875rem;
   border-radius: var(--radius-s);
   border: 1px solid var(--accent);
+  text-decoration: none;
   cursor: pointer;
 }
 

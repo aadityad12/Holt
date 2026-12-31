@@ -10,7 +10,9 @@ import {
   type SaveFileResponse,
   availabilityResponseSchema,
   type AvailabilityResponse,
+  arenaBallotResponseSchema,
   arenaCreateMatchRequestSchema,
+  arenaCreateTaskRequestSchema,
   arenaEstimateRequestSchema,
   arenaEstimateResponseSchema,
   arenaMatchResponseSchema,
@@ -19,7 +21,10 @@ import {
   arenaRecipeMutationResponseSchema,
   arenaRecipesResponseSchema,
   arenaResultsResponseSchema,
+  arenaRunEvidenceSchema,
+  arenaTaskDetailResponseSchema,
   arenaTasksResponseSchema,
+  arenaVoteResponseSchema,
   actionDispatchResponseSchema,
   approvalResponseSchema,
   approvalsResponseSchema,
@@ -66,7 +71,9 @@ import {
   usageResponseSchema,
   usageSessionResponseSchema,
   type ActionDispatchResponse,
+  type ArenaBallotResponse,
   type ArenaCreateMatchRequest,
+  type ArenaCreateTaskRequest,
   type ArenaEstimateRequest,
   type ArenaEstimateResponse,
   type ArenaMatchResponse,
@@ -76,7 +83,11 @@ import {
   type ArenaRecipeMutationResponse,
   type ArenaRecipesResponse,
   type ArenaResultsResponse,
+  type ArenaRunEvidenceDto,
+  type ArenaTaskDetailResponse,
   type ArenaTasksResponse,
+  type ArenaVote,
+  type ArenaVoteResponse,
   type ApprovalResponse,
   type ApprovalsResponse,
   type ChatEffort,
@@ -879,6 +890,41 @@ export function fetchArenaTasks(options: FetchStatusOptions = {}): Promise<Arena
   return apiRequest("/api/arena/tasks", { schema: arenaTasksResponseSchema, ...options });
 }
 
+export function fetchArenaTask(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaTaskDetailResponse> {
+  return apiRequest(`/api/arena/tasks/${encodeURIComponent(id)}`, {
+    schema: arenaTaskDetailResponseSchema,
+    ...options,
+  });
+}
+
+/** Makes a task from a commit of one of the owner's projects. */
+export function createArenaTask(
+  task: ArenaCreateTaskRequest,
+  options: FetchStatusOptions = {},
+): Promise<ArenaTaskDetailResponse> {
+  return apiRequest("/api/arena/tasks", {
+    ...options,
+    method: "POST",
+    json: arenaCreateTaskRequestSchema.parse(task),
+    schema: arenaTaskDetailResponseSchema,
+  });
+}
+
+/** Deletes one of the owner's own tasks. Answers with the tasks that are left. */
+export function deleteArenaTask(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaTasksResponse> {
+  return apiRequest(`/api/arena/tasks/${encodeURIComponent(id)}`, {
+    ...options,
+    method: "DELETE",
+    schema: arenaTasksResponseSchema,
+  });
+}
+
 export function fetchArenaRecipes(options: FetchStatusOptions = {}): Promise<ArenaRecipesResponse> {
   return apiRequest("/api/arena/recipes", { schema: arenaRecipesResponseSchema, ...options });
 }
@@ -995,20 +1041,54 @@ export function cancelArenaMatch(
   });
 }
 
-/** Every task's results, or those of one task version. */
-export function fetchArenaResults({
-  task,
-  ...options
-}: FetchStatusOptions & {
-  task?: { id: string; version: string };
-} = {}): Promise<ArenaResultsResponse> {
-  const query =
-    task === undefined
-      ? ""
-      : `?${new URLSearchParams({ task_id: task.id, task_version: task.version }).toString()}`;
-  return apiRequest(`/api/arena/results${query}`, {
-    schema: arenaResultsResponseSchema,
+/** Deletes a match with its runs and what they left. Answers with the matches that are left. */
+export function deleteArenaMatch(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaMatchesResponse> {
+  return apiRequest(`/api/arena/matches/${encodeURIComponent(id)}`, {
     ...options,
+    method: "DELETE",
+    schema: arenaMatchesResponseSchema,
+  });
+}
+
+export function fetchArenaResults(options: FetchStatusOptions = {}): Promise<ArenaResultsResponse> {
+  return apiRequest("/api/arena/results", { schema: arenaResultsResponseSchema, ...options });
+}
+
+/** What a run left behind: its changes, test cases, steps and output. */
+export function fetchArenaEvidence(
+  runId: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaRunEvidenceDto> {
+  return apiRequest(`/api/arena/runs/${encodeURIComponent(runId)}/evidence`, {
+    schema: arenaRunEvidenceSchema,
+    ...options,
+  });
+}
+
+/** The next two results of a match to choose between, without their names. */
+export function fetchArenaBallot(
+  matchId: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaBallotResponse> {
+  return apiRequest(`/api/arena/matches/${encodeURIComponent(matchId)}/ballot`, {
+    schema: arenaBallotResponseSchema,
+    ...options,
+  });
+}
+
+export function voteArenaBallot(
+  ballotId: string,
+  vote: ArenaVote,
+  options: FetchStatusOptions = {},
+): Promise<ArenaVoteResponse> {
+  return apiRequest(`/api/arena/ballots/${encodeURIComponent(ballotId)}/vote`, {
+    ...options,
+    method: "POST",
+    json: { vote },
+    schema: arenaVoteResponseSchema,
   });
 }
 

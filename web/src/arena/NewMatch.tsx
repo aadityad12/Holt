@@ -1,435 +1,585 @@
-/** `/arena/new`: choose, see what it may cost, then confirm. Nothing runs before the last step. */
+/**
+ * `/arena/new`: the task and setups on one side, what it may cost on the other. The choices live
+ * in the address, so they survive a visit to another page. Nothing starts before Start is pressed.
+ */
 import {
   ARENA_DEFAULT_REPEATS,
   ARENA_MAX_REPEATS,
   ARENA_MAX_SETUPS_PER_MATCH,
+  arenaEstimateRequestSchema,
   type ArenaCreateMatchRequest,
   type ArenaEstimateRequest,
   type ArenaEstimateResponse,
+  type ArenaResultsResponse,
+  type ArenaSetupEstimateDto,
+  type ArenaSetupRef,
+  type ArenaTaskSummaryDto,
 } from "@holt/shared";
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   arenaRefusal,
   estimateArenaMatch,
-  fetchArenaMatches,
+  fetchArenaResults,
   startArenaMatch,
-  waitArenaMatch,
   UnauthorizedError,
+  waitArenaMatch,
 } from "../api.js";
-import { refusalText, useLoad, type AuthProps } from "./common.js";
+import { providerLabel } from "../components/session-status.js";
+import type { PageProps } from "./ArenaPage.js";
+import {
+  ArenaLink,
+  BackLink,
+  DOLLARS_NOTE,
+  ErrorText,
+  Loading,
+  refusalText,
+  useAction,
+  useLoad,
+  type AuthProps,
+} from "./common.js";
 import {
   describeRecipe,
   formatDollars,
   formatDuration,
+  formatPlan,
   formatTokens,
+  KINDS,
   listOf,
   plural,
   setupKey,
   setupNames,
-  unavailableText,
+  TIERS,
   type Catalog,
 } from "./format.js";
 
-const TIERS = { S: "Small", M: "Medium" } as const;
+export const ESTIMATE_DELAY_MS = 350;
+const REPEATS: readonly (readonly [number, string])[] = [
+  [1, "A quick look"],
+  [3, "A first idea"],
+  [5, "A steadier idea"],
+  [10, "A real comparison"],
+];
 
-function Confirm({
+/** "opus-high@2" or "opus-high", as a link names a setup. */
+function parseSetup(text: string): ArenaSetupRef | undefined {
+  const [, recipe_id = "", version] =
+    /^([a-z0-9][a-z0-9_-]{0,63})(?:@([1-9]\d{0,5}))?$/.exec(text) ?? [];
+  if (recipe_id === "") return undefined;
+  return version === undefined ? { recipe_id } : { recipe_id, recipe_version: Number(version) };
+}
+
+type Answered<T> = { of: string; data?: T; failure?: unknown };
+
+/** The estimate for `request`, asked when it has stood still for a moment. An older answer is dropped. */
+function useEstimate(request: ArenaEstimateRequest | undefined, onUnauthorized: () => void) {
+  const of = request === undefined ? "" : JSON.stringify(request);
+  const [state, setState] = useState<Answered<ArenaEstimateResponse>>({ of: "" });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (of === "") return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => {
+      void estimateArenaMatch(arenaEstimateRequestSchema.parse(JSON.parse(of)), {
+        signal,
+        onUnauthorized,
+      }).then(
+        (data) => {
+          if (!signal.aborted) setState({ of, data });
+        },
+        (failure: unknown) => {
+          if (!signal.aborted && !(failure instanceof UnauthorizedError)) setState({ of, failure });
+        },
+      );
+    }, ESTIMATE_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [of, attempt, onUnauthorized]);
+  const isCurrent = state.of === of;
+  return {
+    /** Kept, but not current, while the next one is on its way. */
+    estimate: of === "" ? undefined : state.data,
+    isCurrent,
+    failure: isCurrent ? state.failure : undefined,
+    retry: () => {
+      setState({ of: "" });
+      setAttempt((count) => count + 1);
+    },
+    replace: (data: ArenaEstimateResponse) => setState({ of, data }),
+  };
+}
+
+/** Whether each setup can run now, asked once for the page: null when it can, else why not. */
+export function useReadiness(
+  { recipes, tasks }: Catalog,
+  onUnauthorized: () => void,
+): ReadonlyMap<string, string | null> | undefined {
+  const [ready, setReady] = useState<ReadonlyMap<string, string | null>>();
+  const taskId = tasks?.[0]?.id;
+  useEffect(() => {
+    if (taskId === undefined || recipes === null) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const parts = Array.from(
+      { length: Math.ceil(recipes.length / ARENA_MAX_SETUPS_PER_MATCH) },
+      (_, index) =>
+        recipes.slice(index * ARENA_MAX_SETUPS_PER_MATCH, (index + 1) * ARENA_MAX_SETUPS_PER_MATCH),
+    );
+    void Promise.all(
+      parts.map((part) =>
+        estimateArenaMatch(
+          {
+            task_id: taskId,
+            repeats: 1,
+            setups: part.map(({ id, version }) => ({ recipe_id: id, recipe_version: version })),
+          },
+          { signal, onUnauthorized },
+        ),
+      ),
+    ).then(
+      (answers) => {
+        if (signal.aborted) return;
+        setReady(
+          new Map(
+            answers.flatMap(({ setups }) =>
+              setups.map((setup) => [setupKey(setup), setup.unavailable_reason] as const),
+            ),
+          ),
+        );
+      },
+      // Starting a match asks again, and says why it cannot.
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [taskId, recipes, onUnauthorized]);
+  return ready;
+}
+
+/** Setups that share an account run one after the other; the longest of these lines is the time. */
+export function linesOf(setups: readonly ArenaSetupEstimateDto[]): ArenaSetupEstimateDto[][] {
+  const lines: ArenaSetupEstimateDto[][] = [];
+  for (const setup of setups) {
+    const shares = lines.filter((line) =>
+      line.some((other) =>
+        other.provider_accounts.some((account) => setup.provider_accounts.includes(account)),
+      ),
+    );
+    for (const line of shares) lines.splice(lines.indexOf(line), 1);
+    lines.push([...shares.flat(), setup]);
+  }
+  return lines;
+}
+
+/** The share of each account's 5-hour limit, where every setup on it has earlier readings. */
+function planShares(
+  estimate: ArenaEstimateResponse,
+  results: ArenaResultsResponse | undefined,
+): { account: string; percent: number }[] {
+  const known = results?.groups.find(
+    (group) => group.task_id === estimate.task_id && group.task_version === estimate.task_version,
+  )?.setups;
+  const accounts = [...new Set(estimate.setups.map((setup) => setup.provider_account))];
+  return accounts.flatMap((account) => {
+    const shares = estimate.setups
+      .filter((setup) => setup.provider_account === account)
+      .map(
+        (setup) =>
+          known?.find((entry) => setupKey(entry) === setupKey(setup))?.limit_5h_percent.median ??
+          null,
+      );
+    return shares.every((share) => share !== null)
+      ? [{ account, percent: shares.reduce((sum, share) => sum + share, 0) * estimate.repeats }]
+      : [];
+  });
+}
+
+function Estimate({
   estimate,
-  taskTitle,
-  timeLimit,
-  runningId,
-  busy,
-  error,
-  onStart,
-  onWait,
-  onChange,
+  isCurrent,
+  results,
 }: {
   estimate: ArenaEstimateResponse;
-  taskTitle: string;
-  timeLimit: number;
-  runningId: string | undefined;
-  busy: boolean;
-  error: string;
-  onStart: () => void;
-  /** Absent while the owner has not let Holt use quota that is left over. */
-  onWait: (() => void) | undefined;
-  onChange: () => void;
+  isCurrent: boolean;
+  results: ArenaResultsResponse | undefined;
 }) {
-  const heading = useRef<HTMLHeadingElement | null>(null);
-  useEffect(() => heading.current?.focus(), []);
-  const names = setupNames(estimate.setups, null);
-  const blocked = estimate.setups.filter((setup) => setup.unavailable_reason !== null);
-  const reasons = [...new Set(blocked.map((setup) => unavailableText(setup.unavailable_reason!)))];
-  if (blocked.length > 0) {
-    return (
-      <section className="card arena-confirm" aria-labelledby="arena-confirm">
-        <h2 id="arena-confirm" ref={heading} tabIndex={-1} className="arena-verdict">
-          This match cannot start
-        </h2>
-        {blocked.length < estimate.setups.length ? (
-          <p>
-            {listOf(blocked.map((setup) => names.get(setupKey(setup))!))} cannot run on this Holt.
-          </p>
-        ) : null}
-        {reasons.map((reason) => (
-          <p key={reason}>{reason}</p>
-        ))}
-        <div className="arena-actions">
-          <button type="button" className="btn-secondary" onClick={onChange}>
-            Change the match
-          </button>
-        </div>
-      </section>
-    );
-  }
-  const priced = estimate.setups.filter((setup) => setup.estimated_cost_usd !== null);
+  const { setups } = estimate;
+  const names = setupNames(setups, null);
+  const nameOf = (setup: ArenaSetupEstimateDto) => names.get(setupKey(setup))!;
+  const priced = setups.filter((setup) => setup.estimated_cost_usd !== null);
   const atLeast = priced.reduce((sum, setup) => sum + setup.estimated_cost_usd!, 0);
-  const accounts = [...new Set(estimate.setups.flatMap((setup) => setup.provider_accounts))];
+  const lines = linesOf(setups);
+  const times = lines.map((line) =>
+    line.every((setup) => setup.estimated_duration_ms !== null)
+      ? line.reduce((sum, setup) => sum + setup.estimated_duration_ms!, 0)
+      : null,
+  );
+  const time = times.some((entry) => entry === null)
+    ? null
+    : Math.max(...times.map((entry) => entry!));
+  const shared = lines.filter((line) => line.length > 1);
+  const shares = planShares(estimate, results);
   return (
-    <section className="card arena-confirm" aria-labelledby="arena-confirm">
-      <h2 id="arena-confirm" ref={heading} tabIndex={-1} className="arena-verdict">
+    <div aria-busy={!isCurrent} className="arena-estimate-body">
+      <p className="arena-estimate-cost">
         {estimate.total_cost_usd !== null
           ? `About ${formatDollars(estimate.total_cost_usd)}`
           : priced.length > 0
             ? `At least ${formatDollars(atLeast)}`
-            : "Cost unknown"}
-      </h2>
-      <p>
-        {plural(estimate.total_runs, "run")} of “{taskTitle}”: {plural(estimate.repeats, "run")} for
-        each of {estimate.setups.length} setups.
-        {estimate.total_tokens === null
-          ? ""
-          : ` About ${formatTokens(estimate.total_tokens)} tokens.`}
+            : "Cost not known yet"}
       </p>
       {estimate.total_cost_usd === null ? (
-        <p>
-          Holt goes by earlier runs of the same setup on this task, and not every setup here has one
-          with a known price. To find out cheaply, start with 1 run of each.
-        </p>
-      ) : null}
-      <ul className="arena-costs">
-        {estimate.setups.map((setup) => (
-          <li key={setupKey(setup)}>
-            <span>
-              <strong>{names.get(setupKey(setup))}</strong>
-              <span className="arena-note">
-                {setup.sample_count === 0
-                  ? "No earlier runs to go by"
-                  : `From ${plural(setup.sample_count, "earlier run")}`}
-              </span>
-            </span>
-            <span className="arena-cost">
-              <strong>
-                {setup.estimated_cost_usd === null
-                  ? "Unknown"
-                  : formatDollars(setup.estimated_cost_usd)}
-              </strong>
-              {setup.estimated_duration_ms === null ? null : (
-                <span className="arena-note">
-                  about {formatDuration(setup.estimated_duration_ms)}
-                </span>
-              )}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <p className="arena-note">
-        This spends from your plan on the {listOf(accounts)}{" "}
-        {accounts.length === 1 ? "account" : "accounts"}. Dollars are what the same tokens would
-        cost through the API, not your bill. Each run is stopped after{" "}
-        {formatDuration(timeLimit * 1000)}. Setups that share an account take turns.
-      </p>
-      {runningId !== undefined ? (
-        <div className="feed-notice" role="status">
-          <p>
-            Another match is running. This one can start when it ends.{" "}
-            <Link to={`/arena/${runningId}`}>Watch it</Link>
-          </p>
-        </div>
-      ) : null}
-      {error === "" ? null : (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
-      )}
-      {onWait === undefined ? null : (
         <p className="arena-note">
-          Left over means: a limit resets soon, and by earlier runs this match fits and ends before
-          that.
+          Holt goes by earlier runs of the same setup on this task. With 1 run each you find out
+          cheaply.
         </p>
-      )}
-      <div className="arena-actions">
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={busy || runningId !== undefined}
-          onClick={onStart}
-        >
-          {busy ? "Starting…" : `Start ${plural(estimate.total_runs, "run")}`}
-        </button>
-        {onWait === undefined ? null : (
-          <button type="button" className="btn-secondary" disabled={busy} onClick={onWait}>
-            Start when quota is left over
-          </button>
+      ) : null}
+      <dl className="arena-facts">
+        <div>
+          <dt>Time</dt>
+          <dd>{time === null ? "Not known yet" : `About ${formatDuration(time)}`}</dd>
+        </div>
+        {estimate.total_tokens === null ? null : (
+          <div>
+            <dt>Tokens</dt>
+            <dd>About {formatTokens(estimate.total_tokens)}</dd>
+          </div>
         )}
-        <button type="button" className="btn-secondary" disabled={busy} onClick={onChange}>
-          Change
-        </button>
-      </div>
-    </section>
+        {shares.map(({ account, percent }) => (
+          <div key={account}>
+            <dt>{providerLabel(account)} 5-hour limit</dt>
+            <dd>About {formatPlan(percent)}</dd>
+          </div>
+        ))}
+      </dl>
+      <h3>For each setup</h3>
+      <dl className="arena-facts">
+        {setups.map((setup) => (
+          <div key={setupKey(setup)}>
+            <dt>{nameOf(setup)}</dt>
+            <dd>
+              {setup.estimated_cost_usd === null
+                ? setup.sample_count === 0
+                  ? "Never run"
+                  : "No price"
+                : formatDollars(setup.estimated_cost_usd)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {shared.map((line) => (
+        <p key={line.map(setupKey).join()} className="arena-note">
+          {listOf(line.map(nameOf))} use the same account, so they take turns.
+        </p>
+      ))}
+      {lines.length > 1 ? (
+        <p className="arena-note">Setups on different accounts run at the same time.</p>
+      ) : null}
+    </div>
   );
 }
 
-const runningMatch = ({ matches }: Awaited<ReturnType<typeof fetchArenaMatches>>) =>
-  matches.some((match) => match.status === "running");
+function TaskChoice({
+  tasks,
+  picked,
+  onPick,
+}: {
+  tasks: readonly ArenaTaskSummaryDto[];
+  picked: string;
+  onPick: (id: string) => void;
+}) {
+  return (
+    <fieldset>
+      <legend>Task</legend>
+      <div className="arena-choices">
+        {tasks.map((task) => (
+          <label key={task.id} className="arena-option">
+            <input
+              type="radio"
+              name="arena-task"
+              checked={task.id === picked}
+              onChange={() => onPick(task.id)}
+            />
+            <span>
+              <strong>{task.title}</strong>
+              {task.summary === "" ? null : <span className="arena-note">{task.summary}</span>}
+            </span>
+            <span className="arena-option-side">
+              {TIERS[task.tier]}
+              <span className="arena-note">{KINDS[task.kind]}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
 
-export function NewMatch({ catalog, onUnauthorized }: AuthProps & { catalog: Catalog }) {
-  const id = useId();
+export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
   const navigate = useNavigate();
-  // What to start from: "Run it again", or back from adding a setup.
-  const [params] = useSearchParams();
-  const tasks = catalog.tasks ?? [];
+  const { state } = useLocation();
+  const [params, setParams] = useSearchParams();
+  const tasks = [...(catalog.tasks ?? [])].sort(
+    (a, b) => Object.keys(TIERS).indexOf(a.tier) - Object.keys(TIERS).indexOf(b.tier),
+  );
   const recipes = catalog.recipes ?? [];
-  const [taskId, setTaskId] = useState(() => {
-    const asked = params.get("task");
-    return tasks.some((task) => task.id === asked) ? asked! : (tasks[0]?.id ?? "");
-  });
-  const [chosen, setChosen] = useState<readonly string[]>(() => params.getAll("setup"));
-  const [repeats, setRepeats] = useState(
-    () => params.get("repeats") ?? String(ARENA_DEFAULT_REPEATS),
+  const taskId = tasks.find(({ id }) => id === params.get("task"))?.id ?? tasks[0]?.id ?? "";
+  const task = tasks.find(({ id }) => id === taskId);
+  const asked = Number(params.get("repeats") ?? ARENA_DEFAULT_REPEATS);
+  const repeats =
+    Number.isInteger(asked) && asked >= 1 && asked <= ARENA_MAX_REPEATS
+      ? asked
+      : ARENA_DEFAULT_REPEATS;
+  const latest = recipes.map(({ id, version, name }) => ({
+    recipe_id: id,
+    recipe_version: version,
+    recipe_name: name,
+  }));
+  const chosen = new Map(
+    params.getAll("setup").flatMap((text) => {
+      const setup = parseSetup(text);
+      const now = latest.find(({ recipe_id }) => recipe_id === setup?.recipe_id);
+      if (setup === undefined || now === undefined) return [];
+      const entry = { ...now, recipe_version: setup.recipe_version ?? now.recipe_version };
+      return [[setupKey(entry), entry] as const];
+    }),
   );
-  const [estimate, setEstimate] = useState<ArenaEstimateResponse>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [checked, setChecked] = useState(false);
-  const loadMatches = useCallback(
-    (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
-    [onUnauthorized],
-  );
-  const overview = useLoad(loadMatches, runningMatch).data;
-  const runningId = overview?.matches.find((match) => match.status === "running")?.id;
+  // A link to a match keeps the versions it ran, which may not be the latest.
+  const rows = [
+    ...latest,
+    ...[...chosen.values()].filter(
+      (entry) => !latest.some((now) => setupKey(now) === setupKey(entry)),
+    ),
+  ].sort((a, b) => a.recipe_id.localeCompare(b.recipe_id) || b.recipe_version - a.recipe_version);
+  const names = setupNames(rows, recipes);
 
-  const task = tasks.find((entry) => entry.id === taskId);
-  const setups = recipes.filter((recipe) => chosen.includes(recipe.id));
-  const names = setupNames(
-    recipes.map((recipe) => ({
-      recipe_id: recipe.id,
-      recipe_version: recipe.version,
-      recipe_name: recipe.name,
-    })),
-    recipes,
-  );
-  const count = Number(repeats);
-  const problem =
-    setups.length < 2
-      ? "Choose at least two setups."
-      : setups.length > ARENA_MAX_SETUPS_PER_MATCH
-        ? `Choose at most ${ARENA_MAX_SETUPS_PER_MATCH} setups.`
-        : !Number.isInteger(count) || count < 1 || count > ARENA_MAX_REPEATS
-          ? `Runs for each setup must be a whole number from 1 to ${ARENA_MAX_REPEATS}.`
-          : "";
-  const request: ArenaEstimateRequest = {
-    task_id: taskId,
-    setups: setups.map((recipe) => ({ recipe_id: recipe.id, recipe_version: recipe.version })),
-    repeats: count,
-  };
-  const choices = new URLSearchParams([
-    ["task", taskId],
-    ...chosen.map((setup) => ["setup", setup]),
-    ["repeats", repeats],
-  ]).toString();
-
-  const failed = (failure: unknown, fallback: string) => {
-    if (failure instanceof UnauthorizedError) return;
-    setBusy(false);
-    setError(refusalText(failure, fallback));
-  };
-
-  const askEstimate = (event: FormEvent) => {
-    event.preventDefault();
-    setChecked(true);
-    if (problem !== "" || busy) return;
-    setBusy(true);
-    setError("");
-    void estimateArenaMatch(request, { onUnauthorized }).then(
-      (answer) => {
-        setBusy(false);
-        setEstimate(answer);
-      },
-      (failure: unknown) => failed(failure, "Unable to work out the cost."),
+  const choose = (next: { task?: string; setups?: string[]; repeats?: number }) =>
+    setParams(
+      [
+        ["task", next.task ?? taskId],
+        ...(next.setups ?? [...chosen.keys()]).map((key) => ["setup", key] as [string, string]),
+        ["repeats", String(next.repeats ?? repeats)],
+      ],
+      { replace: true, state },
     );
-  };
 
-  /** Starts the confirmed match, now or when quota is left over. Resolves to where it shows. */
+  const ready = useReadiness(catalog, onUnauthorized);
+  const { data: results } = useLoad(
+    useCallback(
+      (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
+      [onUnauthorized],
+    ),
+  );
+  const isTooMany = chosen.size > ARENA_MAX_SETUPS_PER_MATCH;
+  const request: ArenaEstimateRequest | undefined =
+    taskId === "" || chosen.size === 0 || isTooMany
+      ? undefined
+      : {
+          task_id: taskId,
+          setups: [...chosen.values()].map(({ recipe_id, recipe_version }) => ({
+            recipe_id,
+            recipe_version,
+          })),
+          repeats,
+        };
+  const { estimate, isCurrent, failure, retry, replace } = useEstimate(request, onUnauthorized);
+  const { busy, error, setError, run } = useAction();
+  const running = matches.data?.matches.find((match) => match.status === "running");
+  const blocked = isCurrent
+    ? (estimate?.setups.filter((setup) => setup.unavailable_reason !== null) ?? [])
+    : [];
+  const canStart =
+    request !== undefined && estimate !== undefined && isCurrent && blocked.length === 0 && !busy;
+
+  /** Sends the match the owner has seen the estimate of, and opens the page it shows on. */
   const confirm = (
     send: (request: ArenaCreateMatchRequest, options: AuthProps) => Promise<string>,
   ) => {
-    if (estimate === undefined || busy) return;
-    setBusy(true);
-    setError("");
-    void send({ ...request, estimate_hash: estimate.estimate_hash }, { onUnauthorized }).then(
-      (path) => navigate(path),
-      (failure: unknown) => {
-        const refusal = arenaRefusal(failure);
-        if (refusal?.error === "estimate_changed" && refusal.estimate !== undefined) {
-          setBusy(false);
-          setEstimate(refusal.estimate);
-          setError("The cost has changed since you looked. Check it, then start again.");
-          return;
-        }
-        failed(failure, "Unable to start the match.");
-      },
+    if (!canStart) return;
+    run(
+      () =>
+        send({ ...request, estimate_hash: estimate.estimate_hash }, { onUnauthorized }).then(
+          (path) => {
+            matches.reload();
+            navigate(path);
+          },
+          (reason: unknown) => {
+            const refusal = arenaRefusal(reason);
+            if (refusal?.error !== "estimate_changed" || refusal.estimate === undefined)
+              throw reason;
+            replace(refusal.estimate);
+            setError("The estimate has changed since you looked. Check it, then start again.");
+          },
+        ),
+      "Unable to start the match.",
     );
   };
 
+  const count = chosen.size * repeats;
   return (
     <section aria-labelledby="arena-new">
-      <p>
-        <Link to="/arena" className="arena-back">
-          All matches
-        </Link>
-      </p>
+      <BackLink to="/arena" label="Results" />
       <h1 id="arena-new" className="page-title">
         New match
       </h1>
-      {tasks.length === 0 ? (
-        <div className="card">
-          <p>
-            {catalog.tasks === null
-              ? "The list of tasks could not be loaded. Reload the page to try again."
-              : "No Arena tasks are installed on this Holt."}
-          </p>
-        </div>
-      ) : catalog.recipes === null ? (
-        <div className="card">
-          <p>The list of setups could not be loaded. Reload the page to try again.</p>
-        </div>
-      ) : recipes.length < 2 ? (
-        <div className="card arena-empty">
-          <h2>{recipes.length === 0 ? "First, add two setups" : "Add one more setup"}</h2>
-          <p>
-            A setup is a model with its effort level and, if you like, extra instructions. A match
-            compares two or more.
-            {recipes[0] === undefined ? "" : ` You have one: ${recipes[0].name}.`}
-          </p>
-          <Link to={`/arena/setups/new?${choices}`} className="btn-link">
-            Add a setup
-          </Link>
-        </div>
-      ) : estimate !== undefined ? (
-        <Confirm
-          estimate={estimate}
-          taskTitle={task?.title ?? taskId}
-          timeLimit={task?.time_limit_seconds ?? 0}
-          runningId={runningId}
-          busy={busy}
-          error={error}
-          onStart={() =>
-            confirm((match, options) =>
-              startArenaMatch(match, options).then((answer) => `/arena/${answer.match.id}`),
-            )
-          }
-          onWait={
-            overview?.leftover === true
-              ? () =>
-                  confirm((match, options) => waitArenaMatch(match, options).then(() => "/arena"))
-              : undefined
-          }
-          onChange={() => {
-            setEstimate(undefined);
-            setError("");
-          }}
-        />
+      {catalog.tasks === null || catalog.recipes === null ? (
+        <p>The tasks or setups could not be loaded. Reload the page to try again.</p>
       ) : (
-        <form className="card arena-form" onSubmit={askEstimate} noValidate>
-          <label className="arena-field">
-            Task
-            <select
-              value={taskId}
-              onChange={(event) => setTaskId(event.target.value)}
-              aria-describedby={`${id}-task`}
-            >
-              {tasks.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.title}
-                </option>
-              ))}
-            </select>
-          </label>
-          {task === undefined ? null : (
-            <p id={`${id}-task`} className="arena-note">
-              {TIERS[task.tier]} coding task. A run may take up to{" "}
-              {formatDuration(task.time_limit_seconds * 1000)}.
-            </p>
-          )}
-
-          <fieldset className="arena-choices">
-            <legend>Setups to compare</legend>
-            <div className="row-list">
-              {recipes.map((recipe) => {
-                const details = describeRecipe(recipe, catalog.providers);
-                return (
-                  <label key={recipe.id} className="arena-choice">
+        <div className="arena-split arena-split--form">
+          <form className="arena-form" onSubmit={(event) => event.preventDefault()}>
+            {tasks.length === 0 ? (
+              <p>
+                There are no tasks yet.{" "}
+                <ArenaLink to="/arena/tasks/new">Make one from your own work</ArenaLink>
+              </p>
+            ) : (
+              <TaskChoice tasks={tasks} picked={taskId} onPick={(id) => choose({ task: id })} />
+            )}
+            <fieldset>
+              <legend>Setups</legend>
+              {rows.length === 0 ? null : (
+                <div className="arena-choices">
+                  {rows.map((entry) => {
+                    const key = setupKey(entry);
+                    const recipe = recipes.find(
+                      ({ id, version }) =>
+                        id === entry.recipe_id && version === entry.recipe_version,
+                    );
+                    const reason = ready?.get(key);
+                    return (
+                      <label key={key} className="arena-option">
+                        <input
+                          type="checkbox"
+                          checked={chosen.has(key)}
+                          onChange={(event) =>
+                            choose({
+                              setups: event.target.checked
+                                ? [...chosen.keys(), key]
+                                : [...chosen.keys()].filter((other) => other !== key),
+                            })
+                          }
+                        />
+                        <span>
+                          <strong>{names.get(key)}</strong>
+                          <span className="arena-note">
+                            {recipe === undefined
+                              ? `Version ${entry.recipe_version}, before the setup was changed`
+                              : describeRecipe(recipe, catalog.providers).join(" · ")}
+                          </span>
+                        </span>
+                        {reason === undefined ? null : (
+                          <span className="arena-ready" data-ready={reason === null}>
+                            {reason === null ? "Ready" : "Cannot run now"}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <ArenaLink to="/arena/setups/new" className="btn-secondary">
+                Add a setup
+              </ArenaLink>
+            </fieldset>
+            <fieldset>
+              <legend>Runs for each setup</legend>
+              <div className="arena-repeats">
+                {[
+                  ...REPEATS,
+                  ...(REPEATS.some(([option]) => option === repeats)
+                    ? []
+                    : [[repeats, "From the link"] as const]),
+                ].map(([option, meaning]) => (
+                  <label key={option} className="arena-option">
                     <input
-                      type="checkbox"
-                      checked={chosen.includes(recipe.id)}
-                      onChange={(event) => {
-                        const on = event.target.checked;
-                        setChosen((last) =>
-                          on ? [...last, recipe.id] : last.filter((entry) => entry !== recipe.id),
-                        );
-                      }}
+                      type="radio"
+                      name="arena-repeats"
+                      checked={option === repeats}
+                      onChange={() => choose({ repeats: option })}
                     />
                     <span>
-                      <strong>
-                        {names.get(
-                          setupKey({ recipe_id: recipe.id, recipe_version: recipe.version }),
-                        )}
-                      </strong>
-                      {details && <span className="arena-note">{details}</span>}
+                      <strong>{option}</strong>
+                      <span className="arena-note">{meaning}</span>
                     </span>
                   </label>
-                );
-              })}
-            </div>
-            <div className="arena-actions">
-              <Link to={`/arena/setups/new?${choices}`} className="arena-add">
-                Add a setup
-              </Link>
-              <Link to="/arena/setups" className="arena-add">
-                Manage setups
-              </Link>
-            </div>
-          </fieldset>
+                ))}
+              </div>
+              <p className="arena-note">
+                The same setup does better on one run and worse on the next. Runs add up over
+                matches, so you can start small.
+              </p>
+            </fieldset>
+          </form>
 
-          <label className="arena-field arena-field--short">
-            Runs for each setup
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={ARENA_MAX_REPEATS}
-              value={repeats}
-              onChange={(event) => setRepeats(event.target.value)}
-              aria-describedby={`${id}-repeats`}
-            />
-          </label>
-          <p id={`${id}-repeats`} className="arena-note">
-            Runs add up over matches. A winner can be named after 30 runs of each setup.
-          </p>
-
-          {(checked && problem !== "") || error !== "" ? (
-            <p className="error-text" role="alert">
-              {error === "" ? problem : error}
+          <aside className="arena-estimate" aria-labelledby="arena-estimate">
+            <h2 id="arena-estimate">Before you start</h2>
+            {isTooMany ? (
+              <p>Choose at most {ARENA_MAX_SETUPS_PER_MATCH} setups for one match.</p>
+            ) : request === undefined ? (
+              <p>Choose the setups to compare, and Holt shows what the match may cost.</p>
+            ) : failure !== undefined ? (
+              <>
+                <ErrorText>{refusalText(failure, "Unable to work out the cost.")}</ErrorText>
+                <button type="button" className="btn-secondary" onClick={retry}>
+                  Try again
+                </button>
+              </>
+            ) : estimate === undefined ? (
+              <Loading>Working out the cost…</Loading>
+            ) : (
+              <Estimate estimate={estimate} isCurrent={isCurrent} results={results} />
+            )}
+            {blocked.map((setup) => (
+              <div key={setupKey(setup)} className="arena-notice">
+                <p>
+                  <strong>{setup.recipe_name} cannot run now.</strong> {setup.unavailable_reason}
+                </p>
+                <ArenaLink to={`/arena/setups/${setup.recipe_id}`}>Open the setup</ArenaLink>
+              </div>
+            ))}
+            {running === undefined ? null : (
+              <div className="arena-notice">
+                <p>Another match is running. This one can start when it ends.</p>
+                <ArenaLink to={`/arena/${running.id}`}>Watch it</ArenaLink>
+              </div>
+            )}
+            <ErrorText>{error}</ErrorText>
+            <div className="arena-estimate-actions">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!canStart || running !== undefined}
+                onClick={() =>
+                  confirm((match, options) =>
+                    startArenaMatch(match, options).then((answer) => `/arena/${answer.match.id}`),
+                  )
+                }
+              >
+                {count === 0 ? "Start" : `Start ${plural(count, "run")}`}
+              </button>
+              {matches.data?.leftover === true ? (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={!canStart}
+                  onClick={() =>
+                    confirm((match, options) => waitArenaMatch(match, options).then(() => "/arena"))
+                  }
+                >
+                  Start when quota is left over
+                </button>
+              ) : null}
+            </div>
+            <p className="arena-note">
+              {task === undefined
+                ? ""
+                : `A run is stopped after ${formatDuration(task.time_limit_seconds * 1000)}. `}
+              {DOLLARS_NOTE}
             </p>
-          ) : null}
-          <div className="arena-actions">
-            <button type="submit" className="btn-primary" disabled={busy}>
-              {busy ? "Working it out…" : "See the cost"}
-            </button>
-            <span className="arena-note">Nothing starts yet.</span>
-          </div>
-        </form>
+          </aside>
+        </div>
       )}
     </section>
   );
