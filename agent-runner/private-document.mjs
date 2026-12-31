@@ -3,13 +3,16 @@
  * One private text turn, started by the chat broker in an empty temporary folder.
  * The documents arrive on standard input and leave only on the provider's standard input:
  * nothing is written to disk, and nothing private is put in an argument or the environment.
+ * In the mode `renew` there is no document: Codex renews its own sign-in and nothing is answered.
  */
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 
 const MAX_INPUT_BYTES = 1024 * 1024;
 const MAX_SCHEMA_BYTES = 8 * 1024;
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const CLAUDE = /^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/;
+const CODEX = /^(?:codex|\/[A-Za-z0-9_./-]*\/codex)$/;
 const FILE = /^(?:[A-Za-z0-9_-]+\/)?[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.md$/;
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MODEL = /^[A-Za-z0-9._:/@-]{1,100}$/;
@@ -141,6 +144,48 @@ function resultUsage(output) {
   };
 }
 
+/** What both CLIs get of the environment. */
+const baseEnv = () => ({
+  PATH: process.env.PATH,
+  HOME: process.env.HOME,
+  USER: process.env.USER,
+  LOGNAME: process.env.LOGNAME,
+  LANG: "C.UTF-8",
+});
+
+/** Has Codex renew its sign-in, which it does when asked about the account; no model is called. */
+async function renewCodex(command) {
+  const child = spawn(command, ["app-server"], {
+    stdio: ["pipe", "pipe", "ignore"],
+    env: baseEnv(),
+  });
+  const failed = new Promise((_, reject) => child.once("error", reject));
+  failed.catch(() => undefined);
+  child.stdin.on("error", () => undefined);
+  const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  const answered = async () => {
+    send({
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "holt", title: "Holt", version: "1.0.0" } },
+    });
+    for await (const line of createInterface({ input: child.stdout })) {
+      const { id, method, error } = JSON.parse(line);
+      if (id === undefined || method !== undefined) continue;
+      if (error !== undefined) throw new Error("refused");
+      if (id === 2) return;
+      send({ method: "initialized" });
+      send({ id: 2, method: "account/read", params: { refreshToken: true } });
+    }
+    throw new Error("no answer");
+  };
+  try {
+    await Promise.race([answered(), failed]);
+  } finally {
+    child.kill();
+  }
+}
+
 async function draft(config, prompt, schemaArgs) {
   const child = spawn(
     config.command,
@@ -164,11 +209,7 @@ async function draft(config, prompt, schemaArgs) {
     {
       stdio: ["pipe", "pipe", "ignore"],
       env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        USER: process.env.USER,
-        LOGNAME: process.env.LOGNAME,
-        LANG: "C.UTF-8",
+        ...baseEnv(),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         DISABLE_AUTOUPDATER: "1",
         DISABLE_TELEMETRY: "1",
@@ -214,19 +255,7 @@ async function draft(config, prompt, schemaArgs) {
   return output.result;
 }
 
-try {
-  const input = messages();
-  const config = (await input.next()).value;
-  if (
-    config?.mode !== "document" ||
-    typeof config.command !== "string" ||
-    !CLAUDE.test(config.command) ||
-    config.command.split("/").includes("..") ||
-    !providerArgs(config.args)
-  ) {
-    throw new Error("invalid provider");
-  }
-  process.stdout.write('{"type":"status","state":"idle"}\n');
+async function answer(input, config) {
   const request = (await input.next()).value;
   if (request?.type !== "document_request" || typeof request.instruction !== "string")
     throw new Error("invalid request");
@@ -240,6 +269,24 @@ try {
   await new Promise((resolve) =>
     process.stdout.write(`${JSON.stringify({ type: "document_result", text })}\n`, resolve),
   );
+}
+
+try {
+  const input = messages();
+  const config = (await input.next()).value;
+  const isRenewal = config?.mode === "renew";
+  if (
+    (!isRenewal && config?.mode !== "document") ||
+    typeof config.command !== "string" ||
+    !(isRenewal ? CODEX : CLAUDE).test(config.command) ||
+    config.command.split("/").includes("..") ||
+    !providerArgs(config.args)
+  ) {
+    throw new Error("invalid provider");
+  }
+  process.stdout.write('{"type":"status","state":"idle"}\n');
+  if (isRenewal) await renewCodex(config.command);
+  else await answer(input, config);
 } catch {
   await new Promise((resolve) =>
     process.stdout.write('{"type":"error","message":"document run failed"}\n', resolve),

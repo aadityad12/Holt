@@ -479,7 +479,7 @@ export function createClaudeDriver(config, host, paths = {}) {
 
   /** Without the hook nothing proves that a Read only chat stays one, so it ends. */
   const checkHook = () => {
-    if (level !== "read" || hooked !== false || host.arena !== undefined) return;
+    if (level !== "read" || hooked !== false) return;
     const message = "Claude did not take Holt's Read only checks, so the chat was refused.";
     if (starting === undefined) return void host.gone({ message });
     starting.reject(new Error(message));
@@ -514,7 +514,6 @@ export function createClaudeDriver(config, host, paths = {}) {
     const { tool_name: tool, input, tool_use_id: call } = request;
     return (
       level === "edit" &&
-      host.arena === undefined &&
       tool === "Bash" &&
       fullRuns(request) &&
       editRuns(input?.command, process.cwd(), config.mode, folders.get(call))
@@ -642,14 +641,12 @@ export function createClaudeDriver(config, host, paths = {}) {
     const tail = stderrTail(next.stderr);
     next.stdin.on("error", () => undefined);
     // Written first, so both are in force before the first message.
-    if (host.arena === undefined) {
-      hooked = undefined;
-      ask({ subtype: "initialize", hooks: HOOKS }, (ready) => {
-        hooked = ready.subtype === "success";
-        checkHook();
-        if (level !== "read" || hooked) releaseHeld();
-      });
-    }
+    hooked = undefined;
+    ask({ subtype: "initialize", hooks: HOOKS }, (ready) => {
+      hooked = ready.subtype === "success";
+      checkHook();
+      if (level !== "read" || hooked) releaseHeld();
+    });
     offering = tools.length > 0;
     if (offering) {
       // `alwaysLoad`: the agent sees them from the start, not only once it searches for tools.
@@ -828,9 +825,7 @@ export function createClaudeDriver(config, host, paths = {}) {
     // none before the CLI has them.
     if (
       msg?.type === "user_message" &&
-      (change !== undefined ||
-        offering ||
-        (level === "read" && hooked === undefined && !host.arena))
+      (change !== undefined || offering || (level === "read" && hooked === undefined))
     ) {
       held.push(msg);
       return;

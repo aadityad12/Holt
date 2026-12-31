@@ -29,6 +29,9 @@ interface CodexModule {
   readableCommand: (command: string) => string;
 }
 
+const { CODEX_TURN } = (await import(
+  pathToFileURL(join(AGENT_RUNNER, "arena-runner.mjs")).href
+)) as { CODEX_TURN: object };
 const codex = (await import(
   pathToFileURL(join(AGENT_RUNNER, "chat-codex.mjs")).href
 )) as CodexModule;
@@ -55,6 +58,8 @@ interface Scenario {
   writesOutside?: boolean;
   requirements?: "none";
   approvalPolicy?: string;
+  /** What Codex reports of a turn instead of what it was given. */
+  held?: object;
 }
 
 /** A `codex app-server` that records what it is told; the words of a turn pick what it does. */
@@ -115,6 +120,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         approvalPolicy: scenario.approvalPolicy ?? msg.params.approvalPolicy, approvalsReviewer: "user",
         sandbox: { type: msg.params.sandbox === "read-only" ? "readOnly" : "workspaceWrite", networkAccess: false } });
     case "turn/start": {
+      const { sandboxPolicy, approvalPolicy, approvalsReviewer } = msg.params;
+      notify("thread/settings/updated", { threadSettings: { sandboxPolicy, approvalPolicy, approvalsReviewer, ...scenario.held } });
       reply({ turn: { id: "turn-1" } });
       const text = msg.params.input[0].text;
       if (text === "ask a question")
@@ -180,6 +187,7 @@ function driver(
   arena?: object,
   permission: string | undefined = "edit",
   tools?: object[],
+  extra: object = {},
 ) {
   const dir = makeTempDir();
   vi.stubEnv("HOME", dir);
@@ -187,7 +195,17 @@ function driver(
   const command = fakeCodex(dir, "the-hook", scenario);
   const said: Line[] = [];
   const made = codex.createCodexDriver(
-    { mode, permission, general: true, provider: "codex", command, args: [], env: {}, tools },
+    {
+      mode,
+      permission,
+      general: true,
+      provider: "codex",
+      command,
+      args: [],
+      env: {},
+      tools,
+      ...extra,
+    },
     { brokered: false, arena, emit: (event: Line) => said.push(event), gone: () => undefined },
     { guard, hookCommand: "the-hook" },
   );
@@ -197,10 +215,15 @@ function driver(
 }
 
 describe("the codex driver", () => {
-  it("answers Arena questions without loosening the Codex sandbox", async () => {
+  it("answers Arena questions, with Arena's sandbox in place of Codex's own", async () => {
     const answer = "Use your best judgment and continue with the task as written.";
     const questions = vi.fn();
-    const { dir, made, of } = driver("draft", {}, { answer, questions, stopped: vi.fn() });
+    const { dir, made, of } = driver(
+      "draft",
+      {},
+      { answer, questions, stopped: vi.fn(), codexTurn: CODEX_TURN },
+      "full",
+    );
     await made.start({ model: "gpt-test", effort: "low" });
     made.handle({ type: "user_message", text: "ask a question" });
     await until(() => of("result").length === 1);
@@ -212,13 +235,94 @@ describe("the codex driver", () => {
     expect(received(dir).find((line) => line["method"] === "turn/start")?.["params"]).toMatchObject(
       {
         effort: "low",
-        sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+        approvalPolicy: "untrusted",
+        sandboxPolicy: { type: "externalSandbox", networkAccess: "enabled" },
       },
     );
+    // Its own sandbox cannot start inside Arena's, so it is not tried.
+    expect(received(dir).some((line) => line["method"] === "command/exec")).toBe(false);
+  });
+
+  it("asks in Arena exactly where a Full access chat asks", async () => {
+    const list = [
+      ...[...ORDINARY_WORK.slice(0, 6), ...OWNERS_TO_DECIDE.slice(0, 8)].map((one) => one.command),
+      "git push",
+      "node --test",
+    ];
+    const asked = async (arena?: object) => {
+      const { made, said, of } = driver("draft", {}, arena, "full");
+      await made.start({});
+      made.handle({ type: "user_message", text: `list ${JSON.stringify(list)}` });
+      const answered = new Set<unknown>();
+      await until(() => {
+        for (const { id } of of("permission_request")) {
+          if (!answered.has(id))
+            made.handle({ type: "permission_response", id, allow: false, message: "No." });
+          answered.add(id);
+        }
+        return of("result").length === 1;
+      });
+      return said
+        .filter(({ type }) => type === "permission_request" || type === "tool_use")
+        .map(({ type, name, input_summary: text }) => [type, name, text]);
+    };
+    const chat = await asked();
+    expect(chat.filter(([type]) => type === "permission_request").length).toBeGreaterThan(3);
+    expect(
+      await asked({ answer: "", questions: vi.fn(), stopped: vi.fn(), codexTurn: CODEX_TURN }),
+    ).toEqual(chat);
+  });
+
+  it.each([
+    ["its own sandbox", { sandboxPolicy: { type: "workspaceWrite", networkAccess: false } }],
+    ["no sandbox at all", { sandboxPolicy: { type: "dangerFullAccess" } }],
+    ["commands it does not ask about", { approvalPolicy: "on-request" }],
+    ["another reviewer", { approvalsReviewer: "auto_review" }],
+  ])("refuses an Arena turn that Codex runs with %s", async (_, held) => {
+    const { dir, made, of } = driver(
+      "draft",
+      { held },
+      { answer: "", questions: vi.fn(), stopped: vi.fn(), codexTurn: CODEX_TURN },
+      "full",
+    );
+    await made.start({});
+    made.handle({ type: "user_message", text: "run ls" });
+    await until(() => received(dir).some(({ id }) => id === 900));
+    expect(of("error")[0]?.["message"]).toMatch(/did not take Arena's sandbox/);
+    expect(received(dir).find(({ id }) => id === 900)?.["result"]).toEqual({ decision: "decline" });
+  });
+
+  it("never gives a chat Arena's sandbox, whatever its config says", async () => {
+    // Only what starts a driver can say it is Arena's, and the runner of chats does not.
+    expect(readFileSync(join(AGENT_RUNNER, "runner.mjs"), "utf8")).not.toMatch(/arena/i);
+    expect(readFileSync(join(AGENT_RUNNER, "chat-codex.mjs"), "utf8")).not.toContain(
+      "externalSandbox",
+    );
+    const external = { type: "externalSandbox", networkAccess: "enabled" };
+    const { dir, made, of } = driver("draft", {}, undefined, "full", undefined, {
+      arena: { answer: "" },
+      host: { arena: {} },
+      sandbox: "external-sandbox",
+      sandboxPolicy: external,
+      env: { HOLT_ARENA: "1" },
+    });
+    await made.start({ arena: true, sandboxPolicy: external });
+    made.handle({ type: "user_message", text: "hello", arena: true, sandboxPolicy: external });
+    await until(() => of("result").length === 1);
+    const sent = received(dir);
+    expect(sent.some(({ method }) => method === "command/exec")).toBe(true);
+    expect(JSON.stringify(sent)).not.toContain("externalSandbox");
+    expect(sent.find(({ method }) => method === "turn/start")?.["params"]).toMatchObject({
+      sandboxPolicy: { type: "workspaceWrite", networkAccess: false },
+    });
   });
 
   it("refuses an Arena effort the live catalog does not offer", async () => {
-    const { made } = driver("draft", {}, { answer: "", questions: vi.fn(), stopped: vi.fn() });
+    const { made } = driver(
+      "draft",
+      {},
+      { answer: "", questions: vi.fn(), stopped: vi.fn(), codexTurn: CODEX_TURN },
+    );
     await expect(made.start({ model: "gpt-test", effort: "max" })).rejects.toThrow(
       "does not support the effort max",
     );

@@ -12,6 +12,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/usr/local/libexec/holt/agent-chat-runner`  | `root`       | `0755` | chat protocol runner                                                                                      |
 | `/usr/local/libexec/holt/chat-*.mjs`         | `root`       | `0644` | the runner's Claude Code and Codex drivers                                                                |
 | `/usr/local/lib/holt/codex/`                 | `root`       | `0755` | Codex chats: the guard hook (`run-guard`) and `requirements.toml`                                         |
+| `/usr/local/lib/holt/arena/`                 | `root`       | `0700` | Codex in Arena: `codex/requirements.toml`, made from the one of chats; only `holt-arena` sees it          |
 | `/etc/apparmor.d/holt-bwrap`                 | `root`       | `0644` | narrow `bwrap` AppArmor profile on Ubuntu 24.04 (only when Ubuntu ships none)                             |
 | `/usr/local/libexec/holt/agent-chat-broker`  | `root`       | `0755` | private chat socket broker                                                                                |
 | `/srv/holt/chat/`                            | `agent`      | `0700` | private chat broker socket directory                                                                      |
