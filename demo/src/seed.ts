@@ -3,6 +3,9 @@
  * each one is checked here, and a mistake names the file and the field.
  */
 import {
+  ARENA_TASK_KINDS,
+  ARENA_TASK_TIERS,
+  arenaRunEvidenceSchema,
   githubLabelSchema,
   githubReactionSchema,
   pullAboutSchema,
@@ -256,6 +259,18 @@ const arenaFile = z.strictObject({
       limit_5h: z.number().positive().optional(),
     }),
   ),
+  own_task: z.array(
+    z.strictObject({
+      id: z.string(),
+      title: z.string(),
+      summary: z.string(),
+      repo: z.string(),
+      kind: z.enum(ARENA_TASK_KINDS),
+      tier: z.enum(ARENA_TASK_TIERS),
+      minutes: z.number().positive(),
+      instructions: z.string(),
+    }),
+  ),
   match: z.array(
     z.strictObject({
       task: z.string(),
@@ -269,6 +284,19 @@ const arenaFile = z.strictObject({
             .or(z.strictObject({ broken: z.string() })),
         }),
       ),
+    }),
+  ),
+});
+
+const arenaEvidenceFile = z.strictObject({
+  run: z.array(
+    z.strictObject({
+      id: z.string(),
+      diff: z.string(),
+      answer: z.string(),
+      steps: arenaRunEvidenceSchema.shape.steps,
+      cases: z.array(z.string()).default([]),
+      failed: z.array(z.string()).default([]),
     }),
   ),
 });
@@ -375,6 +403,7 @@ export type SeedApplier = z.infer<typeof applierFile>;
 export type SeedDocuments = z.infer<typeof documentsFile>;
 export type SeedInbox = z.infer<typeof inboxFile>;
 export type SeedArena = z.infer<typeof arenaFile>;
+export type SeedArenaEvidence = z.infer<typeof arenaEvidenceFile>["run"][number];
 export type SeedUsage = z.infer<typeof usageFile>;
 export type SeedHistory = z.infer<typeof historyFile>;
 
@@ -392,6 +421,7 @@ export interface Seed {
   documents: SeedDocuments;
   inbox: SeedInbox;
   arena: SeedArena;
+  arenaEvidence: SeedArenaEvidence[];
   usage: SeedUsage;
   history: SeedHistory;
 }
@@ -435,6 +465,7 @@ export function loadSeed(dir: string = SEED_DIR): Seed {
     documents: read(dir, "documents.toml", documentsFile),
     inbox: read(dir, "inbox.toml", inboxFile),
     arena: read(dir, "arena.toml", arenaFile),
+    arenaEvidence: read(dir, "arena-evidence.toml", arenaEvidenceFile).run,
     usage: read(dir, "usage.toml", usageFile),
     history: read(dir, "history.toml", historyFile),
   };

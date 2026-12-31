@@ -36,9 +36,26 @@ tool = "gemini"
 model = "gemini-4-carbon"
 provider_account = "gemini"
 
+# A task of the owner's own, from the files of a repository in files.toml. No test checks it.
+[[own_task]]
+id = "ics-reader"
+title = "Calendar events lose their name on import"
+summary = "Find out why an imported event has no UID and no summary, and fix it."
+repo = "otterpoint/tidecal"
+kind = "debugging"
+tier = "S"
+minutes = 10
+instructions = """
+After an import from an ICS file, every event is there but has no name.
+
+Find out why in `src/ics/read.ts` and fix it, so that each event keeps its `UID` and its `SUMMARY`. Keep the change small, and do not add a dependency.
+"""
+
 # Runs are listed in the order they ran. minutes: how long one took. end: "passed" or
-# "failed" by the task's tests, "running", "queued", or { broken = "why" } when it never
-# did its work. A match with a running or queued run is still going on.
+# "failed" by the task's tests, "finished" where no test checks it, "running", "queued", or
+# { broken = "why" } when it never did its work. A match with a running or queued run is
+# still going on. missed: how many test cases a failed run did not pass, one if left out.
+# evidence: what it left behind, from arena-evidence.toml.
 
 [[match]]
 task = "s-log-rollup"
@@ -65,15 +82,15 @@ runs = [
 task = "s-semver-range"
 started = "4d 7h"
 runs = [
-  { setup = "opus-high", minutes = 4.1, end = "passed" },
-  { setup = "carbon", minutes = 1.8, end = "failed" },
+  { setup = "opus-high", minutes = 4.1, end = "passed", evidence = "semver-opus" },
+  { setup = "carbon", minutes = 1.8, end = "failed", missed = 2, evidence = "semver-carbon" },
   { setup = "astra-medium", minutes = 2.7, end = "passed" },
   { setup = "carbon", minutes = 2.0, end = "passed" },
   { setup = "astra-medium", minutes = 2.4, end = "passed" },
   { setup = "opus-high", minutes = 3.7, end = "passed" },
   { setup = "astra-medium", minutes = 2.9, end = "failed" },
   { setup = "opus-high", minutes = 4.5, end = "passed" },
-  { setup = "carbon", minutes = 1.7, end = "failed" },
+  { setup = "carbon", minutes = 1.7, end = "failed", missed = 3 },
 ]
 
 # Gemini's sign-in had ended, so its runs never began.
@@ -99,6 +116,14 @@ runs = [
   { setup = "opus-high", minutes = 12.6, end = "passed" },
   { setup = "opus-high", minutes = 10.8, end = "failed" },
   { setup = "sonnet-medium", minutes = 7.7, end = "failed" },
+]
+
+[[match]]
+task = "ics-reader"
+started = "21h"
+runs = [
+  { setup = "astra-medium", minutes = 1.9, end = "finished", evidence = "ics-astra" },
+  { setup = "opus-high", minutes = 3.2, end = "finished", evidence = "ics-opus" },
 ]
 
 [[match]]

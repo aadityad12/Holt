@@ -200,6 +200,7 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
     try {
       await seedAfterStart({
         server: running,
+        dataDir: config.data_dir,
         seed,
         clock,
         origin: DEMO_PUBLIC_ORIGIN,
