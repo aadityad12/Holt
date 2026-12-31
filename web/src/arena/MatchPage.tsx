@@ -4,7 +4,14 @@ import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { cancelArenaMatch, deleteArenaMatch } from "../api.js";
 import { relativeTime } from "../relative-time.js";
-import { byResult, contendersOf, observed, type Contender } from "./answer.js";
+import {
+  byResult,
+  contendersOf,
+  earlyLabel,
+  heldBackText,
+  observed,
+  type Contender,
+} from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
   ArenaLink,
@@ -28,6 +35,7 @@ import {
   plural,
   runCost,
   taskTitle,
+  variationPath,
 } from "./format.js";
 import { ResultTable, USAGE } from "./ResultTable.js";
 
@@ -159,6 +167,11 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
   const rows = contenders.filter(({ runs }) => runs > 0);
   const hasCases = match.runs.some((run) => run.cases_total !== null);
   const task = catalog.tasks?.find((entry) => entry.id === match.task_id);
+  const best = [...contenders].sort(byResult)[0]?.all[0]?.recipe_id;
+  const source = catalog.recipes?.find((recipe) => recipe.id === best);
+  const isOver = !running && !stopping;
+  const early = isOver ? earlyLabel(rows) : undefined;
+  const heldBack = isOver ? heldBackText(rows) : "";
   const took =
     match.ended_at === null ? 0 : Date.parse(match.ended_at) - Date.parse(match.started_at);
   const lead = running
@@ -177,13 +190,17 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
           <h1 id="arena-match" className="page-title">
             {taskTitle(match.task_id, catalog.tasks)}
           </h1>
-          {running || stopping || task === undefined ? null : (
-            <ArenaLink
-              to={newMatch(match.task_id, contenders, match.repeats)}
-              className="btn-primary"
-            >
-              Run again
-            </ArenaLink>
+          {!isOver || task === undefined ? null : (
+            <div className="arena-actions">
+              {source === undefined ? null : (
+                <ArenaLink to={variationPath(source, task.id)} className="btn-secondary">
+                  Compare a variation
+                </ArenaLink>
+              )}
+              <ArenaLink to={newMatch(task.id, contenders, match.repeats)} className="btn-primary">
+                Run again
+              </ArenaLink>
+            </div>
           )}
         </div>
         <p className="arena-meta">
@@ -196,21 +213,19 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
               <ArenaLink to={`/arena/tasks/${task.id}`}>See the task</ArenaLink>
             </>
           )}
-          {running || stopping ? null : (
-            <>
-              {" · "}
-              <ArenaLink to={`/arena?show=${match.task_id}@${match.task_version}`}>
-                All results
-              </ArenaLink>
-            </>
-          )}
         </p>
       </div>
-      {running || stopping ? <StaleNotice failure={failure} /> : null}
+      {isOver ? null : <StaleNotice failure={failure} />}
       <div className="arena-answer">
         <div role="status">
           <h2>{lead}</h2>
         </div>
+        {heldBack === "" ? null : <p>{heldBack}</p>}
+        {early === undefined ? null : (
+          <Fold label={early.text}>
+            <p className="arena-note">{early.why}</p>
+          </Fold>
+        )}
         {difference === null ? null : <p className="arena-difference">{difference}</p>}
         {running ? (
           <>
@@ -252,7 +267,7 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
           onUnauthorized={onUnauthorized}
         />
       ) : null}
-      {running || stopping ? null : (
+      {!isOver ? null : (
         <Fold label="Match details">
           <dl className="arena-facts">
             <div>
@@ -274,17 +289,6 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
             />
           )}
           <p className="arena-note">{DOLLARS_NOTE}</p>
-          {task === undefined || contenders.length === 1 ? null : (
-            <ul className="arena-inline">
-              {contenders.map((entry) => (
-                <li key={entry.key}>
-                  <ArenaLink to={newMatch(match.task_id, [entry], match.repeats)}>
-                    Add runs of {entry.name}
-                  </ArenaLink>
-                </li>
-              ))}
-            </ul>
-          )}
           <ConfirmAction
             label="Delete match"
             question="Delete this match?"

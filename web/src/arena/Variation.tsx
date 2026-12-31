@@ -1,17 +1,19 @@
-/** Under a chosen setup: a second one that differs only in what the owner wants to test. */
+/** Setups made without leaving a new match: a model alone, or a copy that differs in one thing. */
 import type { ArenaRecipeDto } from "@holt/shared";
 import { useState } from "react";
 import { createArenaRecipe } from "../api.js";
 import { ArenaLink, ErrorText, Segments, useAction, type AuthProps } from "./common.js";
 import { differenceOf, freeName, variationName } from "./difference.js";
 import { useProblem } from "./fields.js";
-import type { Catalog } from "./format.js";
+import { autoSetupName, modelLabel, type Catalog } from "./format.js";
 import {
   draftOf,
   draftProblem,
+  groupsOf,
   inputOf,
   ModelFields,
   newSkill,
+  NoModels,
   PromptField,
   SkillList,
   type Draft,
@@ -23,25 +25,38 @@ const PARTS = [
   { id: "model", text: "Model" },
 ] as const;
 
-interface VariationProps extends AuthProps {
-  source: ArenaRecipeDto;
+interface AddProps extends AuthProps {
   catalog: Catalog;
   /** The new setup, or one that was already the same. */
   onReady: (recipe: ArenaRecipeDto) => void;
 }
 
-/** Saves a changed copy of `source` as a setup of its own, unless there is one like it. */
-function useVariation({ source, catalog, onReady, onUnauthorized }: VariationProps) {
+interface VariationProps extends AddProps {
+  source: ArenaRecipeDto;
+}
+
+/** Saves a draft, a changed copy of `source` if any, as a setup of its own, unless there is one like it. */
+function useNewSetup({
+  source,
+  catalog,
+  onReady,
+  onUnauthorized,
+}: AddProps & { source?: ArenaRecipeDto }) {
   const { providers } = catalog;
   const recipes = catalog.recipes ?? [];
   const action = useAction();
   const make = (draft: Draft) => {
-    const input = inputOf(draft, source.name, providers, source);
-    const { id, name } = freeName(variationName(source, input, providers), recipes);
+    const input = inputOf(draft, source?.name ?? "", providers, source);
+    const { id, name } = freeName(
+      source === undefined
+        ? autoSetupName(modelLabel(draft.model, providers), draft.effort)
+        : variationName(source, input, providers),
+      recipes,
+    );
     return {
       id,
       input: { ...input, name },
-      difference: differenceOf(source, input),
+      difference: source === undefined ? "" : differenceOf(source, input),
       same: recipes.find((recipe) => differenceOf(recipe, input) === null),
     };
   };
@@ -54,7 +69,7 @@ function useVariation({ source, catalog, onReady, onUnauthorized }: VariationPro
       action.run(
         () =>
           createArenaRecipe(id, input, { onUnauthorized }).then(({ recipe }) => onReady(recipe)),
-        "Unable to save the variation.",
+        "Unable to save the setup.",
       );
   };
   return { ...action, make, save };
@@ -62,7 +77,7 @@ function useVariation({ source, catalog, onReady, onUnauthorized }: VariationPro
 
 /** The setup without one of its skills, or without its instructions, at one press. */
 export function WithoutButtons(props: VariationProps) {
-  const { save, busy, error } = useVariation(props);
+  const { save, busy, error } = useNewSetup(props);
   const draft = draftOf(props.source, props.catalog.providers);
   const options: [string, Partial<Draft>][] = [
     ...draft.skills.map((skill): [string, Partial<Draft>] => [
@@ -91,6 +106,34 @@ export function WithoutButtons(props: VariationProps) {
   );
 }
 
+/** A setup of a model alone, in one row. */
+export function AddModel(props: AddProps) {
+  const { providers } = props.catalog;
+  const [draft, setDraft] = useState(() => draftOf(undefined, providers));
+  const { save, busy, error } = useNewSetup(props);
+  if (groupsOf(providers).length === 0) return <NoModels />;
+  return (
+    <form
+      className="arena-add"
+      aria-label="Add a model"
+      onSubmit={(event) => {
+        event.preventDefault();
+        save(draft);
+      }}
+    >
+      <ModelFields
+        draft={draft}
+        onChange={(change) => setDraft({ ...draft, ...change })}
+        providers={providers}
+      />
+      <button type="submit" className="btn-secondary" disabled={busy}>
+        Add
+      </button>
+      <ErrorText>{error}</ErrorText>
+    </form>
+  );
+}
+
 export function VariationForm(props: VariationProps) {
   const { source, catalog } = props;
   const [part, setPart] = useState<(typeof PARTS)[number]["id"]>("skill");
@@ -98,7 +141,7 @@ export function VariationForm(props: VariationProps) {
     const own = draftOf(source, catalog.providers);
     return own.skills.length === 0 ? { ...own, skills: [newSkill()] } : own;
   });
-  const { make, save, busy, error, setError } = useVariation(props);
+  const { make, save, busy, error, setError } = useNewSetup(props);
   const { form, problem, setProblem } = useProblem();
   const { difference, same, input } = make(draft);
   const fields = { draft, onChange: (change: Partial<Draft>) => setDraft({ ...draft, ...change }) };

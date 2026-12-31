@@ -35,7 +35,7 @@ limit_5h = 4.4
 
 [[setup]]
 id = "carbon"
-name = "Gemini 4 Carbon"
+name = "Gemini 4 Carbon, default effort"
 tool = "gemini"
 model = "gemini-4-carbon"
 provider_account = "gemini"
@@ -57,9 +57,9 @@ Find out why in `src/ics/read.ts` and fix it, so that each event keeps its `UID`
 """
 
 # Runs are listed in the order they ran. minutes: how long one took. end: "passed" or
-# "failed" by the task's tests, "finished" where no test checks it, "running", "queued", or
-# { broken = "why" } when it never did its work. A match with a running or queued run is
-# still going on. missed: how many test cases a failed run did not pass, one if left out.
+# "failed" by the task's tests, "timed_out", "finished" where no test checks it, "running",
+# "queued", or { broken = "why" } when it never did its work. A match with a running or queued
+# run is still going on. missed: how many test cases a run did not pass, one if left out.
 # evidence: what it left behind, from arena-evidence.toml.
 
 [[match]]
@@ -132,6 +132,16 @@ started = "21h"
 runs = [
   { setup = "astra-medium", minutes = 1.9, end = "finished", evidence = "ics-astra" },
   { setup = "opus-high", minutes = 3.2, end = "finished", evidence = "ics-opus" },
+]
+
+# Two setups left no work: one was refused a command, one ran out of time.
+[[match]]
+task = "s-env-template"
+started = "3h"
+runs = [
+  { setup = "sonnet-medium", minutes = 0.8, end = "passed" },
+  { setup = "astra-medium", minutes = 0.7, end = "failed", missed = 15, evidence = "env-astra" },
+  { setup = "carbon", minutes = 5, end = "timed_out", missed = 15, evidence = "env-carbon" },
 ]
 
 [[match]]

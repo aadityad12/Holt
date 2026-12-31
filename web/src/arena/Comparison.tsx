@@ -77,12 +77,18 @@ export function Comparison({
     contender?.all.find((run) => String(run.repeat_number) === number);
   const hasCheck = task?.has_check ?? match.runs.some((run) => run.check_passed !== null);
   const parts = PARTS.filter(([part]) => part !== "tests" || hasCheck);
-  // Unknown is not none, so only a match that is known to have changed nothing starts elsewhere.
-  const usual = match.runs.some((run) => run.has_evidence && run.files_changed !== 0)
-    ? "code"
-    : "answer";
-  const part = parts.find(([entry]) => entry === query.get("tab"))?.[0] ?? usual;
-  const seen = query.get("side") === "right" && slots.length > 1 ? "right" : "left";
+  const part = parts.find(([entry]) => entry === query.get("tab"))?.[0] ?? "code";
+  const seen = (query.get("side") === "right" ? slots[1] : undefined) ?? slots[0]!;
+  const setupOptions = ({ key, contender }: (typeof slots)[number], taken?: string) => (
+    <>
+      {contender === undefined ? <option value={key}>Choose a setup</option> : null}
+      {contenders.map((entry) => (
+        <option key={entry.key} value={entry.key} disabled={entry.key === taken}>
+          {entry.name}
+        </option>
+      ))}
+    </>
+  );
 
   return (
     <section className="arena-compare" aria-label="What they made">
@@ -126,21 +132,24 @@ export function Comparison({
         )}
       </div>
       {slots.length === 1 ? null : (
-        <Segments
-          label="Setup to show"
-          className="arena-side-switch"
-          options={slots.map(({ side, contender }) => ({
-            id: side,
-            text: contender?.name ?? "Another setup",
-          }))}
-          value={seen}
-          onPick={(side) => change({ side })}
-        />
+        <div className="arena-side-switch">
+          <SelectField
+            label="Setup to show"
+            isLabelHidden
+            value={seen.key}
+            onChange={(key) => {
+              const other = slots.find((slot) => slot.key === key);
+              change(other === undefined ? { [seen.side]: key } : { side: other.side });
+            }}
+          >
+            {setupOptions(seen)}
+          </SelectField>
+        </div>
       )}
-      <div className="arena-sides" data-side={seen}>
-        {slots.map(({ side, key, contender }, index) => {
+      <div className="arena-sides" data-side={seen.side}>
+        {slots.map((slot, index) => {
+          const { side, key, contender } = slot;
           const run = runOf(contender, repeat);
-          const other = slots[1 - index]?.key;
           return (
             <section key={side} data-which={side} aria-label={contender?.name ?? "Another setup"}>
               {contenders.length < 3 && contender !== undefined ? (
@@ -152,12 +161,7 @@ export function Comparison({
                   value={key}
                   onChange={(value) => change({ [side]: value })}
                 >
-                  {contender === undefined ? <option value={key}>Choose a setup</option> : null}
-                  {contenders.map((entry) => (
-                    <option key={entry.key} value={entry.key} disabled={entry.key === other}>
-                      {entry.name}
-                    </option>
-                  ))}
+                  {setupOptions(slot, slots[1 - index]?.key)}
                 </SelectField>
               )}
               {contender === undefined ? (

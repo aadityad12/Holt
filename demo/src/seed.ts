@@ -281,7 +281,7 @@ const arenaFile = z.strictObject({
           setup: z.string(),
           minutes: z.number().positive().optional(),
           end: z
-            .enum(["passed", "failed", "finished", "running", "queued"])
+            .enum(["passed", "failed", "timed_out", "finished", "running", "queued"])
             .or(z.strictObject({ broken: z.string() })),
           missed: z.number().int().positive().default(1),
           evidence: z.string().optional(),
