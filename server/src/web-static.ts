@@ -355,7 +355,13 @@ function sendStaticAsset(
   return sendBody(reply, asset, asset.body, null);
 }
 
+type IconHandler = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+) => FastifyReply | Promise<FastifyReply>;
+
 export interface WebStaticHandler {
+  installIcons: ReadonlyMap<string, IconHandler>;
   serveIndex: (
     request: FastifyRequest,
     reply: FastifyReply,
@@ -404,7 +410,22 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
   // Keep `resolve` referenced via path guard if needed in future; verify index path is inside root.
   void resolve(rootReal, "index.html");
 
+  // Bind each handler to one preloaded PNG. Never dispatch a cookie-free
+  // request through the general filesystem or SPA fallback.
+  const installIcons = new Map<string, IconHandler>();
+  for (const path of [
+    "apple-touch-icon.png",
+    "icons/holt-192.png",
+    "icons/holt-512.png",
+    "icons/holt-512-maskable.png",
+  ]) {
+    const icon = assets.get(path);
+    if (icon)
+      installIcons.set("/" + path, (request, reply) => sendStaticAsset(request, reply, icon));
+  }
+
   return {
+    installIcons,
     serveIndex: (request, reply) => {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return undefined;

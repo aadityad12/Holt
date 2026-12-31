@@ -5,12 +5,11 @@ import "../styles/chat.css";
 import "../changes/changes.css";
 import "../scout/scout.css";
 import "../scout/compact.css";
-import { currentLogo } from "@holt/shared";
 import { diffLines } from "diff";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DemoLabel } from "../components/DemoLabel.js";
-import { FolderIcon, RailIcon, ScoutIcon } from "../components/icons.js";
+import { HoltMark, FolderIcon, RailIcon, ScoutIcon } from "../components/icons.js";
 import { Avatar, IssueState, Labels } from "../github/parts.js";
 import { BenchBar } from "../scout/BenchBar.js";
 import { CodeEditor, type KeptView } from "../scout/CodeEditor.js";
@@ -266,16 +265,7 @@ function Workspace({ reset }: { reset: () => void }) {
     >
       <DemoLabel />
       <div className="app-strip">
-        <svg
-          width="24"
-          height="24"
-          viewBox="0 0 120 104"
-          fillRule="evenodd"
-          aria-label="Holt"
-          role="img"
-        >
-          <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
-        </svg>
+        <HoltMark labelled />
         <span className="app-strip-btn active" title="Scout">
           <ScoutIcon />
         </span>

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "brand": "node --experimental-strip-types generate-brand.mjs",
     "build": "vite build",
     "build:scout": "node build-scout.mjs",
     "typecheck": "tsc --noEmit",

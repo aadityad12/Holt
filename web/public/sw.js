@@ -6,9 +6,10 @@ const PRECACHE_ASSETS = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-  "/icons/icon-512-maskable.png",
+  "/apple-touch-icon.png",
+  "/icons/holt-192.png",
+  "/icons/holt-512.png",
+  "/icons/holt-512-maskable.png",
 ];
 const PRECACHE_SET = new Set(PRECACHE_ASSETS);
 

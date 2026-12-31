@@ -2308,6 +2308,11 @@ hold the `__Host-holt_session` cookie, and every request that is not `GET`
 `public_origin`. Responses carry a strict Content-Security-Policy and the other
 security headers.
 
+The pairing page and phone installers can fetch the four Holt icon PNGs
+without a session cookie. Holt still checks device identity. The exception
+covers only `/apple-touch-icon.png`, `/icons/holt-192.png`, `/icons/holt-512.png`
+and `/icons/holt-512-maskable.png`. The manifest and other app files require a session.
+
 Pair a browser:
 
 ```bash

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
-import { readStoredTheme, THEME_STORAGE_KEY, writeStoredTheme } from "../src/theme.js";
+import { applyTheme, readStoredTheme, THEME_STORAGE_KEY, writeStoredTheme } from "../src/theme.js";
 
 function createMockMatchMedia(initialMatches: boolean) {
   let matches = initialMatches;
@@ -50,6 +50,24 @@ describe("Theme persistence and OS prefers-color-scheme", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it("keeps the browser chrome in sync with the shell background", () => {
+    const meta = document.createElement("meta");
+    meta.name = "theme-color";
+    const style = document.createElement("style");
+    style.textContent =
+      ':root[data-theme="light"] { --bg: #ebefed } :root[data-theme="dark"] { --bg: #0f1514 }';
+    document.head.append(meta, style);
+    try {
+      applyTheme("dark");
+      expect(meta.content).toBe("#0f1514");
+      applyTheme("light");
+      expect(meta.content).toBe("#ebefed");
+    } finally {
+      meta.remove();
+      style.remove();
+    }
   });
 
   it("defaults to system and persists choices under holt.theme", () => {
