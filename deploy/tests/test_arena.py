@@ -81,7 +81,7 @@ if scenario == "events":
     emit({"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool",
           "tool_name":"Bash","input":{"command":"git push"}}})
     denied = json.loads(sys.stdin.readline())["response"]["response"]
-    assert denied == {"behavior":"deny","message":"Arena does not approve permission requests."}
+    assert denied["behavior"] == "deny" and "it may send something out" in denied["message"], denied
     emit({"type":"control_request","request_id":"unasked","request":{"subtype":"can_use_tool",
           "tool_name":"Bash","input":{"command":"node --test"}}})
     assert json.loads(sys.stdin.readline())["response"]["response"]["behavior"] == "allow"
@@ -487,7 +487,8 @@ class ArenaSandboxTest(unittest.TestCase):
             answer="All done.", diff_cut=False,
         )
         self.assertEqual([(step["kind"], step["text"]) for step in event["steps"]], [
-            ("refused", "Bash: git push"), ("refused", "Bash: echo forbidden"), ("text", "All done."), ("tool", "Bash: node --test"),
+            ("refused", "it may send something out\nBash: git push"),
+            ("refused", "Holt guard: not that\nBash: echo forbidden"), ("text", "All done."), ("tool", "Bash: node --test"),
         ])
         self.assertTrue(all(0 <= step["at"] < 30 for step in event["steps"]))
         self.assertEqual(self.grade(session), {

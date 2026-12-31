@@ -555,6 +555,10 @@ export function createGeminiDriver(config, host, paths = {}) {
           input_summary: info.request.input_summary,
         });
         emit({ type: "tool_result", id, ok: false, output_summary: verdict.why });
+        if (host.arena !== undefined && !told) {
+          active.denyNotes.push(`Holt's guard blocked that, so it was not run: ${verdict.why}`);
+          told = true;
+        }
         return;
       }
     }
@@ -568,13 +572,19 @@ export function createGeminiDriver(config, host, paths = {}) {
       return deny();
     }
 
-    const pathsSafe = (toolName) =>
-      info.paths.length > 0 &&
-      info.paths.every((p) => callReason(toolName, { file_path: p }, cwd) === undefined);
+    if (info.kind === "plan")
+      return allowOnceId === undefined ? deny() : replyPermission(rpcId, allowOnceId);
+
+    const pathsReason = (toolName) =>
+      info.paths.length === 0
+        ? "it names no file"
+        : info.paths
+            .map((p) => callReason(toolName, { file_path: p }, cwd))
+            .find((reason) => reason !== undefined);
 
     if (level === "read") {
       const readAllowed =
-        (info.kind === "read" && pathsSafe(info.readTool ?? "Read")) ||
+        (info.kind === "read" && pathsReason(info.readTool ?? "Read") === undefined) ||
         (info.kind === "command" &&
           askReason(info.command, cwd, info.cmdCwd) === undefined &&
           readOnlyProblem(info.command) === undefined);
@@ -584,18 +594,21 @@ export function createGeminiDriver(config, host, paths = {}) {
     }
     if (config.mode === "own" && info.kind === "edit") return deny();
 
-    let full = false;
-    let edit = false;
-    if (info.kind === "read") {
-      full = pathsSafe(info.readTool ?? "Read");
-      edit = full;
-    } else if (info.kind === "edit") {
-      full = pathsSafe(info.request.tool);
-      edit = full && config.mode === "draft";
-    } else if (info.kind === "command") {
-      full = askReason(info.command, cwd, info.cmdCwd) === undefined;
-      edit = full && editRuns(info.command, cwd, config.mode, info.cmdCwd);
-    }
+    /** Why Full access asks the owner, or undefined when it does not. */
+    const why =
+      info.kind === "read"
+        ? pathsReason(info.readTool ?? "Read")
+        : info.kind === "edit"
+          ? pathsReason(info.request.tool)
+          : info.kind === "command"
+            ? askReason(info.command, cwd, info.cmdCwd)
+            : "Holt does not know this tool";
+    const full = why === undefined;
+    const edit =
+      full &&
+      (info.kind === "read" ||
+        (info.kind === "edit" && config.mode === "draft") ||
+        (info.kind === "command" && editRuns(info.command, cwd, config.mode, info.cmdCwd)));
 
     if (((full && level === "full") || (edit && level === "edit")) && allowOnceId !== undefined)
       return replyPermission(rpcId, allowOnceId);
@@ -609,6 +622,7 @@ export function createGeminiDriver(config, host, paths = {}) {
       id,
       ...info.request,
       ...(stops ? { full_runs: true } : {}),
+      ...(host.arena ? { why } : {}),
     });
     emit({ type: "status", state: "waiting" });
   };

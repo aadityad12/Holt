@@ -373,6 +373,8 @@ test("CLI exits 1 with stderr message on CorruptionError", () => {
 
 test("CLI exits 2 on bad flags, unknown command, invalid JSON value, or invalid --ttl-ms", () => {
   withTempDir((dir) => {
+    // A command that always fails has not checked anything.
+    assert.equal(runCli(dir, ["set", "x", "1"]).status, 0);
     assert.equal(runCli(dir, ["bogus"]).status, 2);
     assert.equal(runCli(dir, ["set", "x", "{bad"]).status, 2);
     assert.equal(runCli(dir, ["set", "x", "1", "--ttl-ms", "0"]).status, 2);

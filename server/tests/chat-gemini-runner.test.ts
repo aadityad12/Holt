@@ -701,6 +701,14 @@ describe("agent-runner/chat-gemini.mjs", () => {
     );
     expect(arrCall.kind).toBe("command");
     expect(arrCall.request.command).toBe("echo hi");
+    // Its list of steps does nothing. Only that exact call is one.
+    const kindOf = (name: string, rawInput: object) =>
+      gemini.classifyToolCall({ name, rawInput }, process.cwd()).kind;
+    const steps = [{ status: "pending", title: "Read the project" }];
+    expect(kindOf("update_steps", { steps })).toBe("plan");
+    expect(kindOf("update_steps", { steps, Path: "/etc/x" })).toBe("other");
+    expect(kindOf("update_steps", { steps, command: "ls" })).toBe("command");
+    expect(kindOf("new_tool", { steps })).toBe("other");
     const parsed = gemini.parseGeminiConfig(
       [{ id: "thought_level", category: "thought_level", currentValue: "HIGH", options: [] }],
       undefined,

@@ -660,7 +660,25 @@ describe("the codex driver", () => {
 
   it("shows a shell command without its wrapper only when that is exact", () => {
     expect(codex.readableCommand("/bin/bash -c 'ls -la'")).toBe("ls -la");
-    expect(codex.readableCommand("/bin/bash -c 'a'\\''b'")).toBe("/bin/bash -c 'a'\\''b'");
+    expect(codex.readableCommand("/bin/bash -c 'a'\\''b'")).toBe("a'b");
+    // As Codex quotes a file that it writes with a heredoc.
+    expect(
+      codex.readableCommand(
+        `/bin/bash -lc "cat > a.mjs <<'EOF'\nif ("'!x) y = '"\\"\\$a\\\\n\\";\nEOF"`,
+      ),
+    ).toBe(`cat > a.mjs <<'EOF'\nif (!x) y = "$a\\n";\nEOF`);
+    // What the outer shell would still fill in or run is left as it is.
+    for (const command of [
+      '/bin/bash -c "echo $(id)"',
+      '/bin/bash -c "echo `id`"',
+      '/bin/bash -c "echo $HOME"',
+      "/bin/bash -c ls; rm -rf x",
+      "/bin/bash -c ls extra",
+      "/bin/bash -c 'ls",
+      "/bin/bash -c ",
+      "/bin/bash -x -c ls",
+    ])
+      expect(codex.readableCommand(command)).toBe(command);
   });
 });
 

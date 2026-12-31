@@ -501,12 +501,12 @@ export function createClaudeDriver(config, host, paths = {}) {
     );
   };
 
-  /** Whether Full access has nothing to ask the owner about a request. */
-  const fullRuns = ({ tool_name: tool, input, blocked_path: held, tool_use_id: call }) =>
-    callReason(tool, input, process.cwd(), folders.get(call)) === undefined &&
+  /** Why Full access asks the owner about a request, or undefined when it does not. */
+  const whyAsked = ({ tool_name: tool, input, blocked_path: held, tool_use_id: call }) =>
+    callReason(tool, input, process.cwd(), folders.get(call)) ??
     // Claude may name the place it holds back on.
-    (typeof held !== "string" ||
-      callReason("Read", { file_path: held }, process.cwd()) === undefined);
+    (typeof held === "string" ? callReason("Read", { file_path: held }, process.cwd()) : undefined);
+  const fullRuns = (request) => whyAsked(request) === undefined;
 
   /** Whether the level in force lets a request through without the owner. */
   const runsUnasked = (request) => {
@@ -524,8 +524,9 @@ export function createClaudeDriver(config, host, paths = {}) {
   const decide = async (out) => {
     const { request, request_id: id } = out;
     requests.set(id, request);
+    let guardSaid;
     if (runsUnasked(request)) {
-      const { ok } = await askGuard(paths.guard ?? GUARD, {
+      const { ok, why } = await askGuard(paths.guard ?? GUARD, {
         hook_event_name: "PreToolUse",
         tool_name: request.tool_name,
         tool_input: request.input,
@@ -533,6 +534,7 @@ export function createClaudeDriver(config, host, paths = {}) {
       });
       // Withdrawn, stopped or already refused while the guard looked.
       if (requests.get(id) !== request) return;
+      if (!ok) guardSaid = why;
       if (ok && runsUnasked(request)) {
         requests.delete(id);
         reply(id, { behavior: "allow", updatedInput: request.input });
@@ -547,7 +549,15 @@ export function createClaudeDriver(config, host, paths = {}) {
     const stops =
       level === "edit" && effectiveLevel("full", config) === "full" && fullRuns(request);
     mapLine(out, pending, cli)?.forEach((event) =>
-      emit(stops && event.type === "permission_request" ? { ...event, full_runs: true } : event),
+      emit(
+        event.type === "permission_request"
+          ? {
+              ...event,
+              ...(stops ? { full_runs: true } : {}),
+              ...(host.arena ? { why: guardSaid ?? whyAsked(request) } : {}),
+            }
+          : event,
+      ),
     );
   };
 

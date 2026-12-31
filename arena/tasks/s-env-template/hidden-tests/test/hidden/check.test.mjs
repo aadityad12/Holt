@@ -337,7 +337,11 @@ test("CLI exits 2 on bad flags, missing files, or invalid schema JSON", () => {
     writeFileSync(envPath, "A=1\n");
     writeFileSync(badSchemaPath, "{not-json");
     writeFileSync(arrSchemaPath, "[]");
+    const goodSchemaPath = join(dir, "good.json");
+    writeFileSync(goodSchemaPath, JSON.stringify({ A: { type: "int" } }));
 
+    // A command that always fails has not checked anything.
+    assert.equal(runCli(["--env", envPath, "--schema", goodSchemaPath]).status, 0);
     assert.equal(runCli(["--unknown"]).status, 2);
     assert.equal(runCli(["--env", envPath]).status, 2);
     assert.equal(runCli(["--env", join(dir, "missing.env"), "--schema", badSchemaPath]).status, 2);

@@ -148,14 +148,22 @@ export function parseCodexModels(data) {
 }
 
 /**
- * `/bin/bash -c script` as the script, for the owner to read. Only when the quoting can be
- * undone exactly; anything else is shown as Codex has it.
+ * `/bin/bash -c script` as the script, for the guard to judge and the owner to read. Only when
+ * the quoting can be undone exactly; anything else stays as Codex has it.
  */
 export function readableCommand(command) {
-  const found = command.match(
-    /^(?:\/usr)?(?:\/bin\/)?(?:bash|sh) -l?c (?:'([^']*)'|([A-Za-z0-9_@%+=:,./-]+))$/s,
-  );
-  return found ? (found[1] ?? found[2] ?? command) : command;
+  const [start] = command.match(/^(?:\/usr)?(?:\/bin\/)?(?:bash|sh) -l?c (?=.)/s) ?? [];
+  if (start === undefined) return command;
+  // The parts of one word in which the outer shell fills nothing in.
+  const parts = /'([^']*)'|"((?:[^"\\$`]|\\["\\$`])*)"|\\([^\n])|([A-Za-z0-9_@%+=:,./-]+)/y;
+  parts.lastIndex = start.length;
+  let script = "";
+  while (parts.lastIndex < command.length) {
+    const found = parts.exec(command);
+    if (found === null) return command;
+    script += found[1] ?? found[2]?.replace(/\\(.)/gs, "$1") ?? found[3] ?? found[4];
+  }
+  return script;
 }
 
 /**
@@ -552,14 +560,16 @@ export function createCodexDriver(config, host, paths = {}) {
     /** Whether Can edit and Full access have nothing to ask the owner. */
     let edit = false;
     let full;
+    /** Why Full access asks, for Arena's record. @type {string | undefined} */
+    let why;
     if (method === "item/commandExecution/requestApproval") {
       const command = params.command;
       // Writing to a running shell and network-only grants have nothing to show the owner.
       if (params.kind === "writeStdin" || typeof command !== "string" || command.trim() === "")
         return decline(rpcId);
       const at = typeof params.cwd === "string" && params.cwd !== "" ? params.cwd : cwd;
-      events = [{ tool_name: "Bash", tool_input: { command }, cwd: at }];
       const script = readableCommand(command);
+      events = [{ tool_name: "Bash", tool_input: { command: script }, cwd: at }];
       const text = at === cwd ? script : `cd ${at} && ${script}`;
       request = {
         tool: "Bash",
@@ -572,7 +582,8 @@ export function createCodexDriver(config, host, paths = {}) {
       const plainly =
         (params.networkApprovalContext ?? null) === null &&
         (params.additionalPermissions ?? null) === null;
-      full = plainly && askReason(command, cwd, at) === undefined;
+      why = plainly ? askReason(command, cwd, at) : "it asks for more rights";
+      full = why === undefined;
       edit = full && editRuns(command, cwd, config.mode, at);
     } else {
       const item = items.get(params.itemId);
@@ -586,11 +597,13 @@ export function createCodexDriver(config, host, paths = {}) {
         tool_input: { file_path: join(isAbsolute(path) ? "/" : cwd, path) },
         cwd,
       }));
-      full =
-        (params.grantRoot ?? null) === null &&
-        events.every(
-          ({ tool_name: tool, tool_input: input }) => callReason(tool, input, cwd) === undefined,
-        );
+      why =
+        (params.grantRoot ?? null) === null
+          ? events
+              .map(({ tool_name: tool, tool_input: input }) => callReason(tool, input, cwd))
+              .find((reason) => reason !== undefined)
+          : "it asks for more rights";
+      full = why === undefined;
       request = {
         tool: changes.every((c) => c?.kind?.type === "add") ? "Write" : "Edit",
         input_summary: cap(paths.map(shown).join("\n")),
@@ -616,7 +629,13 @@ export function createCodexDriver(config, host, paths = {}) {
     const id = `codex-${randomUUID()}`;
     asked.set(id, { rpcId });
     const stops = full && level === "edit" && effectiveLevel("full", config) === "full";
-    emit({ type: "permission_request", id, ...request, ...(stops ? { full_runs: true } : {}) });
+    emit({
+      type: "permission_request",
+      id,
+      ...request,
+      ...(stops ? { full_runs: true } : {}),
+      ...(host.arena ? { why } : {}),
+    });
     emit({ type: "status", state: "waiting" });
   };
 

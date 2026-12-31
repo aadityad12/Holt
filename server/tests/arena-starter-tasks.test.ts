@@ -38,7 +38,7 @@ const CHECK_TIMEOUT_MS = 60_000;
  * - refactor: <= 0.20 (existing monolith passes backwards-compatibility CLI/visible test).
  */
 const MAX_UNTOUCHED_SCORE_BY_KIND: Record<string, number> = {
-  "bulk-implementation": 0.1,
+  "bulk-implementation": 0,
   "test-writing": 0,
   "code-review": 0,
   debugging: 0.2,

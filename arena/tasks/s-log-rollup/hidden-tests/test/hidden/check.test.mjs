@@ -289,6 +289,8 @@ test("CLI exits 2 on missing file, unreadable file, unknown flag, invalid format
     const logPath = join(dir, "ok.jsonl");
     writeFileSync(logPath, `${rec()}\n`);
 
+    // A command that always fails has not checked anything.
+    assert.equal(runCli([logPath]).status, 0);
     assert.equal(runCli([]).status, 2);
     assert.equal(runCli([join(dir, "nope.jsonl")]).status, 2);
     assert.equal(runCli([logPath, "--bogus"]).status, 2);

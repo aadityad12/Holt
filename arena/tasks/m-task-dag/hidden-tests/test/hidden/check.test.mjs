@@ -463,7 +463,11 @@ test("CLI exits 2 on unknown command, bad flags, or invalid/unreadable JSON", ()
   withTempDir((dir) => {
     const badPath = join(dir, "bad.json");
     writeFileSync(badPath, "{bad");
+    const goodPath = join(dir, "good.json");
+    writeFileSync(goodPath, JSON.stringify({ tasks: [{ id: "a" }] }));
 
+    // A command that always fails has not checked anything.
+    assert.equal(runCli(["validate", goodPath]).status, 0);
     assert.equal(runCli(["bogus", badPath]).status, 2);
     assert.equal(runCli(["validate"]).status, 2);
     assert.equal(runCli(["validate", badPath]).status, 2);
