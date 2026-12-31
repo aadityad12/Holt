@@ -61,7 +61,8 @@ test("every page of the navigation shows its made-up data", async ({ page }) => 
   await expect(page.getByRole("note", { name: /Demo/ })).toBeVisible();
   for (const [path, text] of PAGES) {
     await page.goto(`${demo.origin}${path}`);
-    await expect(page.getByText(text).first(), path).toBeVisible();
+    // Arena's task filter holds the same name, in an option that never counts as visible.
+    await expect(page.getByText(text).filter({ visible: true }).first(), path).toBeVisible();
     await expect(page.getByRole("note", { name: /Demo/ })).toBeVisible();
   }
   await page.goto(`${demo.origin}/audit`);
