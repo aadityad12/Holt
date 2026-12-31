@@ -130,7 +130,6 @@ describe("results per setup", () => {
       pass_rate: { n: 4, passed: 1, rate: 0.25, interval: null },
       score: { n: 4, mean: (1 + 0.25 + 0.5 + 0) / 4, unknown_count: 1 },
       lines_changed: { n: 1, median: 10, unknown_count: 4 },
-      votes: { won: 0, lost: 0, tied: 0 },
     });
   });
 
@@ -291,24 +290,20 @@ describe("rankings", () => {
     const { h, add } = harness({
       "s-one": {},
       "s-two": {},
-      "s-vote": { check_command: undefined, hidden_tests: undefined },
+      "s-unchecked": { check_command: undefined, hidden_tests: undefined },
     });
     const broken: Ended = { status: "failed", check_passed: null, failure: "agent_error" };
     await add("s-one", { a: [{ tokens: 5 }, broken], b: [{ tokens: 5 }] });
     await add("s-two", { a: [{ tokens: 5 }], b: [{}] });
-    const rows = await add("s-vote", {
+    await add("s-unchecked", {
       a: [{ check_passed: null, tokens: 5 }],
       b: [{ check_passed: null, tokens: 5 }],
     });
-    const [left, right] = rows;
-    const ballot = { match_id: left!.match_id, left_run_id: left!.id, right_run_id: right!.id };
-    h.service.store.addBallot({ id: "ballot-0123456789abcdef", ...ballot }, "2026-06-01");
-    h.service.store.castVote("ballot-0123456789abcdef", "right", "2026-06-01");
     const [ranking] = (await h.service.results()).rankings;
     expect(ranking!.rows).toMatchObject([
-      // The task without a check has votes, and no part in the score.
-      { recipe_id: "a", tasks: 3, runs: 3, score: 1, tokens: 5, votes: { won: 0, lost: 1 } },
-      { recipe_id: "b", tasks: 3, runs: 3, score: 1, tokens: null, votes: { won: 1, lost: 0 } },
+      // The task without a check has no part in the score.
+      { recipe_id: "a", tasks: 3, runs: 3, score: 1, tokens: 5 },
+      { recipe_id: "b", tasks: 3, runs: 3, score: 1, tokens: null },
     ]);
   });
 });

@@ -5,7 +5,6 @@
  */
 import {
   arenaRunVerdict,
-  type ArenaBallotResponse,
   type ArenaComparisonMetricName,
   type ArenaEstimateRequest,
   type ArenaEstimateResponse,
@@ -321,7 +320,6 @@ export function match(
         score: mean(scores),
       };
     }),
-    votes_open: 0,
     runs: own,
     ...over,
   };
@@ -382,7 +380,7 @@ export const BROKEN = match(
 );
 
 const OWN = TASKS[4]!;
-export const VOTED = match(
+export const UNCHECKED = match(
   "4",
   [
     run("opus-high", 1, { of: OWN }),
@@ -390,10 +388,10 @@ export const VOTED = match(
     run("opus-high", 2, { of: OWN }),
     run("sonnet-team", 2, { of: OWN }),
   ],
-  { votes_open: 2, started_at: "2026-12-28T09:00:00.000Z", ended_at: "2026-12-28T09:17:00.000Z" },
+  { started_at: "2026-12-28T09:00:00.000Z", ended_at: "2026-12-28T09:17:00.000Z" },
 );
 
-export const MATCHES = [RUNNING, VOTED, BROKEN, FINISHED];
+export const MATCHES = [RUNNING, UNCHECKED, BROKEN, FINISHED];
 
 function metric(values: (number | null)[]): ArenaMetricSummaryDto {
   const known = values.filter((value) => value !== null).sort((a, b) => a - b);
@@ -456,7 +454,6 @@ export function results(matches: ArenaMatchDetailDto[], better: Better = {}): Ar
               : entry.cases_passed! / entry.cases_total,
           ),
         ),
-        votes: { won: 0, lost: 0, tied: 0 },
         lines_changed: metric(counted.map((entry) => entry.lines_added)),
         tokens: metric(counted.map((entry) => entry.usage.total_tokens)),
         cost_usd: metric(counted.map((entry) => entry.usage.cost_usd)),
@@ -543,7 +540,6 @@ export const RESULTS: ArenaResultsResponse = {
           runs: 10,
           score,
           pass_rate,
-          votes: { won: 0, lost: 0, tied: 0 },
           tokens: cost_usd * 409_000,
           cost_usd,
           duration_ms: minutes * 60_000,
@@ -581,8 +577,9 @@ export function estimate(
   reasons: Record<string, string> = {},
 ): ArenaEstimateResponse {
   const rows = setups.map(({ recipe_id, recipe_version = 1 }) => {
-    const made = RECIPES.find(({ id }) => id === recipe_id)!;
-    const typical = TYPICAL[recipe_id]!;
+    // One that a test made is like the first.
+    const made = RECIPES.find(({ id }) => id === recipe_id) ?? RECIPES[0]!;
+    const typical = TYPICAL[made.id]!;
     const isKnown = recipe_id !== "gemini";
     const per = (value: number) => (isKnown ? value : null);
     return {
@@ -597,6 +594,7 @@ export function estimate(
       tokens_per_run: per(typical.cost * 409_000),
       cost_usd_per_run: per(typical.cost),
       duration_ms_per_run: per(typical.minutes * 60_000),
+      limit_5h_percent_per_run: isKnown ? typical.share : null,
       estimated_tokens: per(typical.cost * 409_000 * repeats),
       estimated_cost_usd: per(typical.cost * repeats),
       estimated_duration_ms: per(typical.minutes * 60_000 * repeats),
@@ -686,19 +684,6 @@ export const evidence = (runId: string): ArenaRunEvidenceDto => ({
   error: null,
 });
 
-export const BALLOT: ArenaBallotResponse = {
-  ballot: {
-    id: `ballot-${"b".repeat(16)}`,
-    left: { diff: DIFF, diff_cut: false, answer: ANSWER },
-    right: {
-      diff: DIFF.split(/(?=diff --git a\/src\/cli)/)[1]!,
-      diff_cut: false,
-      answer: "Done. The tool now reads the file and prints its settings.",
-    },
-  },
-  remaining: 2,
-};
-
 export const INSTRUCTIONS = `# Env file parser
 
 Write \`src/cli.mjs\`, a tool that reads an env file and prints its settings.
@@ -759,12 +744,5 @@ export function answers(matches: ArenaMatchDetailDto[] = MATCHES): Record<string
         .filter((entry) => entry.has_evidence)
         .map((entry) => [`GET /api/arena/runs/${entry.id}/evidence`, evidence(entry.id)]),
     ),
-    [`GET /api/arena/matches/${VOTED.id}/ballot`]: BALLOT,
-    [`POST /api/arena/ballots/${BALLOT.ballot!.id}/vote`]: {
-      vote: "left",
-      left_run_id: VOTED.runs[1]!.id,
-      right_run_id: VOTED.runs[0]!.id,
-      remaining: 1,
-    },
   };
 }

@@ -16,8 +16,6 @@ import {
   type ArenaRunUsageDto,
   type ArenaRunVerdict,
   type ArenaSetupRef,
-  type ArenaVote,
-  type ArenaVoteResponse,
   type LimitProvider,
   type LimitWindow,
 } from "@holt/shared";
@@ -129,14 +127,6 @@ export type EndedRun = Pick<
   has_evidence: boolean;
   ended_at: string;
 };
-
-export interface BallotRow {
-  id: string;
-  match_id: string;
-  left_run_id: string;
-  right_run_id: string;
-  vote: ArenaVote | null;
-}
 
 /** The subscription a provider account spends from, if Holt reads its limits. */
 export type LimitKindOf = (account: string) => LimitProvider | undefined;
@@ -440,38 +430,9 @@ export function runRowToDto(
   };
 }
 
-/**
- * The pairs of a match that still need the owner's vote: runs of two setups with the same repeat
- * number, both ended with something to look at.
- */
-export function openPairs(
-  runs: readonly ArenaRunRow[],
-  ballots: readonly BallotRow[],
-): [ArenaRunRow, ArenaRunRow][] {
-  const key = (left: string, right: string) => [left, right].sort().join(" ");
-  const voted = new Set(
-    ballots
-      .filter((ballot) => ballot.vote !== null)
-      .map((ballot) => key(ballot.left_run_id, ballot.right_run_id)),
-  );
-  const shown = runs.filter((run) => run.has_evidence === 1 && isMeasured(run));
-  return shown.flatMap((run, index) =>
-    shown
-      .slice(index + 1)
-      .filter(
-        (other) =>
-          other.repeat_number === run.repeat_number &&
-          (other.recipe_id !== run.recipe_id || other.recipe_version !== run.recipe_version) &&
-          !voted.has(key(run.id, other.id)),
-      )
-      .map((other): [ArenaRunRow, ArenaRunRow] => [run, other]),
-  );
-}
-
 export function summarizeMatch(
   match: ArenaMatchRow,
   runs: readonly ArenaRunRow[],
-  ballots: readonly BallotRow[],
   nameOf: (recipeId: string, version: number) => string,
 ): ArenaMatchSummaryDto {
   const bySetup = groupBy(runs, (run) => `${run.recipe_id}\0${run.recipe_version}`);
@@ -501,7 +462,6 @@ export function summarizeMatch(
     cancelled_runs: having("cancelled"),
     interrupted_runs: having("interrupted"),
     contenders,
-    votes_open: openPairs(runs, ballots).length,
   };
 }
 
@@ -668,66 +628,10 @@ export class ArenaStore {
     }
   }
 
-  /** The evidence of a run turned out to be gone. */
-  forgetEvidence(runId: string): void {
-    this.db.prepare("UPDATE arena_runs SET has_evidence = 0 WHERE id = ?").run(runId);
-  }
-
-  ballots(matchId?: string): BallotRow[] {
-    return this.db
-      .prepare(
-        "SELECT id, match_id, left_run_id, right_run_id, vote FROM arena_ballots " +
-          "WHERE @matchId IS NULL OR match_id = @matchId",
-      )
-      .all({ matchId: matchId ?? null }) as BallotRow[];
-  }
-
-  getBallot(id: string): BallotRow | undefined {
-    return this.db
-      .prepare(
-        "SELECT id, match_id, left_run_id, right_run_id, vote FROM arena_ballots WHERE id = ?",
-      )
-      .get(id) as BallotRow | undefined;
-  }
-
-  addBallot(ballot: Omit<BallotRow, "vote">, createdAt: string): void {
-    this.db
-      .prepare(
-        "INSERT INTO arena_ballots (id, match_id, left_run_id, right_run_id, created_at) " +
-          "VALUES (@id, @match_id, @left_run_id, @right_run_id, @createdAt)",
-      )
-      .run({ ...ballot, createdAt });
-  }
-
-  /**
-   * Saves a vote and answers it. Whose results they were stays unsaid while either is in a pair
-   * still to be voted on, or a run is at work that could make one with it.
-   */
-  castVote(id: string, vote: ArenaVote, votedAt: string): ArenaVoteResponse {
-    this.db
-      .prepare("UPDATE arena_ballots SET vote = ?, voted_at = ? WHERE id = ? AND vote IS NULL")
-      .run(vote, votedAt, id);
-    const { match_id, left_run_id, right_run_id } = this.getBallot(id)!;
-    const runs = this.listRuns({ match_id });
-    const open = openPairs(runs, this.ballots(match_id));
-    const isOneOfTheTwo = (run: ArenaRunRow) => run.id === left_run_id || run.id === right_run_id;
-    const repeat = runs.find(isOneOfTheTwo)?.repeat_number;
-    const isNamed =
-      !open.some((pair) => pair.some(isOneOfTheTwo)) &&
-      !runs.some((run) => run.repeat_number === repeat && verdictOf(run) === "active");
-    return {
-      vote,
-      left_run_id: isNamed ? left_run_id : null,
-      right_run_id: isNamed ? right_run_id : null,
-      remaining: open.length,
-    };
-  }
-
-  /** Removes a match with its runs and votes. The usage records of its runs stay. */
+  /** Removes a match with its runs. The usage records of its runs stay. */
   deleteMatch(id: string): void {
     this.db
       .transaction(() => {
-        this.db.prepare("DELETE FROM arena_ballots WHERE match_id = ?").run(id);
         this.db.prepare("DELETE FROM arena_runs WHERE match_id = ?").run(id);
         this.db.prepare("DELETE FROM arena_matches WHERE id = ?").run(id);
       })

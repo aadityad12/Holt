@@ -260,7 +260,6 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "arena.match_unwait": [],
   "arena.match_cancel": ["match_id", "cancelled_runs", "completed_runs"],
   "arena.match_delete": ["run_count"],
-  "arena.vote": ["match_id"],
   "arena.task_create": ["task_version", "project_id", "file_count", "has_check"],
   "arena.task_delete": [],
 };

@@ -1,6 +1,6 @@
 /** The Arena pages: the same task given to several setups, how good each is and what it costs. */
 import type { ArenaMatchesResponse } from "@holt/shared";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import {
   ApiResponseError,
@@ -28,15 +28,14 @@ import { RunPage } from "./RunPage.js";
 import { EditSetup, NewSetup } from "./SetupEditor.js";
 import { SetupsPage } from "./SetupsPage.js";
 import { TaskPage, TasksPage } from "./TasksPage.js";
-import { VotePage } from "./VotePage.js";
 import "../styles/arena.css";
 
 /** What every Arena page has at hand. */
 export interface PageProps extends AuthProps {
   catalog: Catalog;
   matches: Loaded<ArenaMatchesResponse>;
-  /** After something was made, changed or deleted. */
-  reloadCatalog: () => void;
+  /** After a task or setup was made, changed or deleted. */
+  updateCatalog: (change: Partial<Catalog>) => void;
 }
 
 async function loadCatalog(options: {
@@ -67,21 +66,17 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
     (signal: AbortSignal) => loadCatalog({ signal, onUnauthorized }),
     [onUnauthorized],
   );
-  const { data: catalog, failure, reload: reloadCatalog } = useLoad(load);
+  const { data: catalog, failure, reload: reloadCatalog, setData: setCatalog } = useLoad(load);
   const loadMatches = useCallback(
     (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
     [onUnauthorized],
   );
-  const matches = useLoad(loadMatches, isChanging);
-  const { reload: reloadMatches } = matches;
-  const lastPath = useRef(pathname);
-  useEffect(() => {
-    if (lastPath.current !== pathname) reloadMatches();
-    lastPath.current = pathname;
-  }, [pathname, reloadMatches]);
+  const isTab = /^\/arena(?:\/tasks|\/setups)?\/?$/.test(pathname);
+  // The tabs, a new match and a task show something of the matches. The other pages do not.
+  const hasMatches = isTab || /^\/arena\/(?:new|tasks\/(?!new\/?$)[^/]+)\/?$/.test(pathname);
+  const matches = useLoad(loadMatches, isChanging, hasMatches ? pathname : null);
 
   const running = matches.data?.matches.find(isActive);
-  const isTab = /^\/arena(?:\/tasks|\/setups)?\/?$/.test(pathname);
   if (catalog === undefined) {
     const isAbsent = failure instanceof ApiResponseError && failure.status === 404;
     return (
@@ -102,22 +97,30 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
       </section>
     );
   }
-  const props: PageProps = { catalog, matches, reloadCatalog, onUnauthorized };
+  const props: PageProps = {
+    catalog,
+    matches,
+    updateCatalog: (change) => setCatalog({ ...catalog, ...change }),
+    onUnauthorized,
+  };
+  const isResults = /^\/arena\/?$/.test(pathname);
   return (
     <div className="arena-page">
       {isTab ? (
         <>
           <div className="arena-head">
             <h1 className="page-title">Arena</h1>
-            {running === undefined ? (
-              <ArenaLink to="/arena/new" className="btn-primary">
-                New match
-              </ArenaLink>
-            ) : (
-              <ArenaLink to={`/arena/${running.id}`} className="btn-primary">
-                Watch the match
-              </ArenaLink>
-            )}
+            <div className="arena-actions">
+              {running === undefined || isResults ? null : (
+                <ArenaLink to={`/arena/${running.id}`}>Match running</ArenaLink>
+              )}
+              {/* Before the first match, the page below has it. */}
+              {isResults && matches.data?.matches.length === 0 ? null : (
+                <ArenaLink to="/arena/new" className="btn-primary">
+                  New match
+                </ArenaLink>
+              )}
+            </div>
           </div>
           <nav className="page-tabs" aria-label="Arena">
             <NavLink to="/arena" end className="page-tab">
@@ -143,7 +146,6 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
         <Route path="setups/:id" element={<EditSetup {...props} />} />
         <Route path=":id" element={<MatchPage {...props} />} />
         <Route path=":id/runs/:runId" element={<RunPage {...props} />} />
-        <Route path=":id/vote" element={<VotePage {...props} />} />
         <Route
           path="*"
           element={

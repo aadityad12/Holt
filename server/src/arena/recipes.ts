@@ -23,13 +23,18 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { chatEffortSchema, isSafeModelName } from "@holt/shared";
+import { ARENA_ID_RE, ARENA_SHA256_RE, chatEffortSchema, isSafeModelName } from "@holt/shared";
 import { z } from "zod";
+import {
+  compareUtf8,
+  formatZodProblems,
+  HAS_CONTROL,
+  isSafeTaskRelativePath,
+  str,
+} from "./tasks.js";
 
 export const RECIPE_SCHEMA_VERSION = 1 as const;
 
-/** Safe recipe folder / identifier name (never starts with `-` or `.`, no path separators). */
-export const RECIPE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Safe tool identifier (e.g. `claude`, `codex`, `pi`, `gemini`). */
 export const ARENA_TOOL_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Safe provider account identifier (e.g. `claude-main`, `codex-work`). */
@@ -44,10 +49,6 @@ export const MAX_SKILL_FILES = 32;
 export const MAX_HELPER_AGENTS = 16;
 const MAX_STORED_RECIPE_BYTES = 2 * 1024 * 1024;
 
-// Matching control characters is the point of this check.
-// eslint-disable-next-line no-control-regex
-const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const VERSION_FILE_RE = /^v([1-9][0-9]*)\.json$/;
 
@@ -62,40 +63,12 @@ export class ArenaRecipeError extends Error {
   }
 }
 
-function str(): z.ZodString {
-  return z.string({
-    error: (issue) => (issue.input === undefined ? "is required" : "must be a string"),
-  });
-}
-
 function noNul(value: string): boolean {
   return !value.includes("\0");
 }
 
-/**
- * Relative POSIX file path for a skill or prompt file: no leading/trailing slash,
- * no backslashes, no control characters, no `.` / `..` / `.git` segments.
- */
-export function isSafeRecipeFilePath(value: string): boolean {
-  if (
-    value.length === 0 ||
-    value.length > 240 ||
-    value.startsWith("/") ||
-    value.endsWith("/") ||
-    value.includes("\\") ||
-    value.includes("//") ||
-    HAS_CONTROL.test(value)
-  ) {
-    return false;
-  }
-  const segments = value.split("/");
-  return segments.every(
-    (segment) => segment.length > 0 && segment !== "." && segment !== ".." && segment !== ".git",
-  );
-}
-
 export const recipeSkillFileSchema = z.strictObject({
-  path: str().refine(isSafeRecipeFilePath, {
+  path: str().refine(isSafeTaskRelativePath, {
     error: "must be a safe relative POSIX path (no leading /, backslashes, ., .., or .git)",
   }),
   content: str()
@@ -225,7 +198,7 @@ export type RecipeInput = z.infer<typeof recipeInputSchema>;
 export const storedRecipeSchema = z
   .strictObject({
     schema_version: z.literal(RECIPE_SCHEMA_VERSION),
-    id: str().regex(RECIPE_ID_RE, {
+    id: str().regex(ARENA_ID_RE, {
       error:
         'must start with a lower case letter or digit and use only letters, digits, "_" and "-"',
     }),
@@ -236,7 +209,7 @@ export const storedRecipeSchema = z
         error: "must be an ISO-8601 UTC timestamp",
       },
     ),
-    content_hash: str().regex(SHA256_HEX_RE, {
+    content_hash: str().regex(ARENA_SHA256_RE, {
       error: "must be a 64-character SHA-256 hex digest",
     }),
     ...recipeSpecFields,
@@ -245,27 +218,9 @@ export const storedRecipeSchema = z
 
 export type StoredRecipe = z.infer<typeof storedRecipeSchema>;
 
-function formatZodProblems(error: z.ZodError): string[] {
-  const problems: string[] = [];
-  for (const issue of error.issues) {
-    if (issue.code === "unrecognized_keys") {
-      for (const key of issue.keys) {
-        problems.push(`${[...issue.path, key].join(".")}: unknown key`);
-      }
-    } else {
-      problems.push(`${issue.path.join(".") || "(recipe)"}: ${issue.message}`);
-    }
-  }
-  return problems;
-}
-
-function compareUtf8(a: string, b: string): number {
-  return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-}
-
 /** Validates a recipe identifier (`[a-z0-9][a-z0-9_-]{0,63}`). */
 export function assertRecipeId(id: string): void {
-  if (!RECIPE_ID_RE.test(id)) {
+  if (!ARENA_ID_RE.test(id)) {
     throw new ArenaRecipeError([
       'id: must start with a lower case letter or digit and use only letters, digits, "_" and "-"',
     ]);
@@ -316,7 +271,7 @@ export function parseRecipeInput(raw: unknown): RecipeInput {
   const parsed = recipeInputSchema.safeParse(raw);
   const problems = parsed.success
     ? recipeRunProblems(parsed.data)
-    : formatZodProblems(parsed.error);
+    : formatZodProblems(parsed.error, "recipe");
   if (!parsed.success || problems.length > 0) throw new ArenaRecipeError(problems);
   return parsed.data;
 }
@@ -336,7 +291,7 @@ export function parseRecipeJson(text: string): RecipeInput {
 export function parseStoredRecipe(raw: unknown): StoredRecipe {
   const parsed = storedRecipeSchema.safeParse(raw);
   if (!parsed.success) {
-    throw new ArenaRecipeError(formatZodProblems(parsed.error));
+    throw new ArenaRecipeError(formatZodProblems(parsed.error, "recipe"));
   }
   const expectedHash = computeRecipeContentHash(extractSpec(parsed.data));
   if (parsed.data.content_hash !== expectedHash) {
@@ -672,7 +627,7 @@ export class RecipeStore {
         if (entry.isSymbolicLink()) {
           throw new ArenaRecipeError([`unsafe symlink in recipes directory: ${entry.name}`]);
         }
-        if (entry.isDirectory() && RECIPE_ID_RE.test(entry.name)) {
+        if (entry.isDirectory() && ARENA_ID_RE.test(entry.name)) {
           ids.push(entry.name);
         }
       }

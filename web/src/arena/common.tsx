@@ -7,14 +7,8 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Link, useLocation } from "react-router-dom";
-import {
-  ApiResponseError,
-  arenaRefusal,
-  fetchArenaMatch,
-  fetchArenaResults,
-  UnauthorizedError,
-} from "../api.js";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { ApiResponseError, arenaRefusal, fetchArenaMatch, UnauthorizedError } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 
 export interface AuthProps {
@@ -24,7 +18,7 @@ export interface AuthProps {
 /** How often a page asks again while a match runs. */
 export const ARENA_POLL_MS = 4000;
 
-export const DOLLARS_NOTE = "Dollars are what the tokens would cost through the API, not a bill.";
+export const DOLLARS_NOTE = "API cost is an estimate of equivalent API usage, not a bill.";
 
 /** What went wrong, for the owner: the known refusals in plain words, else the server's message. */
 export function refusalText(failure: unknown, fallback: string): string {
@@ -52,18 +46,21 @@ export interface Loaded<T> {
 }
 
 /**
- * Loads when `load` changes and on `reload`, and keeps asking while `active` says the answer
- * is still changing. A failed poll keeps the last answer and is tried again.
+ * Loads when `load` or `place` changes and on `reload`, and keeps asking while `active` says the
+ * answer is still changing. A failed poll keeps the last answer and is tried again. Where `place`
+ * is null, nobody looks at the answer: it is kept and not asked for.
  */
 export function useLoad<T>(
   load: (signal: AbortSignal) => Promise<T>,
   active: (data: T) => boolean = never,
+  place: string | null = "",
 ): Loaded<T> {
   const [state, setState] = useState<{ source: unknown; data?: T; failure?: unknown }>({
     source: load,
   });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (place === null) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,7 +87,7 @@ export function useLoad<T>(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [load, active, attempt]);
+  }, [load, active, place, attempt]);
   const reload = useCallback(() => setAttempt((count) => count + 1), []);
   const setData = useCallback((data: T) => setState({ source: load, data }), [load]);
   // An answer to an earlier question, such as another match, is not shown.
@@ -120,14 +117,27 @@ export function useMatch(id: string, onUnauthorized: () => void) {
   return useLoad(load, isActive);
 }
 
-/** Asked for when `isWanted` turns true. An answer from before that is not kept. */
-export function useResults(onUnauthorized: () => void, isWanted = true) {
-  const load = useCallback(
-    (signal: AbortSignal) =>
-      isWanted ? fetchArenaResults({ signal, onUnauthorized }) : Promise.resolve(undefined),
-    [onUnauthorized, isWanted],
-  );
-  return useLoad(load);
+/**
+ * What the page shows, kept in its address. A change starts from the one before it, which the
+ * router may not have drawn yet. Undefined takes a name out.
+ */
+export function useQuery() {
+  const { state } = useLocation();
+  const [query, setQuery] = useSearchParams();
+  const latest = useRef(query);
+  useEffect(() => {
+    latest.current = query;
+  }, [query]);
+  const change = (values: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(latest.current);
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) next.delete(name);
+      else next.set(name, value);
+    }
+    latest.current = next;
+    setQuery(next, { replace: true, state });
+  };
+  return [query, change] as const;
 }
 
 /** Runs one request at a time: whether it goes on, and what went wrong with the last one. */
@@ -162,6 +172,55 @@ export function Loading({ children }: { children: ReactNode }) {
     <p className="arena-note" role="status">
       {children}
     </p>
+  );
+}
+
+/** What few need, closed under a short label. */
+export function Fold({
+  label,
+  onOpen,
+  children,
+}: {
+  label: string;
+  onOpen?: (isOpen: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <details className="arena-fold" onToggle={(event) => onOpen?.(event.currentTarget.open)}>
+      <summary>{label}</summary>
+      {children}
+    </details>
+  );
+}
+
+/** A choice of which part to see. */
+export function Segments<T extends string>({
+  label,
+  className = "",
+  options,
+  value,
+  onPick,
+}: {
+  label: string;
+  className?: string;
+  options: readonly { id: T; text: ReactNode; name?: string }[];
+  value: string;
+  onPick: (id: T) => void;
+}) {
+  return (
+    <div className={`arena-segments ${className}`} role="group" aria-label={label}>
+      {options.map(({ id, text, name }) => (
+        <button
+          key={id}
+          type="button"
+          aria-label={name}
+          aria-pressed={id === value}
+          onClick={() => onPick(id)}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
   );
 }
 

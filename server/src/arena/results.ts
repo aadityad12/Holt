@@ -24,7 +24,6 @@ import {
   type ArenaSetupKeyDto,
   type ArenaSetupResultDto,
   type ArenaTaskSummaryDto,
-  type ArenaVoteCountsDto,
 } from "@holt/shared";
 import type { Db } from "../db.js";
 import {
@@ -51,7 +50,6 @@ import {
   runRowToDto,
   verdictOf,
   type ArenaRunRow,
-  type BallotRow,
 } from "./store.js";
 
 type Values = readonly (number | null)[];
@@ -155,17 +153,6 @@ function summarizeLimit(
   return { ...summary, blank_count: unknown_count, blank_reasons };
 }
 
-function votesOf(runs: readonly ArenaRunDto[], ballots: readonly BallotRow[]): ArenaVoteCountsDto {
-  const ids = new Set(runs.map((run) => run.id));
-  const votes = { won: 0, lost: 0, tied: 0 };
-  for (const { vote, left_run_id, right_run_id } of ballots) {
-    const side = ids.has(left_run_id) ? "left" : ids.has(right_run_id) ? "right" : null;
-    if (vote === null || side === null) continue;
-    votes[vote === "tie" ? "tied" : vote === side ? "won" : "lost"] += 1;
-  }
-  return votes;
-}
-
 // --- one setup against another --------------------------------------------------
 
 function comparePair(left: SetupRuns, right: SetupRuns): ArenaPairComparisonDto {
@@ -247,7 +234,6 @@ const highestFirst = (a: number | null, b: number | null) => (b ?? -1) - (a ?? -
 
 function rank(
   tasks: readonly RankedTask[],
-  ballots: readonly BallotRow[],
   nameOf: NameOf,
 ): Pick<ArenaRankingDto, "task_ids" | "rows" | "missing"> | undefined {
   const countRuns = ({ setups }: RankedTask) =>
@@ -283,7 +269,6 @@ function rank(
       runs: runs.length,
       score: meanOverTasks(graded.map(({ setup }) => summarize(valuesOf(setup, "score")).mean)),
       pass_rate: meanOverTasks(graded.map(({ setup }) => setup.passRate.rate)),
-      votes: votesOf(runs, ballots),
       tokens: typical("tokens"),
       cost_usd: typical("cost_usd"),
       duration_ms: typical("duration_ms"),
@@ -317,7 +302,6 @@ export interface QueryArenaResultsOptions {
 export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResultsResponse {
   const { db, catalog, tasks, nameOf, taskId, taskVersion } = options;
   const store = new ArenaStore(db);
-  const ballots = store.ballots();
   const runs = store.listRuns({
     ...(taskId === undefined ? {} : { task_id: taskId }),
     ...(taskVersion === undefined ? {} : { task_version: taskVersion }),
@@ -361,7 +345,6 @@ export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResul
             excluded: setup.excluded,
             pass_rate: setup.passRate,
             score: summary("score"),
-            votes: votesOf(setup.measured, ballots),
             lines_changed: summarize(
               setup.measured.map(({ lines_added, lines_removed }) =>
                 lines_added === null || lines_removed === null ? null : lines_added + lines_removed,
@@ -396,7 +379,6 @@ export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResul
           ARENA_TASK_TIERS.flatMap((tier) => {
             const ranking = rank(
               current.filter(({ task }) => task.kind === kind && task.tier === tier),
-              ballots,
               nameOf,
             );
             return ranking === undefined ? [] : [{ kind, tier, ...ranking }];

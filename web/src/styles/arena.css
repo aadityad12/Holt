@@ -1,4 +1,4 @@
-/* Arena: results, tasks, matches, runs, votes and setups. */
+/* Arena: results, tasks, matches, runs and setups. */
 
 .main-content:has(.arena-page) {
   width: 100%;
@@ -10,7 +10,8 @@
   overflow-wrap: anywhere;
 }
 
-.arena-page :is(p, h2, h3, dl, dd, figure, fieldset) {
+.arena-page :is(p, h2, h3, dl, dd, figure, fieldset),
+:is(.arena-head, .arena-stack > div) > .page-title {
   margin: 0;
 }
 
@@ -47,11 +48,14 @@
 
 /* Secondary text. It takes its own line under a name. */
 .arena-note,
-.arena-quiet {
+.arena-quiet,
+.arena-lead,
+.arena-meta {
   color: var(--muted);
 }
 
-.arena-note {
+.arena-note,
+.arena-meta {
   font-size: var(--text-sm);
   font-weight: 400;
 }
@@ -65,10 +69,6 @@
   max-width: 44rem;
 }
 
-.arena-lead {
-  color: var(--muted);
-}
-
 .arena-head {
   display: flex;
   flex-wrap: wrap;
@@ -77,17 +77,8 @@
   gap: 0.5rem 1rem;
 }
 
-.arena-head .page-title {
-  margin: 0;
-}
-
 .arena-page > .arena-head {
   margin-bottom: 0.75rem;
-}
-
-.arena-meta {
-  color: var(--muted);
-  font-size: var(--text-sm);
 }
 
 .arena-section-title {
@@ -95,7 +86,8 @@
   font-weight: 650;
 }
 
-.arena-stack > section:not(.arena-results) {
+.arena-stack > section:not(.arena-results),
+.arena-sides > section {
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
@@ -154,6 +146,7 @@
 
 .arena-notice-row {
   display: flex;
+  flex-flow: row wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1rem;
@@ -176,6 +169,7 @@
 }
 
 .arena-strip-main {
+  flex: 1;
   min-width: 0;
   font-weight: 600;
 }
@@ -228,10 +222,6 @@
   gap: 0.75rem 1.5rem;
 }
 
-.arena-filter > .arena-lead {
-  align-self: center;
-}
-
 .arena-filter > .arena-field {
   flex: 0 1 30rem;
 }
@@ -249,16 +239,10 @@
 }
 
 .arena-answer h2 {
-  font-size: var(--text-xl);
-  font-weight: 650;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
-  text-wrap: balance;
-}
-
-.arena-answer-rest {
   font-size: var(--text-lg);
+  font-weight: 650;
   line-height: 1.4;
+  text-wrap: pretty;
 }
 
 .arena-answer > progress {
@@ -267,50 +251,36 @@
   margin-top: 0.5rem;
 }
 
-.arena-answer + .arena-frame {
-  margin-top: 0.625rem;
+/* What few need, closed under a short label. */
+.arena-fold {
+  min-width: 0;
 }
 
-.arena-certainty {
-  margin-top: 0.375rem;
-  font-size: var(--text-sm);
-}
-
-.arena-certainty > summary {
+.arena-fold > summary {
   width: fit-content;
-  padding: 0.1875rem 0.625rem;
-  border-radius: var(--radius-m);
-  background: var(--surface-alt);
-  color: var(--ink);
+  color: var(--accent);
+  font-size: var(--text-sm);
   font-weight: 600;
   cursor: pointer;
 }
 
-.arena-certainty[data-certainty="clear"] > summary {
-  background: var(--accent-bg);
-  color: var(--accent);
-}
-
-.arena-certainty > p {
-  max-width: 40rem;
-  padding: 0.5rem 0 0 0.125rem;
-  color: var(--muted);
-}
-
-.arena-request {
+.arena-fold > :not(summary) {
   margin-top: 0.75rem;
 }
 
-.arena-request > summary {
-  width: fit-content;
-  color: var(--accent);
-  font-weight: 600;
-  cursor: pointer;
+.arena-answer > .arena-fold > summary {
+  color: var(--muted);
 }
 
-.arena-request > :last-child {
-  max-width: 48rem;
-  margin-top: 0.5rem;
+.arena-folds,
+.arena-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+:is(.arena-fold, .arena-usage) > .arena-facts {
+  max-width: 30rem;
 }
 
 /* The chart. Its points are the only colour in it. */
@@ -320,17 +290,9 @@
   border-radius: var(--radius-m);
 }
 
-.arena-chart-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
+.arena-chart > .arena-segments {
+  width: fit-content;
   margin-bottom: 0.75rem;
-}
-
-.arena-chart h3 {
-  font-size: 1rem;
 }
 
 .arena-chart > div > svg {
@@ -379,29 +341,8 @@
   stroke-width: 2;
 }
 
-.arena-point[data-beaten="true"] .arena-point-dot {
-  fill: var(--surface);
-  stroke: var(--muted);
-}
-
-.arena-point[data-beaten="true"] text {
-  fill: var(--muted);
-  font-weight: 400;
-}
-
 .arena-point[data-active="true"] .arena-point-hit {
   fill: var(--accent-bg);
-}
-
-.arena-point[data-active="true"] text {
-  fill: var(--ink);
-  font-weight: 600;
-}
-
-.arena-chart-empty {
-  padding: 3rem 0;
-  color: var(--muted);
-  text-align: center;
 }
 
 .arena-chart figcaption {
@@ -419,16 +360,6 @@
 
 .arena-chart-readout strong {
   color: var(--ink);
-}
-
-.arena-chart-key {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.arena-chart-key svg {
-  flex: none;
 }
 
 .arena-segments {
@@ -501,18 +432,16 @@
   white-space: nowrap;
 }
 
-.arena-table--numbers tr[data-active="true"] {
-  background: var(--surface-alt);
-}
-
-.arena-result {
-  font-weight: 700;
+.arena-table--numbers td[colspan] {
+  text-align: left;
 }
 
 .arena-table--tasks thead th:first-child {
   width: 46%;
 }
 
+.arena-table--tasks td,
+.arena-row-actions,
 .arena-when {
   white-space: nowrap;
 }
@@ -560,32 +489,20 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.125rem 1.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
-td > .arena-quiet + span {
-  display: block;
-}
-
-[data-status="running"].arena-quiet {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.arena-broken,
-.arena-ready[data-ready="false"] {
+.arena-broken {
   color: var(--amber);
   font-weight: 600;
 }
 
-.arena-ready[data-ready="true"] {
-  color: var(--green);
+th > .arena-broken {
+  display: block;
+  font-size: var(--text-sm);
 }
 
-/* Before the first match. */
-.arena-steps,
+.arena-active,
+.arena-inline,
 .arena-versions,
 .arena-timeline,
 .arena-cases,
@@ -595,58 +512,38 @@ td > .arena-quiet + span {
   list-style: none;
 }
 
-.arena-steps {
+/* Before the first match: the one thing to do next. */
+.arena-first {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.5rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-m);
 }
 
-.arena-steps > li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.25rem 1rem;
-  padding: 1rem 1.25rem;
+/* Above a table, its filter and the way to add to it. */
+.arena-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
 }
 
-.arena-steps > li + li {
-  border-top: 1px solid var(--line);
+.arena-toolbar select {
+  min-width: 0;
+  margin-right: auto;
 }
 
-.arena-step-mark {
-  display: grid;
-  place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  color: var(--muted);
-  font-weight: 600;
+.arena-reading {
+  max-width: 48rem;
 }
 
-[data-done="true"] > .arena-step-mark {
-  border-color: transparent;
-  background: var(--green-bg);
-  color: var(--green);
-}
-
-/* Reading beside facts, and a form beside what it may cost. */
+/* A form beside what it may cost. */
 .arena-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 19rem;
+  grid-template-columns: minmax(0, 1fr) 21rem;
   align-items: start;
   gap: 2rem;
-}
-
-.arena-split > section,
-.arena-split > aside > section {
-  display: flex;
-  flex-direction: column;
-  gap: 0.625rem;
-  min-width: 0;
-}
-
-.arena-split--form {
-  grid-template-columns: minmax(0, 1fr) 21rem;
 }
 
 .arena-paper {
@@ -669,6 +566,7 @@ td > .arena-quiet + span {
 }
 
 .arena-code,
+.arena-field .arena-code,
 .arena-files {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -712,7 +610,7 @@ td > .arena-quiet + span {
   font-weight: 650;
 }
 
-.arena-form :is(.arena-choices, .arena-pair, .arena-item, .arena-under, .arena-repeats) {
+.arena-form :is(.arena-fold, .arena-choices, .arena-pair, .arena-item, .arena-file) {
   width: 100%;
 }
 
@@ -729,7 +627,7 @@ td > .arena-quiet + span {
   font-size: var(--text-sm);
 }
 
-.arena-field :is(select, input, textarea) {
+:is(.arena-field, .arena-toolbar) :is(select, input, textarea) {
   width: 100%;
   min-width: 0;
   min-height: 2.375rem;
@@ -743,14 +641,23 @@ td > .arena-quiet + span {
   text-overflow: ellipsis;
 }
 
+.arena-toolbar select {
+  width: 12rem;
+}
+
+.arena-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.arena-picker {
+  flex-direction: row;
+  gap: 0.5rem;
+}
+
 .arena-field textarea {
   line-height: 1.5;
   resize: vertical;
-}
-
-.arena-field .arena-code {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
 }
 
 .arena-pair {
@@ -768,10 +675,6 @@ td > .arena-quiet + span {
   gap: 0.875rem;
 }
 
-.arena-file {
-  width: 100%;
-}
-
 .arena-item {
   padding: 1rem;
   border: 1px solid var(--line);
@@ -784,7 +687,7 @@ td > .arena-quiet + span {
   border-radius: var(--radius-m);
 }
 
-.arena-choices > .arena-option + .arena-option {
+.arena-choices > * + * {
   border-top: 1px solid var(--line);
 }
 
@@ -795,16 +698,42 @@ td > .arena-quiet + span {
   cursor: pointer;
 }
 
-.arena-choices > .arena-option {
+.arena-choices .arena-option {
   padding: 0.6875rem 1rem;
 }
 
-.arena-choices > .arena-option:hover {
+.arena-choices > :hover {
   background: var(--surface-alt);
 }
 
-.arena-choices > .arena-option:has(input:checked) {
+.arena-choices > .arena-option:has(input:checked),
+.arena-choice:has(> .arena-option input:checked) {
   background: var(--accent-bg);
+}
+
+/* What can be made from a chosen setup: beside its name, and the form under it. */
+.arena-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.arena-choice > .arena-option {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.arena-choice > .arena-actions {
+  padding: 0.5rem 1rem 0.5rem 2.875rem;
+}
+
+.arena-choice > .arena-variation {
+  flex: 1 0 100%;
+  max-width: 100%;
+  gap: 1rem;
+  padding: 1rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
 }
 
 .arena-option input {
@@ -815,30 +744,24 @@ td > .arena-quiet + span {
   transform: translateY(0.1875rem);
 }
 
-.arena-option > span:not(.arena-ready, .arena-option-side) {
+.arena-option > span:first-of-type {
   flex: 1;
   min-width: 0;
 }
 
-.arena-option-side {
-  flex: none;
-  max-width: 40%;
-  text-align: right;
-}
-
-.arena-option > .arena-ready {
+.arena-option > .arena-broken {
   flex: none;
   font-size: var(--text-sm);
 }
 
 .arena-repeats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 
 .arena-repeats > .arena-option {
-  padding: 0.625rem 0.75rem;
+  padding: 0.375rem 0.875rem 0.5rem 0.75rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-m);
 }
@@ -846,14 +769,6 @@ td > .arena-quiet + span {
 .arena-repeats > .arena-option:has(input:checked) {
   border-color: var(--accent);
   background: var(--accent-bg);
-}
-
-/* Under the choice it belongs to. */
-.arena-under {
-  display: flex;
-  flex-direction: column;
-  gap: 0.875rem;
-  padding-left: 1.875rem;
 }
 
 .arena-estimate {
@@ -867,13 +782,13 @@ td > .arena-quiet + span {
   border-radius: var(--radius-m);
 }
 
-.arena-estimate h2 {
+.arena-estimate h2,
+.arena-sides h3 {
   font-size: 1rem;
 }
 
-.arena-estimate h3 {
-  margin-top: 0.375rem;
-  font-size: var(--text-sm);
+.arena-difference {
+  font-weight: 600;
 }
 
 .arena-estimate-body {
@@ -920,84 +835,96 @@ td > .arena-quiet + span {
   flex: none;
 }
 
-/* A match: a column for each setup, so that the runs of one repeat are level. */
-.arena-grid {
-  display: grid;
-  grid-template-rows: auto auto;
-  grid-auto-columns: minmax(13rem, 1fr);
-  grid-auto-flow: column;
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-m);
+/* A match: who works now, then two setups beside each other. */
+.arena-answer > .btn-secondary {
+  margin-top: 0.5rem;
 }
 
-.arena-column {
-  display: grid;
-  grid-row: span 2;
-  grid-template-rows: subgrid;
-  row-gap: 0;
-  min-width: 0;
-}
-
-.arena-column + .arena-column {
-  border-left: 1px solid var(--line);
-}
-
-.arena-column-head {
+.arena-compare {
   display: flex;
   flex-direction: column;
-  gap: 0.375rem;
-  padding: 1rem;
-  font-size: var(--text-sm);
+  gap: 1rem;
+  min-width: 0;
+  container-type: inline-size;
 }
 
-.arena-column-head > .arena-facts {
-  max-width: 20rem;
+.arena-compare-bar,
+.arena-repeats-bar,
+.arena-work-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
 }
 
-.arena-column h3 {
-  font-size: 1rem;
+.arena-compare-bar {
+  justify-content: space-between;
 }
 
-.arena-column-head > a {
-  align-self: flex-start;
-  margin-top: auto;
+.arena-repeats-bar .arena-segments {
+  flex-wrap: wrap;
 }
 
-.arena-column-score {
-  font-size: var(--text-xl);
-  font-weight: 650;
-  line-height: 1.2;
+/* How this run went for each of the two setups. */
+.arena-repeats-bar [data-verdict] {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-left: 0.25rem;
+  border: 1px solid var(--muted);
+  border-radius: 999px;
 }
 
-.arena-cell {
+.arena-repeats-bar [data-verdict="passed"] {
+  border-color: var(--green);
+  background: var(--green);
+}
+
+.arena-repeats-bar [data-verdict="failed"] {
+  border-color: var(--red);
+  border-radius: 1px;
+  background: var(--red);
+}
+
+.arena-repeats-bar [data-verdict="broken"] {
+  border-color: var(--amber);
+  border-radius: 1px;
+}
+
+.arena-sides {
   display: grid;
-  grid-template-columns: 3.25rem minmax(0, 1fr);
-  align-content: start;
-  align-items: baseline;
-  gap: 0.125rem 0.5rem;
-  min-height: 4.25rem;
-  padding: 0.6875rem 1rem;
-  border-top: 1px solid var(--line);
-  color: var(--ink);
-  text-decoration: none;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  grid-auto-flow: column;
+  align-items: start;
+  gap: 1.25rem;
 }
 
-.arena-cell > :nth-child(n + 3) {
-  grid-column: 2;
+.arena-work-line > a {
+  margin-left: auto;
 }
 
-.arena-cell > progress {
-  width: 100%;
-  margin: 0.375rem 0 0.125rem;
+.arena-side-switch {
+  display: none;
 }
 
-a.arena-cell:hover {
-  background: var(--surface-alt);
-}
+/* Two narrow columns of code are not readable: one at a time, by name. */
+@container (max-width: 46rem) {
+  .arena-side-switch {
+    display: flex;
+  }
 
-.arena-page a.arena-cell:focus-visible {
-  outline-offset: -2px;
+  .arena-sides {
+    display: block;
+  }
+
+  .arena-side-switch + .arena-sides h3 {
+    display: none;
+  }
+
+  .arena-sides[data-side="left"] > [data-which="right"],
+  .arena-sides[data-side="right"] > [data-which="left"] {
+    display: none;
+  }
 }
 
 .arena-state {
@@ -1054,10 +981,6 @@ a.arena-cell:hover {
   min-width: 0;
 }
 
-[role="tabpanel"] > .arena-section-title {
-  margin-top: 0.5rem;
-}
-
 .arena-page button.page-tab {
   margin-bottom: 0;
 }
@@ -1078,12 +1001,28 @@ a.arena-cell:hover {
 .arena-code-view summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.625rem;
   padding: 0.5rem 0.875rem;
   border-radius: var(--radius-m);
   background: var(--surface-alt);
   cursor: pointer;
+}
+
+.arena-code-view summary::before {
+  content: "›";
+  flex: none;
+  width: 0.5rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.arena-code-view details[open] > summary::before {
+  rotate: 90deg;
+}
+
+.arena-code-view summary > .arena-code {
+  flex: 1;
+  min-width: 0;
 }
 
 .arena-code-view details[open] > summary {
@@ -1121,7 +1060,8 @@ a.arena-cell:hover {
   font-family: var(--font-mono);
 }
 
-[role="tabpanel"] > .arena-text.arena-code {
+:is([role="tabpanel"], .arena-sides, .arena-fold)
+  .arena-text.arena-code:not(.arena-notice *, .arena-timeline *) {
   max-height: 36rem;
   padding: 0.75rem 0.875rem;
   overflow: auto;
@@ -1155,7 +1095,7 @@ a.arena-cell:hover {
 
 .arena-timeline > li {
   display: grid;
-  grid-template-columns: 3rem 4.5rem minmax(0, 1fr);
+  grid-template-columns: 3rem minmax(0, 1fr);
   align-items: baseline;
   gap: 0.25rem 0.5rem;
   font-variant-numeric: tabular-nums;
@@ -1171,78 +1111,6 @@ a.arena-cell:hover {
   font-weight: 600;
 }
 
-.arena-numbers {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
-  gap: 1.75rem 3rem;
-}
-
-.arena-numbers .arena-facts {
-  margin-top: 0.375rem;
-}
-
-.arena-numbers .arena-facts > div {
-  padding: 0.4375rem 0;
-  border-top: 1px solid var(--line);
-}
-
-/* A blind vote: two results, and the vote always in reach. */
-.arena-sides {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 1.25rem;
-}
-
-.arena-sides > section {
-  display: flex;
-  flex-direction: column;
-  gap: 0.625rem;
-  min-width: 0;
-}
-
-.arena-sides h2 {
-  font-size: var(--text-lg);
-}
-
-.arena-vote-bar {
-  position: sticky;
-  bottom: 0;
-  padding: 0.875rem 0;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-}
-
-.arena-vote-bar > .arena-note:not(:empty) {
-  margin-bottom: 0.5rem;
-}
-
-.arena-votes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-
-.arena-votes button {
-  gap: 0.625rem;
-  min-height: 2.75rem;
-}
-
-.arena-votes kbd {
-  padding: 0 0.375rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 0.25rem;
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-
-.arena-reveal {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem 1.5rem;
-}
-
 .arena-versions > li {
   display: grid;
   grid-template-columns: 6rem 8rem minmax(0, 1fr);
@@ -1251,18 +1119,14 @@ a.arena-cell:hover {
   border-top: 1px solid var(--line);
 }
 
-[aria-labelledby="arena-setup-versions"] {
+/* The versions of a setup. */
+.arena-form + .arena-fold {
   max-width: 46rem;
-  margin-top: 2.5rem;
-}
-
-.arena-phone-only {
-  display: none;
+  margin-top: 1.75rem;
 }
 
 @media (max-width: 1000px) {
-  .arena-split,
-  .arena-split--form {
+  .arena-split {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1272,71 +1136,70 @@ a.arena-cell:hover {
 }
 
 @media (max-width: 640px) {
+  /* Under the name, in line with it. */
+  .arena-choice > .arena-actions {
+    padding-top: 0;
+  }
+
   .arena-page :is(.btn-primary, .btn-secondary, .arena-back, .arena-segments button),
   .arena-page
-    :is(summary, .page-tab, .arena-filter > a, .arena-column-head > a, .arena-notice > a) {
+    :is(
+      summary,
+      .page-tab,
+      .arena-filter > a,
+      .arena-work-line > a,
+      .arena-actions > a,
+      .arena-notice > a,
+      .arena-option
+    ) {
     min-height: 2.75rem;
   }
 
-  .arena-page :is(.page-tab, .arena-filter > a, .arena-column-head > a, .arena-notice > a) {
+  .arena-page
+    :is(.page-tab, .arena-filter > a, .arena-work-line > a, .arena-actions > a, .arena-notice > a) {
     display: inline-flex;
     align-items: center;
   }
 
-  :is(.arena-certainty, .arena-request) > summary {
+  .arena-fold > summary {
     display: list-item;
     align-content: center;
   }
 
+  .arena-fold > :not(summary) {
+    margin-top: 0.25rem;
+  }
+
+  .arena-folds,
+  .arena-usage {
+    gap: 0;
+  }
+
   /* A phone zooms into a field whose text is smaller than this. */
-  .arena-page .arena-field :is(select, input, textarea) {
+  .arena-page :is(.arena-field, .arena-toolbar) :is(select, input, textarea) {
     min-height: 2.75rem;
     font-size: 1rem;
   }
 
-  .arena-wide-only,
-  .arena-votes kbd {
+  .arena-wide-only {
     display: none;
-  }
-
-  /* Size and kind go under the task, in line with its name. */
-  .arena-option:has(.arena-option-side) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    row-gap: 0.125rem;
-  }
-
-  .arena-option > .arena-option-side {
-    grid-column: 2;
-    max-width: none;
-    font-size: var(--text-sm);
-    text-align: left;
-  }
-
-  .arena-option-side > .arena-note {
-    display: inline;
-    margin-left: 0.75rem;
-  }
-
-  .arena-phone-only {
-    display: flex;
   }
 
   .arena-head + .arena-meta {
     margin-top: 0.5rem;
   }
 
-  .arena-answer h2 {
-    font-size: 1.375rem;
-  }
-
-  .arena-answer-rest {
-    font-size: var(--text-read);
+  /* The app's own bar has the name already. */
+  .arena-page > .arena-head .page-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .arena-strip,
-  .arena-notice-row,
-  .arena-reveal {
+  .arena-notice-row {
     flex-direction: column;
     align-items: stretch;
   }
@@ -1355,17 +1218,6 @@ a.arena-cell:hover {
 
   .arena-chart .arena-segments button {
     padding-inline: 0.25rem;
-  }
-
-  .arena-steps > li {
-    grid-template-columns: auto minmax(0, 1fr);
-    padding: 1rem;
-  }
-
-  .arena-steps > li > a {
-    grid-column: 2;
-    justify-self: start;
-    margin-top: 0.375rem;
   }
 
   /* A row of a table is a small block: what it is, then its values by name. */
@@ -1403,15 +1255,6 @@ a.arena-cell:hover {
     min-width: 7rem;
   }
 
-  td > .arena-quiet + span {
-    display: inline;
-  }
-
-  td > .arena-quiet + span::before {
-    content: " · ";
-    color: var(--muted);
-  }
-
   .arena-table td[data-label]::before {
     content: attr(data-label) " ";
     color: var(--muted);
@@ -1421,17 +1264,15 @@ a.arena-cell:hover {
 
   .arena-table--numbers tbody tr {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    align-items: baseline;
-    gap: 0.5rem 0.75rem;
+    grid-template-columns: repeat(auto-fit, minmax(4.25rem, 1fr));
+    align-items: end;
+    gap: 0.375rem 0.5rem;
   }
 
-  .arena-table--numbers tbody th {
-    grid-column: span 2;
-  }
-
-  .arena-table--numbers tr:not(:has(.arena-result)) > th {
+  .arena-table--numbers tbody th,
+  .arena-table--numbers td[colspan] {
     grid-column: 1 / -1;
+    text-align: left;
   }
 
   .arena-table--numbers tbody td[data-label] {
@@ -1443,69 +1284,12 @@ a.arena-cell:hover {
     display: block;
   }
 
-  .arena-table--numbers .arena-result {
-    font-size: var(--text-lg);
-    line-height: 1.2;
-  }
-
   .arena-table .arena-inline {
     flex-direction: column;
   }
 
   .arena-row-actions {
     margin-left: auto;
-  }
-
-  /* The setups under each other, each with its runs. */
-  .arena-grid {
-    display: block;
-  }
-
-  .arena-column {
-    display: block;
-  }
-
-  .arena-column + .arena-column {
-    border-top: 1px solid var(--line-strong);
-    border-left: 0;
-  }
-
-  .arena-column-head > .arena-facts {
-    max-width: none;
-  }
-
-  .arena-cell {
-    min-height: 0;
-  }
-
-  .arena-timeline > li {
-    grid-template-columns: 3rem minmax(0, 1fr);
-  }
-
-  .arena-timeline .arena-text {
-    grid-column: 1 / -1;
-  }
-
-  .arena-sides {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .arena-sides[data-side="left"] > [data-which="right"],
-  .arena-sides[data-side="right"] > [data-which="left"] {
-    display: none;
-  }
-
-  /* Over the bar of the apps. */
-  .arena-vote-bar {
-    bottom: 3.5rem;
-  }
-
-  .arena-votes {
-    gap: 0.5rem;
-  }
-
-  .arena-votes button {
-    padding-inline: 0.375rem;
   }
 
   .arena-versions > li {

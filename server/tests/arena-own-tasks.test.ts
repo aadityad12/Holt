@@ -328,8 +328,6 @@ describe("the routes", () => {
         ["POST", "tasks", wanted()],
         ["DELETE", `tasks/${own.id}`],
         ["GET", `runs/${match.runs[0]!.id}/evidence`],
-        ["GET", `matches/${match.id}/ballot`],
-        ["POST", "ballots/ballot-0000000000000000/vote", { vote: "tie" }],
         ["DELETE", `matches/${match.id}`],
       ] as const;
       for (const [method, url, payload] of routes) {
@@ -377,13 +375,6 @@ describe("the routes", () => {
       const run = match.runs[0]!;
       expect(await status("GET", `runs/${run.id}/evidence`)).toEqual([200, null]);
       expect(await status("GET", "runs/run-0/evidence")).toEqual([404, "evidence_not_found"]);
-      expect(await status("GET", "matches/match-0/ballot")).toEqual([404, "match_not_found"]);
-      const shown = await call("GET", `matches/${match.id}/ballot`);
-      const { ballot } = shown.json<{ ballot: { id: string } }>();
-      const vote = `ballots/${ballot.id}/vote`;
-      expect(await status("POST", vote, { vote: "both" })).toEqual([400, "invalid_vote"]);
-      expect(await status("POST", vote, { vote: "left" })).toEqual([200, undefined]);
-      expect(await status("POST", vote, { vote: "left" })).toEqual([409, "already_voted"]);
       expect(await status("DELETE", `matches/${match.id}`)).toEqual([200, undefined]);
       expect(await status("DELETE", `matches/${match.id}`)).toEqual([404, "match_not_found"]);
     } finally {

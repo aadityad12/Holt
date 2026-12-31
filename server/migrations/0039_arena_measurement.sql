@@ -1,4 +1,4 @@
--- What a run left and scored, blind votes, and Arena's own usage under its name.
+-- What a run left and scored, and Arena's own usage under its name.
 -- The runner wraps each file in a transaction, so do not add BEGIN or COMMIT.
 
 ALTER TABLE arena_runs ADD COLUMN cases_passed INTEGER CHECK (cases_passed >= 0);
@@ -14,23 +14,6 @@ ALTER TABLE arena_runs ADD COLUMN has_evidence INTEGER NOT NULL DEFAULT 0
 -- The estimate the owner confirmed for a match that waits; null where it was unknown.
 ALTER TABLE arena_waiting ADD COLUMN total_tokens INTEGER;
 ALTER TABLE arena_waiting ADD COLUMN total_cost_usd REAL;
-
--- Two runs shown side by side without names. No vote yet: the ballot is open.
-CREATE TABLE arena_ballots (
-  id TEXT PRIMARY KEY,
-  match_id TEXT NOT NULL REFERENCES arena_matches (id),
-  left_run_id TEXT NOT NULL REFERENCES arena_runs (id),
-  right_run_id TEXT NOT NULL REFERENCES arena_runs (id),
-  vote TEXT CHECK (vote IN ('left', 'right', 'tie')),
-  created_at TEXT NOT NULL,
-  voted_at TEXT,
-  CHECK (left_run_id <> right_run_id)
-) STRICT;
-
-CREATE INDEX arena_ballots_match_idx ON arena_ballots (match_id);
--- A pair has one ballot, whichever side each run is on.
-CREATE UNIQUE INDEX arena_ballots_pair_uidx
-  ON arena_ballots (min(left_run_id, right_run_id), max(left_run_id, right_run_id));
 
 -- A limit reading that repeats the last one is not stored again for ten minutes. This says when
 -- the newest repeat was seen, so that a run can tell "still the same" from "no reading".

@@ -1,106 +1,35 @@
-/** `/arena/:id`: one match, a column for each setup and a cell for each run. */
-import {
-  arenaRunVerdict,
-  type ArenaMatchDetailDto,
-  type ArenaResultsResponse,
-  type ArenaRunDto,
-  type ArenaTaskSummaryDto,
-} from "@holt/shared";
+/** `/arena/:id`: one match, how its setups did and what they made. */
+import type { ArenaRunDto, ArenaTaskSummaryDto } from "@holt/shared";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { cancelArenaMatch, deleteArenaMatch } from "../api.js";
-import { CheckIcon, CrossIcon } from "../components/icons.js";
 import { relativeTime } from "../relative-time.js";
-import {
-  answerOfGroup,
-  bestLine,
-  byResult,
-  contendersOf,
-  groupKey,
-  rowsOfGroup,
-  type Contender,
-} from "./answer.js";
+import { byResult, contendersOf, observed, type Contender } from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
   ArenaLink,
   BackLink,
   ConfirmAction,
   DOLLARS_NOTE,
-  isActive,
+  Fold,
   isRunning,
   isStopping,
   StaleNotice,
   Unloaded,
   useMatch,
-  useResults,
 } from "./common.js";
+import { Comparison } from "./Comparison.js";
+import { differenceOf } from "./difference.js";
 import {
   failureText,
   formatDollars,
   formatDuration,
-  formatRate,
-  orUnknown,
+  PHASES,
   plural,
   runCost,
-  runLabel,
   taskTitle,
-  type Catalog,
 } from "./format.js";
-
-/** The result of a run as a mark and words, so that its colour is never the only sign. */
-export function RunState({ run }: { run: ArenaRunDto }) {
-  const verdict = arenaRunVerdict(run);
-  return (
-    <span className="arena-state" data-verdict={verdict}>
-      {verdict === "passed" ? <CheckIcon /> : verdict === "failed" ? <CrossIcon /> : null}
-      {runLabel(run)}
-    </span>
-  );
-}
-
-function RunCell({ run, limitMs: allowed }: { run: ArenaRunDto; limitMs: number | undefined }) {
-  // The limit is on the setup's own work, not on testing what it left.
-  const limitMs = run.phase === "checking" ? undefined : allowed;
-  const name = `Run ${run.repeat_number}`;
-  if (run.status === "queued") {
-    return (
-      <div className="arena-cell">
-        <span className="arena-note">{name}</span>
-        <span className="arena-quiet">{runLabel(run)}</span>
-      </div>
-    );
-  }
-  const elapsed =
-    run.status === "running" && run.started_at !== null
-      ? Math.max(0, Date.now() - Date.parse(run.started_at))
-      : null;
-  return (
-    <ArenaLink to={`/arena/${run.match_id}/runs/${run.id}`} className="arena-cell">
-      <span className="arena-note">{name}</span>
-      <RunState run={run} />
-      {elapsed !== null ? (
-        <>
-          {limitMs === undefined ? null : (
-            <progress value={Math.min(elapsed, limitMs)} max={limitMs} aria-label="Time used" />
-          )}
-          <span className="arena-note">
-            {formatDuration(elapsed)}
-            {limitMs === undefined ? "" : ` of ${formatDuration(limitMs)}`}
-          </span>
-        </>
-      ) : arenaRunVerdict(run) === "broken" ? (
-        <span className="arena-note">Does not count</span>
-      ) : (
-        <span className="arena-note">
-          {[
-            ...(runCost(run) === null ? [] : [formatDollars(runCost(run)!)]),
-            ...(run.duration_ms === null ? [] : [formatDuration(run.duration_ms)]),
-          ].join(" · ")}
-        </span>
-      )}
-    </ArenaLink>
-  );
-}
+import { ResultTable, USAGE } from "./ResultTable.js";
 
 const newMatch = (task: string, setups: readonly Contender[], repeats: number): string =>
   `/arena/new?${new URLSearchParams([
@@ -116,169 +45,130 @@ function BrokenRuns({
 }: {
   /** Undefined for a deleted task, which cannot run again. */
   taskId: string | undefined;
-  contenders: Contender[];
+  contenders: readonly Contender[];
 }) {
   const broken = contenders.filter((entry) => entry.broken.length > 0);
   if (broken.length === 0) return null;
-  const most = Math.max(...broken.map((entry) => entry.broken.length));
   return (
     <div className="arena-notice">
-      {broken.map((entry) => (
-        <div key={entry.key} className="arena-notice-row">
-          <p>
-            <strong>
-              {entry.name}: {plural(entry.broken.length, "run")} broke.
-            </strong>{" "}
-            {[...new Set(entry.broken.map((run) => failureText(run.failure)))].join(" ")}
-          </p>
-          {taskId === undefined ? null : (
-            <ArenaLink
-              to={newMatch(taskId, [entry], entry.broken.length)}
-              className="btn-secondary"
-              aria-label={`Repeat ${plural(entry.broken.length, "broken run")} of ${entry.name}`}
-            >
-              Repeat {plural(entry.broken.length, "run")}
-            </ArenaLink>
-          )}
-        </div>
-      ))}
-      {broken.length > 1 && taskId !== undefined ? (
-        <ArenaLink to={newMatch(taskId, broken, most)} className="btn-secondary">
-          Repeat these {broken.length} setups, {plural(most, "run")} each ({most * broken.length} in
-          total)
-        </ArenaLink>
-      ) : null}
+      {broken.map((entry) => {
+        const count = plural(entry.broken.length, "run");
+        return (
+          <div key={entry.key} className="arena-notice-row">
+            <p>
+              <strong>
+                {entry.name}
+                {entry.broken.length === entry.all.length
+                  ? ` couldn’t run. ${count} excluded.`
+                  : `: ${count} broke and ${entry.broken.length === 1 ? "is" : "are"} excluded.`}
+              </strong>{" "}
+              {[...new Set(entry.broken.map((run) => failureText(run.failure)))].join(" ")}
+            </p>
+            {taskId === undefined ? null : (
+              <ArenaLink
+                to={newMatch(taskId, [entry], entry.broken.length)}
+                className="btn-secondary"
+                aria-label={`Retry ${count} of ${entry.name}`}
+              >
+                Retry {count}
+              </ArenaLink>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-function SetupColumn({
-  contender,
-  match,
+/** Who works on what now, and for how long. */
+function ActiveRuns({
+  contenders,
   task,
 }: {
-  contender: Contender;
-  match: ArenaMatchDetailDto;
+  contenders: readonly Contender[];
   task: ArenaTaskSummaryDto | undefined;
 }) {
-  const limitMs = task === undefined ? undefined : task.time_limit_seconds * 1000;
-  const { name, runs, score, passed, cost, totalCost, isTotalWhole, time, all } = contender;
-  return (
-    <section className="arena-column" aria-label={name}>
-      <div className="arena-column-head">
-        <h3>{name}</h3>
-        <p className="arena-column-score">
-          {score === null ? (runs === 0 ? "No result yet" : "Not tested") : formatRate(score)}
-        </p>
-        <dl className="arena-facts">
-          {passed === null ? null : (
-            <div>
-              <dt>Runs passed</dt>
-              <dd>{passed}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Cost per run</dt>
-            <dd>{orUnknown(cost, formatDollars)}</dd>
-          </div>
-          <div>
-            <dt>Cost in total</dt>
-            <dd>
-              {totalCost === null || isTotalWhole ? "" : "At least "}
-              {orUnknown(totalCost, formatDollars)}
-            </dd>
-          </div>
-          <div>
-            <dt>Time per run</dt>
-            <dd>{orUnknown(time, formatDuration)}</dd>
-          </div>
-        </dl>
-        {isActive(match) || task === undefined ? null : (
-          <ArenaLink
-            to={newMatch(match.task_id, [contender], match.repeats)}
-            aria-label={`Add runs of ${name}`}
-          >
-            Add runs
-          </ArenaLink>
-        )}
-      </div>
-      <div className="arena-cells">
-        {all.map((run) => (
-          <RunCell key={run.id} run={run} limitMs={limitMs} />
-        ))}
-      </div>
-    </section>
+  const going = contenders.flatMap(({ name, all }) =>
+    all.filter((run) => run.status === "running").map((run) => ({ name, run, of: all.length })),
+  );
+  return going.length === 0 ? (
+    <p>Starting the next run…</p>
+  ) : (
+    <ul className="arena-active">
+      {going.map(({ name, run, of }) => {
+        const elapsed =
+          run.started_at === null ? null : Math.max(0, Date.now() - Date.parse(run.started_at));
+        // The limit is on the setup's own work, not on testing what it left.
+        const limit =
+          run.phase === "checking" || task === undefined ? null : task.time_limit_seconds * 1000;
+        return (
+          <li key={run.id}>
+            <strong>{name}</strong>
+            {of === 1 ? "" : `, run ${run.repeat_number}`}
+            <span className="arena-quiet">
+              {" · "}
+              {run.phase === null ? "Running" : PHASES[run.phase]}
+              {elapsed === null
+                ? ""
+                : ` · ${formatDuration(elapsed)}${limit === null ? "" : ` of ${formatDuration(limit)}`}`}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
-/** What all runs of the task say of these setups, then what this match alone showed. */
-function headlineOf(
-  match: ArenaMatchDetailDto,
-  contenders: readonly Contender[],
-  results: ArenaResultsResponse | undefined,
-  catalog: Catalog,
-): { lead: string; rest: string } {
-  const rows = contenders.filter(({ runs }) => runs > 0).sort(byResult);
-  const hasCases = match.runs.some((run) => run.cases_total !== null);
-  if (match.status === "running") {
-    return {
-      lead: `${match.completed_runs} of ${plural(match.total_runs, "run")} done.`,
-      rest: bestLine(rows, hasCases) || "The first result is on its way.",
-    };
-  }
-  if (isStopping(match)) {
-    return {
-      lead: `Stopping ${plural(match.running_runs, "run")}.`,
-      rest: "Another match can start when this one has ended.",
-    };
-  }
-  if (rows.length === 0) {
-    const isBroken = match.runs.every((run) => arenaRunVerdict(run) === "broken");
-    return {
-      lead: isBroken ? "No run worked." : "No run finished.",
-      rest: isBroken ? "This says nothing about the setups." : "",
-    };
-  }
-  const line = bestLine(rows, hasCases, "Best score in this match");
-  const group = results?.groups.find(
-    (entry) => groupKey(entry) === `${match.task_id}@${match.task_version}`,
+/** What the runs cost together, as far as it is known. */
+function totalCost(runs: readonly ArenaRunDto[]): string {
+  const known = runs.map(runCost).filter((cost) => cost !== null);
+  const isWhole = runs.every(
+    (run) =>
+      run.started_at === null ||
+      run.failure === "not_ready" ||
+      (runCost(run) !== null && run.usage.unpriced_events === 0),
   );
-  if (results === undefined || group === undefined)
-    return { lead: match.status === "completed" ? "Finished." : "Ended early.", rest: line };
-  const { lead, rest, label } = answerOfGroup(
-    group,
-    rowsOfGroup(group, catalog.recipes).filter(({ key }) => rows.some((row) => row.key === key)),
-    results,
-    catalog.tasks?.find(({ id }) => id === match.task_id),
-  );
-  if (line === "") return { lead, rest };
-  if (rows.length > 1) return { lead, rest: label?.certainty === "mixed" ? rest : line };
-  return {
-    lead: line,
-    rest: contenders.length > 1 ? "No other setup has a result in this match." : rest,
-  };
+  return known.length === 0
+    ? "Unknown"
+    : `${isWhole ? "" : "At least "}${formatDollars(known.reduce((sum, cost) => sum + cost, 0))}`;
 }
 
-export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): ReactNode {
+const ENDED = {
+  running: "Stopping, started",
+  completed: "Finished",
+  cancelled: "Cancelled",
+  interrupted: "Cut off when Holt restarted,",
+};
+
+export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const loaded = useMatch(id, onUnauthorized);
   const { data: match, failure, setData } = loaded;
-  // Results from before the end are without this match, so they are not asked for until then.
-  const { data: results } = useResults(onUnauthorized, match !== undefined && !isActive(match));
   const back = { to: "/arena", label: "Results" };
   if (match === undefined) return <Unloaded what="match" back={back} loaded={loaded} />;
 
   const running = isRunning(match);
   const stopping = isStopping(match);
   const contenders = contendersOf(match, catalog.recipes);
-  const { lead, rest } = headlineOf(match, contenders, results, catalog);
+  // Only the latest version of a setup is known here, so an older one is not described.
+  const [one, two] = contenders.map(({ key }) =>
+    catalog.recipes?.find((recipe) => `${recipe.id}@${recipe.version}` === key),
+  );
+  const difference = contenders.length === 2 && one && two ? differenceOf(one, two) : null;
+  const rows = contenders.filter(({ runs }) => runs > 0);
+  const hasCases = match.runs.some((run) => run.cases_total !== null);
   const task = catalog.tasks?.find((entry) => entry.id === match.task_id);
   const took =
     match.ended_at === null ? 0 : Date.parse(match.ended_at) - Date.parse(match.started_at);
-  const when = running
-    ? `Started ${relativeTime(match.started_at)}`
-    : `${{ completed: "Finished", cancelled: "Cancelled", interrupted: "Cut off when Holt restarted," }[match.status as Exclude<typeof match.status, "running">]} ${relativeTime(match.ended_at ?? match.started_at)}${took > 0 ? `, took ${formatDuration(took)}` : ""}`;
+  const lead = running
+    ? `${match.completed_runs} of ${plural(match.total_runs, "run")} done.`
+    : stopping
+      ? "Stopping remaining runs…"
+      : rows.length === 0
+        ? "No results to compare."
+        : observed([...rows].sort(byResult), hasCases) ||
+          `No automated check.${rows.length > 1 ? " Compare the work below." : ""}`;
   return (
     <section className="arena-stack" aria-labelledby="arena-match">
       <div>
@@ -287,95 +177,128 @@ export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): Reac
           <h1 id="arena-match" className="page-title">
             {taskTitle(match.task_id, catalog.tasks)}
           </h1>
-          {running || stopping ? null : (
-            <div className="arena-actions">
-              {match.votes_open === 0 ? null : (
-                <ArenaLink to={`/arena/${match.id}/vote`} className="btn-primary">
-                  Compare blind ({match.votes_open})
-                </ArenaLink>
-              )}
-              {task === undefined ? null : (
-                <ArenaLink
-                  to={newMatch(match.task_id, contenders, match.repeats)}
-                  className={match.votes_open === 0 ? "btn-primary" : "btn-secondary"}
-                >
-                  Run again
-                </ArenaLink>
-              )}
-            </div>
+          {running || stopping || task === undefined ? null : (
+            <ArenaLink
+              to={newMatch(match.task_id, contenders, match.repeats)}
+              className="btn-primary"
+            >
+              Run again
+            </ArenaLink>
           )}
         </div>
         <p className="arena-meta">
-          {when}
+          {running
+            ? `Started ${relativeTime(match.started_at)}`
+            : `${ENDED[match.status]} ${relativeTime(match.ended_at ?? match.started_at)}`}
           {task === undefined ? null : (
             <>
               {" · "}
               <ArenaLink to={`/arena/tasks/${task.id}`}>See the task</ArenaLink>
             </>
           )}
+          {running || stopping ? null : (
+            <>
+              {" · "}
+              <ArenaLink to={`/arena?show=${match.task_id}@${match.task_version}`}>
+                All results
+              </ArenaLink>
+            </>
+          )}
         </p>
       </div>
       {running || stopping ? <StaleNotice failure={failure} /> : null}
-      <div className="arena-answer" role="status">
-        <h2>{lead}</h2>
-        {rest === "" ? null : <p className="arena-answer-rest">{rest}</p>}
+      <div className="arena-answer">
+        <div role="status">
+          <h2>{lead}</h2>
+        </div>
+        {difference === null ? null : <p className="arena-difference">{difference}</p>}
         {running ? (
-          <progress
-            value={match.completed_runs}
-            max={match.total_runs}
-            aria-label="Runs finished"
-          />
-        ) : stopping ? null : (
-          <p className="arena-note">
-            This match alone, {plural(match.repeats, "run")} each.{" "}
-            <ArenaLink to={`/arena?show=${match.task_id}@${match.task_version}`}>
-              See all runs of this task
-            </ArenaLink>
-          </p>
-        )}
+          <>
+            <progress
+              value={match.completed_runs}
+              max={match.total_runs}
+              aria-label="Runs finished"
+            />
+            <ActiveRuns contenders={contenders} task={task} />
+            <ConfirmAction
+              label="Cancel match"
+              question="Cancel this match?"
+              effect="Runs still going are stopped and do not count. Finished runs still do."
+              confirm="Yes, cancel it"
+              keep="Keep it running"
+              fallback="Unable to cancel the match."
+              onConfirm={() =>
+                cancelArenaMatch(match.id, { onUnauthorized }).then((answer) => {
+                  setData(answer.match);
+                })
+              }
+            />
+          </>
+        ) : null}
       </div>
       <BrokenRuns taskId={task?.id} contenders={contenders} />
-      <div className="arena-grid">
-        {contenders.map((contender) => (
-          <SetupColumn key={contender.key} contender={contender} match={match} task={task} />
-        ))}
-      </div>
-      <p className="arena-note">
-        {running ? "You can leave this page, the match goes on. " : ""}
-        {DOLLARS_NOTE}
-      </p>
-      {running ? (
-        <ConfirmAction
-          key="cancel"
-          label="Cancel match"
-          question="Cancel this match?"
-          effect="Runs still going are stopped and do not count. Finished runs still do."
-          confirm="Yes, cancel it"
-          keep="Keep it running"
-          fallback="Unable to cancel the match."
-          onConfirm={() =>
-            cancelArenaMatch(match.id, { onUnauthorized }).then((answer) => {
-              setData(answer.match);
-              matches.reload();
-            })
-          }
+      {rows.length === 0 || (contenders.length === 1 && match.repeats === 1) ? null : (
+        <ResultTable
+          rows={contenders}
+          hasCases={hasCases}
+          caption="Each setup’s typical run in this match"
         />
-      ) : stopping ? null : (
-        <ConfirmAction
-          key="delete"
-          label="Delete match"
-          question="Delete this match?"
-          effect="Its runs, code and votes are deleted, and no longer count in the results."
-          confirm="Yes, delete it"
-          keep="Keep it"
-          fallback="Unable to delete the match."
-          onConfirm={() =>
-            deleteArenaMatch(match.id, { onUnauthorized }).then(() => {
-              matches.reload();
-              navigate("/arena", { replace: true });
-            })
-          }
+      )}
+      {match.runs.some((run) => run.has_evidence || run.ended_at !== null) ? (
+        <Comparison
+          match={match}
+          contenders={contenders}
+          task={task}
+          onUnauthorized={onUnauthorized}
         />
+      ) : null}
+      {running || stopping ? null : (
+        <Fold label="Match details">
+          <dl className="arena-facts">
+            <div>
+              <dt>Total API cost</dt>
+              <dd>{totalCost(match.runs)}</dd>
+            </div>
+            {took > 0 ? (
+              <div>
+                <dt>Time from start to end</dt>
+                <dd>{formatDuration(took)}</dd>
+              </div>
+            ) : null}
+          </dl>
+          {rows.length === 0 ? null : (
+            <ResultTable
+              rows={rows}
+              columns={USAGE}
+              caption="What a typical run used of tokens and limits"
+            />
+          )}
+          <p className="arena-note">{DOLLARS_NOTE}</p>
+          {task === undefined || contenders.length === 1 ? null : (
+            <ul className="arena-inline">
+              {contenders.map((entry) => (
+                <li key={entry.key}>
+                  <ArenaLink to={newMatch(match.task_id, [entry], match.repeats)}>
+                    Add runs of {entry.name}
+                  </ArenaLink>
+                </li>
+              ))}
+            </ul>
+          )}
+          <ConfirmAction
+            label="Delete match"
+            question="Delete this match?"
+            effect="This deletes the runs and their saved work. Usage records remain."
+            confirm="Yes, delete it"
+            keep="Keep it"
+            fallback="Unable to delete the match."
+            onConfirm={() =>
+              deleteArenaMatch(match.id, { onUnauthorized }).then(() =>
+                navigate("/arena", { replace: true }),
+              )
+            }
+          />
+        </Fold>
       )}
     </section>
   );

@@ -69,7 +69,7 @@ So the general chat stays plain and is not filled with buttons that only wrap a 
 | **Chat**         | Talk to any model you have, through its official tool, for anything.                          | Built, being tried on a real box                                                                                                                                         |
 | **OSS Scout**    | Finds and prepares open source contributions each night. You tap to send.                     | Built. It follows what you send until it is merged                                                                                                                       |
 | **Usage**        | Shows usage, cost and limits across all your subscriptions, and helps you plan around them.   | Built                                                                                                                                                                    |
-| **Arena**        | Runs the same task on several agent setups and compares results, usage and cost.              | Matches built, being tried on a real box ([#66](https://github.com/aadityad12/Holt/issues/66)). Rankings, blind votes and own tasks are built. Tuning later              |     |
+| **Arena**        | Runs the same task on several agent setups and compares results, usage and cost.              | Matches built, being tried on a real box ([#66](https://github.com/aadityad12/Holt/issues/66)). Side-by-side results, rankings and own tasks are built. Tuning later     |     |
 | **Applier**      | Tracks the roles you apply to and prepares a fit score, a resume and a cover letter for each. | Drafting built. The tracker and LaTeX resumes are in v0.1 ([#120](https://github.com/aadityad12/Holt/issues/120), [#121](https://github.com/aadityad12/Holt/issues/121)) |
 | **Accordion**    | Shows what an agent holds in context and folds old parts to keep sessions lean.               | Later ([#38](https://github.com/aadityad12/Holt/issues/38))                                                                                                              |
 | **Studio**       | Helps you write posts from your own work.                                                     | Later                                                                                                                                                                    |
@@ -132,10 +132,10 @@ Starter task kinds, each with its own way of checking:
 | Test writing                | Planted faults that the new tests must catch                             |
 | PR review                   | Planted bugs found, false alarms counted                                 |
 | Security review             | Planted vulnerabilities found, false alarms counted                      |
-| Front end from a design     | Screenshot of the result next to the design, blind vote                  |
-| Resume or writing review    | A rubric, plus a blind vote                                              |
-| Ideation                    | Blind vote only                                                          |
-| 3D or visual work           | A rendered image, blind vote                                             |
+| Front end from a design     | Screenshot of the result next to the design, you compare                 |
+| Resume or writing review    | A rubric, and you compare                                                |
+| Ideation                    | You compare                                                              |
+| 3D or visual work           | A rendered image, you compare                                            |
 
 You can write your own tasks of any kind, and turn a piece of your own past work (the prompt and the starting commit) into a task, so the tests match what you really do.
 
@@ -145,7 +145,7 @@ A **match** runs two or more setups on the same task, each in its own copy of th
 
 Arena records everything it can, and you choose the lens. Sometimes you only care about usage, sometimes only about quality, and often about both.
 
-- **Result.** Automatic checks first. Where no automatic check fits, you vote **blind**: you see output A and output B without knowing which setup made which. A model can be asked to judge as well, from a different provider than the contenders where possible, but its score is labelled as a model's opinion and never decides on its own.
+- **Result.** Automatic checks first. Where no automatic check fits, you compare the results yourself, side by side and by name. A model can be asked to judge as well, from a different provider than the contenders where possible, but its score is labelled as a model's opinion and never decides on its own.
 - **Usage, in every currency.** Tokens (input, output and cache), API-equivalent dollars, and **percent of your own plan's limits**. Percent is what matters to you and dollars compare fairly across providers, so both are shown. Percent can be pinned to a run only when nothing else uses that account at the same time. Setups on different accounts run side by side, and setups that share an account run one after the other.
 - **Time and attention.** Wall-clock time, and how often a run stopped or needed help.
 - **The trade-off view.** Every setup plotted by result against usage. The useful answer is often "C is 90 percent as good for a third of the quota", which picking one winner would hide.

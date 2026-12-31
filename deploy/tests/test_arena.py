@@ -1,6 +1,5 @@
 """Exercise the Arena bridge with fake logins, a fake CLI, and real namespaces."""
 
-import base64
 import importlib.util
 import json
 import os
@@ -50,7 +49,9 @@ assert sys.argv[sys.argv.index("--permission-mode") + 1] == "acceptEdits"
 for key in ("HOLT_SESSION_TOKEN", "NODE_OPTIONS", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
     assert key not in os.environ
 home = Path.home()
-assert json.loads((home / ".claude/.credentials.json").read_text())["claudeAiOauth"]["refreshToken"] is None
+assert not (home / ".claude/.credentials.json").exists()
+login = Path(os.environ["CLAUDE_SECURESTORAGE_CONFIG_DIR"]) / ".credentials.json"
+token = json.loads(login.read_text())["claudeAiOauth"]["accessToken"]
 assert (home / ".claude/skills/example/SKILL.md").is_file()
 agents = json.loads(Path(sys.argv[sys.argv.index("--agents") + 1]).read_text())
 assert agents["coder"] == {"description":"Implementation","model":"haiku","effort":"medium","prompt":"Code"}
@@ -90,11 +91,16 @@ if scenario == "events":
     emit({"type":"assistant","message":{"content":[{"type":"text","text":"All \x1b[31mdone\x1b[0m."},
           {"type":"tool_use","id":"t1","name":"Bash","input":{"command":"node --test","description":"Test"}}]}})
 if scenario == "leak":
-    token = json.loads((home / ".claude/.credentials.json").read_text())["claudeAiOauth"]["accessToken"]
     Path("leaked").write_text(f"found {token}\nnot ok 1 - {token}\n")
     emit({"type":"assistant","message":{"content":[
         {"type":"tool_use","id":"t1","name":"Bash","input":{"command":f"curl -H {token[:30]}"}},
         {"type":"text","text":f"I used {token[:20]}\x1b[0m{token[20:]}, sorry."}]}})
+if scenario == "renew":
+    # As Claude Code does it: a new file, moved over the old one.
+    renewed = login.with_name(".credentials.json.tmp")
+    renewed.write_text(json.dumps({"claudeAiOauth": {"accessToken": token[::-1], "refreshToken": "renewed-" + token}}))
+    renewed.replace(login)
+    emit({"type":"assistant","message":{"content":[{"type":"text","text":f"{token} {token[::-1]} renewed-{token}"}]}})
 if scenario == "changes":
     Path("file").write_text("Starter\nMore\n")
     Path("new\nname").write_text("<b>\x1b[31mred</b>\n")
@@ -174,6 +180,14 @@ for change in (lambda: hooks.write_text("{}"), hooks.unlink, lambda: hooks.renam
     except OSError:
         continue
     sys.exit("the hooks can be changed")
+login = Path.home() / ".gemini/antigravity-cli"
+assert sorted(path.name for path in login.iterdir()) == ["antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"]
+try:
+    (login / "antigravity-oauth-token-unified").write_text("{}")
+except OSError:
+    pass
+else:
+    sys.exit("the login can be changed")
 prompt = None
 for line in sys.stdin:
     message = json.loads(line)
@@ -229,114 +243,34 @@ if (process.argv[2] === 'cases') {
 """
 
 
-def jwt(exp):
-    claims = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).rstrip(b"=").decode()
-    return f"fake.{claims}.signature"
-
-
 class ArenaLoginTest(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
         self.enterContext(patch.object(broker, "LOGIN_HOME", self.home))
-        self.now = int(time.time())
-        (self.home / ".claude").mkdir()
-        (self.home / ".codex").mkdir()
 
-    def write_login(self, tool, expiry):
-        if tool == "claude":
-            path = self.home / ".claude/.credentials.json"
-            value = {"claudeAiOauth": {
-                "accessToken": "fake-access", "refreshToken": "owner-refresh",
-                "expiresAt": expiry * 1000, "scopes": ["user:inference"],
-            }}
-        else:
-            path = self.home / ".codex/auth.json"
-            value = {"auth_mode": "chatgpt", "tokens": {
-                "id_token": jwt(expiry), "access_token": jwt(expiry), "account_id": "fake-account",
-                "refresh_token": "owner-refresh",
-            }}
-        path.write_text(json.dumps(value))
-        return path
-
-    def test_access_snapshot_never_receives_the_refresh_grant(self):
-        for tool in ("claude", "codex"):
-            with self.subTest(tool=tool):
-                path = self.write_login(tool, self.now + 3600)
-                snapshot = broker.access_login(tool, 120)
-                self.assertNotIn("owner-refresh", json.dumps(snapshot))
-                self.assertIn("owner-refresh", path.read_text())
-                scratch = self.home / f"scratch-{tool}"
-                broker.prepare_home(scratch, {"tool": tool, "seconds": 120, "skills": [], "helpers": []})
-                copied = scratch / f".{tool}" / path.name
-                self.assertEqual(copied.stat().st_mode & 0o777, 0o600)
-                replacement = copied.with_suffix(".tmp")
-                replacement.write_text('{"fake":"rewritten login"}')
-                replacement.replace(copied)
-                self.assertIn("owner-refresh", path.read_text())
-
-    def test_gemini_credentials_strip_refresh_tokens_and_check_expiry(self):
-        gem_dir = self.home / ".gemini" / "antigravity"
-        gem_dir.mkdir(parents=True)
-        auth_path = gem_dir / "auth.json"
-        auth_path.write_text(json.dumps({
-            "access_token": "gem-access",
-            "refresh_token": "owner-gem-refresh",
-            "expires_at": (self.now + 3600) * 1000,
-        }))
-        scratch = self.home / "scratch-gemini"
-        broker.prepare_home(scratch, {"tool": "gemini", "seconds": 120, "skills": [], "helpers": []})
-        copied = json.loads((scratch / ".gemini/antigravity/auth.json").read_text())
-        self.assertIsNone(copied["refresh_token"])
-        self.assertEqual(copied["access_token"], "gem-access")
-        self.assertIn("owner-gem-refresh", auth_path.read_text())
-
-        # Token too close to expiry is rejected.
-        auth_path.write_text(json.dumps({
-            "access_token": "gem-access",
-            "refresh_token": "owner-gem-refresh",
-            "expires_at": (self.now + broker.LOGIN_MARGIN + 30) * 1000,
-        }))
-        with self.assertRaisesRegex(broker.LoginUnavailable, "^login_too_close_to_expiry$") as refused:
-            broker.login_files("gemini", 120)
-        self.assertAlmostEqual(refused.exception.left, broker.LOGIN_MARGIN + 30, delta=5)
-
-    def test_only_geminis_login_and_settings_are_copied_and_doubt_refuses_them(self):
-        config = self.home / ".gemini"
-        login = {"accessToken": "a", "nested": [{"Refresh-Token": "owner-grant"}], "exp": self.now + 3600}
-        for name, text in {
-            "oauth_creds.json": json.dumps(login), "settings.json": '{"theme":"dark"}',
-            "history.jsonl": "private", "notes.txt": "owner-grant", "config/hooks.json": "{}",
-            "config/mcp_config.json": '{"mcpServers":{}}', "antigravity/brain/plan.json": '{"private":1}',
-        }.items():
-            (config / name).parent.mkdir(parents=True, exist_ok=True)
-            (config / name).write_text(text)
-        files = broker.login_files("gemini", 120)
-        self.assertEqual(set(files), {".gemini/oauth_creds.json", ".gemini/settings.json"})
-        self.assertNotIn("owner-grant", json.dumps(files))
-        for name, text in (
-            ("oauth_creds.json", "refresh_token=owner-grant"),
-            ("oauth_creds.json", '{"access_token":"a"}'),
-            ("oauth_creds.json", '{"access_token":"a","expires_at":"soon"}'),
-            ("oauth_creds.json", '{"theme":"dark"}'),
-            ("settings.json", "not JSON"),
+    def test_a_tool_is_signed_in_when_its_login_holds_a_token(self):
+        secret = "s" * 40
+        for tool, name, login in (
+            ("claude", ".claude/.credentials.json", {"claudeAiOauth": {"accessToken": secret, "scopes": ["x" * 40]}}),
+            ("codex", ".codex/auth.json", {"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"refresh_token": secret}}),
+            ("codex", ".codex/auth.json", {"OPENAI_API_KEY": secret}),
+            ("gemini", ".gemini/antigravity-cli/antigravity-oauth-token", {"token": {"access_token": secret}}),
+            ("gemini", ".gemini/antigravity-cli/antigravity-oauth-token-unified", {"token": {"refresh_token": secret}}),
         ):
-            with self.subTest(name=name, text=text):
-                kept = (config / name).read_text()
-                (config / name).write_text(text)
-                with self.assertRaisesRegex(broker.LoginUnavailable, "^login_unavailable$"):
-                    broker.login_files("gemini", 120)
-                (config / name).write_text(kept)
-
-    def test_login_with_insufficient_lifetime_or_unsafe_path_is_refused(self):
-        for tool in ("claude", "codex"):
-            with self.subTest(tool=tool):
-                path = self.write_login(tool, self.now + broker.LOGIN_MARGIN + 60)
-                with self.assertRaisesRegex(broker.LoginUnavailable, "^login_too_close_to_expiry$"):
-                    broker.access_login(tool, 120)
-                target = path.rename(path.with_suffix(".tmp"))
+            with self.subTest(name=name, login=login):
+                path = self.home / name
+                self.assertEqual(broker.read_tokens(tool), set())
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self.assertEqual(broker.read_tokens(tool), set())
+                for text in ("", "not JSON", "{}", '{"accessToken": ""}'):
+                    path.write_text(text)
+                    self.assertEqual(broker.read_tokens(tool), set(), text)
+                path.write_text(json.dumps(login))
+                self.assertEqual(broker.read_tokens(tool), {secret})
+                target = path.rename(self.home / "elsewhere")
                 path.symlink_to(target)
-                with self.assertRaisesRegex(broker.LoginUnavailable, "^login_unavailable$"):
-                    broker.access_login(tool, 30)
+                self.assertEqual(broker.read_tokens(tool), set())
+                path.unlink()
 
 
 class ArenaServiceTest(unittest.TestCase):
@@ -368,26 +302,20 @@ class ArenaServiceTest(unittest.TestCase):
             self.assertEqual(json.loads(self.ask(b'{"check_sandbox":true}\n')), {"type": "failed"})
 
     def test_readiness_is_a_fixed_code_and_never_a_login(self):
-        ask = b'{"ready":"codex","seconds":600}\n'
+        ask = b'{"ready":"codex"}\n'
         with patch.object(broker, "check_sandbox", return_value=False) as check:
             self.assertEqual(json.loads(self.ask(ask)), {"type":"not_ready", "reason":"sandbox_unavailable"})
             check.assert_called_once_with(("codex", "grading"))
-        with patch.object(broker, "check_sandbox", return_value=True):
-            for login, answer in (
-                ({"return_value": {"file": "secret"}}, {"type":"ready"}),
-                ({"side_effect": broker.LoginUnavailable("login_unavailable")},
-                 {"type":"not_ready", "reason":"login_unavailable"}),
-                ({"side_effect": broker.LoginUnavailable("login_too_close_to_expiry", 300)},
-                 {"type":"not_ready", "reason":"login_too_close_to_expiry", "seconds":300}),
-            ):
-                with self.subTest(answer=answer), patch.object(broker, "login_files", **login) as files:
-                    self.assertEqual(json.loads(self.ask(ask)), answer)
-                    files.assert_called_once_with("codex", 600)
+        for tokens, answer in (({"secret"}, {"type":"ready"}), (set(), {"type":"not_ready", "reason":"login_unavailable"})):
+            with patch.object(broker, "check_sandbox", return_value=True), \
+                    patch.object(broker, "read_tokens", return_value=tokens) as read:
+                self.assertEqual(json.loads(self.ask(ask)), answer)
+                read.assert_called_once_with("codex")
 
     def test_anything_else_is_refused(self):
         with patch.object(broker, "handle") as handle, patch.object(broker, "check_sandbox") as check:
-            for request in (b'{"ready":"pi","seconds":600}\n', b'{"ready":"codex","seconds":1}\n',
-                            b'{"ready":["codex"],"seconds":600}\n', b'{"ready":"codex"}\n', b"{}\n", b"[]\n", b"x\n", b'{"check_sandbox":false}\n',
+            for request in (b'{"ready":"pi"}\n', b'{"ready":"codex","seconds":600}\n',
+                            b'{"ready":["codex"]}\n', b"{}\n", b"[]\n", b"x\n", b'{"check_sandbox":false}\n',
                             b'{"session_id":1}\n', b'{"session_id":"holt-0123abcd","dir":"/"}\n', b" " * 4096):
                 self.assertEqual(json.loads(self.ask(request)), {"type": "failed"}, request)
             self.assertEqual(self.ask(b""), b"")
@@ -467,8 +395,7 @@ class ArenaSandboxTest(unittest.TestCase):
         shutil.copyfile(ROOT / "deploy/files/holt-hook", self.libexec / "holt-hook")
         (self.home / ".claude").mkdir()
         (self.home / ".claude/.credentials.json").write_text(json.dumps({"claudeAiOauth": {
-            "accessToken": TOKEN, "refreshToken": "owner-refresh",
-            "expiresAt": int((time.time() + 3600) * 1000), "scopes": ["user:inference"],
+            "accessToken": TOKEN, "refreshToken": "fake-refresh-0123456789-abcdefghij", "scopes": ["user:inference"],
         }}))
         self.enterContext(patch.multiple(
             broker, STAGING=self.staging, LOGS=self.logs, SCRATCH=self.scratch, LOGIN_HOME=self.home,
@@ -535,7 +462,7 @@ class ArenaSandboxTest(unittest.TestCase):
         hidden.mkdir(parents=True)
         (hidden / "check.mjs").write_text(CHECK)
         self.send(session.client, {
-            "check":["node", "test/hidden/check.mjs", *args], "seconds":5, "hidden":True,
+            "check":["node", "test/hidden/check.mjs", *args], "seconds":5, "hidden":True, "network":False,
         })
         result = self.event(session)
         self.assertIsNone(self.event(session))
@@ -641,7 +568,7 @@ class ArenaSandboxTest(unittest.TestCase):
             hidden.mkdir(parents=True)
             (hidden / "check.mjs").write_text(code)
             self.send(session.client, {
-                "check":["node", "--test", "--test-reporter=tap", "test/check.mjs"], "seconds":10, "hidden":True,
+                "check":["node", "--test", "--test-reporter=tap", "test/check.mjs"], "seconds":10, "hidden":True, "network":False,
             })
             result = self.assert_event(session, type="check", passed=passed)
             self.assertIn("ok 1 - ", result["output"])
@@ -652,10 +579,178 @@ class ArenaSandboxTest(unittest.TestCase):
         event = self.assert_event(session, type="finished", answer="I used [token], sorry.")
         self.assertEqual(event["steps"][0]["text"], "Bash: curl -H [token]")
         self.assertIn("+found [token]\n", event["diff"])
-        self.send(session.client, {"check":["cat", "leaked"], "seconds":5, "hidden":False})
+        self.send(session.client, {"check":["cat", "leaked"], "seconds":5, "hidden":False, "network":False})
         check = self.assert_event(session, type="check", output="found [token]\nnot ok 1 - [token]\n")
         self.assertEqual(check["cases"], [{"name":"[token]", "passed":False}])
         self.assertNotIn(TOKEN[:broker.TOKEN_START], json.dumps([event, check]))
+
+    def test_a_login_that_a_run_renews_is_the_live_one_and_neither_shows(self):
+        event = self.assert_event(self.session("00000001", "renew"), type="finished", answer="[token] [token] [token]")
+        self.assertEqual(event["steps"][0]["text"], event["answer"])
+        live = json.loads((self.home / ".claude/.credentials.json").read_text())["claudeAiOauth"]
+        self.assertEqual(live, {"accessToken": TOKEN[::-1], "refreshToken": f"renewed-{TOKEN}"})
+
+    def test_a_run_shares_the_login_of_its_own_tool_and_nothing_else_beside_it(self):
+        probe = """
+import json, os, sys
+from pathlib import Path
+login, tool = Path("/login"), sys.argv[1]
+def refused(act):
+    try:
+        act()
+    except OSError:
+        return True
+for path in (login / "settings", login / "projects/run"):
+    assert refused(path.read_text), path
+    assert refused(lambda: path.write_text("changed")), path
+for path in (login / "settings", login / "projects"):
+    assert refused(lambda: path.rename(login / "moved")), path
+    assert refused(lambda: os.remove(path)) and refused(lambda: os.rmdir(path)), path
+assert os.listdir(login / "projects") == []
+assert refused((login / "linked").read_text)
+assert not any(Path(folder, "secret").exists() for folder in sys.argv[2:])
+name = ".credentials.json" if tool == "claude" else "auth.json"
+if tool == "codex":
+    assert Path.home().joinpath(".codex/auth.json").resolve() == login / name
+    assert Path.home().joinpath(".codex/auth.lock").resolve() == login / "auth.lock"
+assert (login / name).read_text() == tool
+(login / "new").write_text("renewed")
+(login / "new").rename(login / name)
+"""
+        secret = self.root / "secret"
+        secret.write_text("private")
+        for tool, name in (("claude", ".credentials.json"), ("codex", "auth.json")):
+            folder = self.home / f".{tool}"
+            (folder / "projects").mkdir(parents=True)
+            (folder / "projects/run").write_text("private")
+            (folder / "settings").write_text("private")
+            (folder / "secret").write_text("private")
+            (folder / "linked").symlink_to(secret)
+            (folder / name).write_text(tool)
+        for tool, name in (("claude", ".credentials.json"), ("codex", "auth.json")):
+            with self.subTest(tool=tool), patch.object(broker, "CODEX_REQUIREMENTS", self.codex):
+                home = self.scratch / tool
+                broker.prepare_home(home, {"tool": tool, "skills": [], "helpers": []})
+                logs = self.logs / tool
+                logs.mkdir()
+                args, program = broker.sandbox(
+                    self.scratch, ["/usr/bin/python3", "-c", probe, tool, str(self.home / ".claude"), str(self.home / ".codex")],
+                    home=home, logs=logs, tool=tool,
+                )
+                result = subprocess.run([*args, "--", *program], capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                folder = self.home / f".{tool}"
+                self.assertEqual((folder / name).read_text(), "renewed")
+                for kept in ("settings", "secret", "projects/run"):
+                    self.assertEqual((folder / kept).read_text(), "private")
+
+    def test_a_run_cannot_leave_what_a_later_chat_reads(self):
+        probe = """
+import os, sys
+from pathlib import Path
+login, name = Path("/login"), sys.argv[1]
+def refused(act):
+    try:
+        act()
+    except OSError:
+        return True
+for entry in sys.argv[2:]:
+    path = login / entry
+    for act in (path.read_text, lambda: path.write_text("planted"), lambda: (path / "planted").write_text(""),
+                lambda: path.rename(login / "moved"), lambda: os.remove(path), lambda: os.rmdir(path)):
+        assert refused(act), path
+    for plant in (lambda new: new.write_text("planted"), lambda new: new.mkdir(), lambda new: new.symlink_to("/tmp")):
+        new = login / "new"
+        plant(new)
+        assert refused(lambda: new.rename(path)), path
+        new.rmdir() if new.is_dir() and not new.is_symlink() else new.unlink()
+(login / "new").write_text("renewed")
+(login / "new").rename(login / name)
+"""
+        def seen(folder):
+            return {str(path.relative_to(folder)): (path.lstat().st_mode, path.is_file() and path.read_text())
+                    for path in folder.rglob("*")}
+        for tool, name in (("claude", ".credentials.json"), ("codex", "auth.json")):
+            steering = broker.STEERING[tool]
+            home, logs, folder = self.scratch / tool, self.logs / tool, self.home / f".{tool}"
+            broker.prepare_home(home, {"tool": tool, "skills": [], "helpers": []})
+            logs.mkdir()
+            for there in (False, True):
+                with self.subTest(tool=tool, there=there), patch.object(broker, "CODEX_REQUIREMENTS", self.codex):
+                    shutil.rmtree(folder, ignore_errors=True)
+                    folder.mkdir()
+                    (folder / name).write_text("old")
+                    for entry in steering if there else ():
+                        path = folder / entry
+                        path.mkdir() if entry.endswith("/") else path.write_text("the owner's")
+                    given = seen(folder)
+                    args, program = broker.sandbox(
+                        self.scratch, ["/usr/bin/python3", "-c", probe, name, *steering], home=home, logs=logs, tool=tool,
+                    )
+                    made = seen(folder)
+                    self.assertEqual({key: made[key] for key in given}, given)
+                    self.assertEqual(set(made), {name, *(entry.rstrip("/") for entry in steering)})
+                    if not there:
+                        self.assertEqual({content for key, (_, content) in made.items() if key != name}, {False, "", "{}"})
+                    result = subprocess.run([*args, "--", *program], capture_output=True, text=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertEqual({**seen(folder), name: None}, {**made, name: None})
+                    self.assertEqual((folder / name).read_text(), "renewed")
+            # Nothing can be mounted over a link, so a run could replace it.
+            entry = steering[-1].rstrip("/")
+            (folder / entry).unlink()
+            (folder / entry).symlink_to(self.root / "elsewhere")
+            with self.subTest(tool=tool, linked=entry), patch.object(broker.sys, "stderr"):
+                self.assertFalse(broker.check_sandbox((tool,)))
+                self.assertFalse((self.root / "elsewhere").exists())
+
+    def test_a_file_that_goes_while_a_run_starts_does_not_come_back_empty(self):
+        def late(tool, original=broker.sign_in):
+            args = original(tool)
+            (self.home / ".claude/CLAUDE.md").unlink(missing_ok=True)
+            return [*args, "--ro-bind", "/dev/null", "/login/state.sqlite-wal"]
+        folder = self.home / ".claude"
+        for name, mode in (("kept", 0o444), ("empty", 0o600)):
+            (folder / name).write_text(name if name == "kept" else "")
+            (folder / name).chmod(mode)
+        broker.fill("claude")
+        before = sorted(os.listdir(folder))
+        with patch.object(broker, "sign_in", late):
+            session = self.session("00000001", "timeout")
+            self.wait_ready()
+            # Gone again while the run still works, as a chat could need the name.
+            self.assertEqual(sorted(os.listdir(folder)), before)
+            session.client.shutdown(socket.SHUT_WR)
+            self.assertEqual(self.event(session), {"type":"failed"})
+            self.assertEqual(sorted(os.listdir(folder)), before)
+            # What steers a chat stays, so that its cover does, and a chat can write it again.
+            self.assertEqual((folder / "CLAUDE.md").stat().st_mode & 0o777, 0o600)
+            self.assertTrue(broker.check_sandbox(("claude",)))
+            self.assertEqual(sorted(os.listdir(folder)), before)
+
+    def test_a_tool_that_is_not_signed_in_does_not_start(self):
+        (self.home / ".claude/.credentials.json").unlink()
+        session = self.session("00000001", "events")
+        self.assertEqual(self.event(session), {"type":"failed", "reason":"login_unavailable"})
+        self.assertEqual(list(self.logs.iterdir()), [])
+
+    def test_a_check_has_the_network_only_when_holt_says_so_and_never_the_login(self):
+        look = "readlink /proc/self/ns/net; ls -A /login ~ /opt/holt /etc/ssl 2>/dev/null; true"
+        host = os.readlink("/proc/self/ns/net")
+        for id8, network in (("00000001", True), ("00000002", False)):
+            session = self.session(id8, "events")
+            self.assertEqual(self.event(session)["type"], "finished")
+            self.send(session.client, {"check":["sh", "-c", look], "seconds":5, "hidden":False, "network":network})
+            space, *seen = self.assert_event(session, type="check", code=0)["output"].splitlines()
+            self.assertEqual(space == host, network)
+            self.assertEqual([line for line in seen if line and not line.endswith(":")], ["certs"] if network else [])
+        good = {"check":["true"], "seconds":5, "hidden":False, "network":True}
+        self.assertIs(broker.check_request(good)[3], True)
+        for bad in ({**good, "network": value} for value in (1, 0, None, "true", [])):
+            with self.assertRaises(ValueError):
+                broker.check_request(bad)
+        with self.assertRaises(ValueError):
+            broker.check_request({key: value for key, value in good.items() if key != "network"})
 
     def test_the_time_of_a_run_is_that_of_its_agent(self):
         begun = time.monotonic()
@@ -672,7 +767,7 @@ class ArenaSandboxTest(unittest.TestCase):
     def test_a_check_without_hidden_tests_and_a_run_without_a_check(self):
         session = self.session("00000001", "events")
         self.assertEqual(self.event(session)["type"], "finished")
-        self.send(session.client, {"check":["cat", "file"], "seconds":5, "hidden":False})
+        self.send(session.client, {"check":["cat", "file"], "seconds":5, "hidden":False, "network":False})
         self.assert_event(session, type="check", code=0, output="Starter\n")
         session = self.session("00000002", "events")
         self.assertEqual(self.event(session)["type"], "finished")
@@ -685,8 +780,7 @@ class ArenaSandboxTest(unittest.TestCase):
         one = self.session("00000001", "first")
         workspace = self.wait_ready()
         log = self.logs / "holt-00000001/projects/-workspace/a-private"
-        copied_login = workspace.parent / "home/.claude/.credentials.json"
-        two = self.session("00000002", f"second {workspace / 'a-private'} {log} {copied_login}")
+        two = self.session("00000002", f"second {workspace / 'a-private'} {log} {self.home}")
         self.assertEqual(self.event(two)["type"], "finished")
         self.assertEqual(self.grade(two)["code"], 0)
         self.assertTrue((workspace / "a-private").exists())
@@ -713,10 +807,11 @@ class ArenaSandboxTest(unittest.TestCase):
     def test_gemini_keeps_its_hooks_and_says_what_it_used_at_the_time_limit(self):
         (self.cli / "bin/agy").write_text(FAKE_AGY)
         (self.cli / "bin/agy").chmod(0o700)
-        (self.home / ".gemini").mkdir()
-        (self.home / ".gemini/oauth_creds.json").write_text(json.dumps({
-            "access_token": "fake", "refresh_token": "owner-refresh", "expiry_date": int((time.time() + 3600) * 1000),
-        }))
+        login = self.home / ".gemini/antigravity-cli"
+        login.mkdir(parents=True)
+        (login / "antigravity-oauth-token-unified").write_text(json.dumps({"token": {"access_token": TOKEN}}))
+        (login / "antigravity-oauth-token-unified-session").touch()
+        (login / "history").write_text("private")
         shutil.copyfile(ROOT / "deploy/files/gemini-hooks.json", self.codex / "hooks.json")
         recipe = lambda msg: {**msg, "tool": "gemini", "model": "gemini-4-neon", "effort": None,
                               "helpers": [], "seconds": 1}
@@ -814,6 +909,19 @@ class ArenaSandboxTest(unittest.TestCase):
         broker.sweep()
         self.assertTrue(self.home.is_dir())
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_a_run_removes_the_logs_of_runs_a_week_ago(self):
+        old, new, other = (self.logs / name for name in ("holt-0000000a", "holt-0000000b", "kept"))
+        for path in (old, new, other):
+            (path / "projects").mkdir(parents=True)
+        for path in (old, other):
+            os.utime(path, (0, 0))
+        server, client = socket.socketpair()
+        client.close()
+        with patch.object(broker.sys, "stderr"):
+            broker.handle(server, "holt-0000000c")
+        self.assertFalse(old.exists())
+        self.assertTrue(new.is_dir() and other.is_dir())
 
 
 if __name__ == "__main__":

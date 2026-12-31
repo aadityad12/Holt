@@ -106,7 +106,7 @@ Validation rules:
 - `kind`: one of `ARENA_TASK_KINDS` in `@holt/shared`.
 - `time_limit_seconds`: integer from `30` to `7200`.
 - `starting_point`, `instructions`, and `hidden_tests`: safe relative POSIX paths inside the task folder that do not overlap each other and contain no `.`, `..`, or `.git` segments.
-- `check_command`: non-empty argument list (never run through a shell); `check_command[0]` must be a bare program name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`). A task without one is judged by votes only, and has no `hidden_tests` or `cases`.
+- `check_command`: non-empty argument list (never run through a shell); `check_command[0]` must be a bare program name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`). A task without one is not graded: the owner compares the results, and has no `hidden_tests` or `cases`.
 - `cases` (optional): how many top-level tests the check reports. The score is out of them, so the check must list them (`--test-reporter=tap`).
 - `source` (own tasks only): the commit the starting point is from, and how many of its files were left out.
 - No file inside `hidden_tests` may have the path of a file or folder in `starting_point`, or lie below one of its files.
@@ -142,23 +142,27 @@ Holt stages the deterministic starting point and sends the recipe through `agent
 
 **What the agent may do.** The same for Claude Code, Codex and Gemini: a command or tool runs where a chat with Full access would run it unasked, and Holt's guard looks at every call. What Full access puts to the owner is refused and counted (`refusals`), because nobody is there to ask. A question gets “Use your best judgment and continue with the task as written.” and is counted too (`questions`). `stops` counts the interruptions and the time limit. All three tools have the network. Codex cannot start its own sandbox inside Arena's, so in Arena it runs with its `externalSandbox` policy and asks Holt about every command; the runner ends the run if Codex reports anything else. That policy is allowed only by `/usr/local/lib/holt/arena/codex/requirements.toml`, which `provision.sh` makes from the requirements of chats and only `holt-arena.service` sees. The [threat model](threat-model.md) says what this gives up.
 
-**Whether a tool can start.** `notReady` asks the broker through `agentctl arena-ready <tool> <seconds>`. The answer is `ready`, or one of three codes: `sandbox_unavailable`, `login_unavailable`, or `login_too_close_to_expiry` with the seconds that are left. A run gets a copy of the sign-in without its refresh token, and the live login directory stays outside the sandbox, so the access token has to last for the time limit and ten minutes more. When it does not, the start of a run renews it outside Arena first: Claude Code with one short message to Haiku, Codex by asking its app server about the account, without a model. An estimate only asks: it renews nothing, and a sign-in that a start will renew counts as ready. Claude Code renews its sign-in only in its last five minutes, so before that Holt answers with the time to come back instead. Cancelling a match ends the wait and the renewal. Gemini has no renewal; use it in a chat. The provider can still revoke an access token during a run.
+**Whether a tool can start.** `notReady` asks the broker through `agentctl arena-ready <tool>`, for an estimate and before each run. The answer is `ready`, `sandbox_unavailable` or `login_unavailable`. Asking spends nothing. Holt does not look at when a sign-in ends.
 
-For Gemini the broker copies only the JSON files directly in `~/.gemini`, `antigravity`, `antigravity-cli` and `config` there, without `hooks.json` and `mcp_config.json`. A file that is no JSON, or an access token without a readable end, counts as `login_unavailable`. Holt's own hook file is mounted read-only in the run, as it is for chats.
+**The sign-in.** A run uses the same sign-in as chats, and the tool renews it itself as it does there. For Claude Code and Codex the broker mounts the live `~/.claude` or `~/.codex` of `agent` at `/login`, writable, and covers everything that is in it when the run starts, except the sign-in and its locks. The tool finds it through `CLAUDE_SECURESTORAGE_CONFIG_DIR`, or through links in its own `~/.codex`. For Gemini, which renews in memory, only the sign-in files in `~/.gemini/antigravity-cli` are mounted, read-only. A run gets the sign-in of its own tool only. An agent can read it, send it away or damage it; see the [threat model](threat-model.md). Holt's own Gemini hook file is mounted read-only, as it is for chats.
+
+Before each run and each check of whether a tool can start, the broker makes the missing files and folders in it that a later chat takes instructions from or runs (`STEERING` in `deploy/files/arena_broker.py`): an empty folder, `{}`, or an empty file. You will therefore see an empty `CLAUDE.md` or `config.toml` there; you can fill it in. If one of them is a link, Arena does not start that tool, because a run could replace the link. After an update of Claude Code or Codex, look for new names.
+
+`provision.sh` makes both folders, so a sign-in after `holt-arena` started works at once. If you delete and make one of them again, restart `holt-arena`: it still has the old one.
 
 **The end of a run.** At the time limit the tool is told to stop and has 8 seconds to write down its usage. After 15 seconds the broker kills it. Usage that a tool never wrote down stays unknown.
 
-**What is kept of a run** (`ArenaRunEvidenceDto`). All of it is untrusted text, cut to the sizes in `shared/src/arena.ts` and without control codes. The broker takes out the access tokens it gave the run, also what is left of a cut one. Output that is too long or broken cuts it and never fails the run.
+**What is kept of a run** (`ArenaRunEvidenceDto`). All of it is untrusted text, cut to the sizes in `shared/src/arena.ts` and without control codes. The broker takes out the tokens of the sign-in as they were before and after the run, also what is left of a cut one. Output that is too long or broken cuts it and never fails the run.
 
 - The diff: made after the agent has ended and before the hidden tests are there, in a sandbox without network or login. Both trees go into a new git repository, so the agent's `.git`, attributes and settings have no say. What the starting point's own `.gitignore` ignores is left out, and a file over 1 MiB is only named. If the diff cannot be made in 30 seconds, the run counts without it.
 - The steps: the agent's messages, its tool calls with their main argument, refusals and errors, each with the seconds since the start. Of more than 400 the middle ones go.
 - The agent's last message, the error a broken run ended with, and what the check printed.
 
-**The check.** When the run's PID namespace has ended, Holt stages the hidden tests and the broker installs them with `copyHiddenTests`. Grading starts in a fresh namespace with a clean home and temporary directory, and no network, CLI login, or run logs. The check may write in the workspace, which is thrown away, but not over the hidden tests. Check commands resolve from `/usr/bin` and receive a fixed environment with Git hooks and fsmonitor disabled. Checks have up to 60 seconds. The end of the output is kept, and the cases are read from its top-level TAP lines (`ok 1 - name`). A skipped or TODO test is not a passed one, and the line Node prints for a file that ran no test, which names the file, is no case. A run passes when the exit status is 0 and every one of the task's `cases` passed. Write check code with the assumption that any candidate code imported into its process shares that process's authority. A task without `check_command` is not graded.
+**The check.** When the run's PID namespace has ended, Holt stages the hidden tests and the broker installs them with `copyHiddenTests`. Grading starts in a fresh namespace with a clean home and temporary directory, and no CLI login or run logs. The check of your own task has the network; that of a starter task has not. Holt decides that by where the task is kept, never by what it says. The check may write in the workspace, which is thrown away, but not over the hidden tests. Check commands resolve from `/usr/bin` and receive a fixed environment with Git hooks and fsmonitor disabled. Checks have up to 60 seconds. The end of the output is kept, and the cases are read from its top-level TAP lines (`ok 1 - name`). A skipped or TODO test is not a passed one, and the line Node prints for a file that ran no test, which names the file, is no case. A run passes when the exit status is 0 and every one of the task's `cases` passed. Write check code with the assumption that any candidate code imported into its process shares that process's authority. A task without `check_command` is not graded.
 
-**Failure codes.** `usage_limit`, `login_unavailable`, `login_too_close_to_expiry`, `sandbox_unavailable`, `agent_failed` (the tool broke; the evidence has its message), `hidden_tests`, `check_failed`, `start_failed`, `task_permissions`, `unavailable`, `overdue` (the broker did not answer in time), `cleanup_failed` and `aborted`.
+**Failure codes.** `usage_limit`, `login_unavailable`, `sandbox_unavailable`, `agent_failed` (the tool broke; the evidence has its message), `hidden_tests`, `check_failed`, `start_failed`, `task_permissions`, `unavailable`, `overdue` (the broker did not answer in time), `cleanup_failed` and `aborted`.
 
-Install the task tree with the private permissions in [Operations](operations.md#install), including on upgrades. The runner refuses a task tree with unsafe ownership or permissions; one of the owner's own tasks must be private to `holt`. The starter tasks, hidden tests, and reference solutions are public on GitHub, and a network-capable setup could look them up. The isolation covers local filesystem and PID visibility between Arena runs. Host processes already running under `agent` can still access agent-owned files outside these namespaces. The working sandbox shares host networking, and the runs share host resources. Local namespaces cannot prevent deliberate communication over the network, resource contention, or tampering by a host process with the same UID. The broker removes scratch files after every run and sweeps abandoned scratch on restart. Per-run usage logs are kept for collection and pruned on broker startup after seven days.
+Install the task tree with the private permissions in [Operations](operations.md#install), including on upgrades. The runner refuses a task tree with unsafe ownership or permissions; one of the owner's own tasks must be private to `holt`. The starter tasks, hidden tests, and reference solutions are public on GitHub, and a network-capable setup could look them up. The isolation covers local filesystem and PID visibility between Arena runs. Host processes already running under `agent` can still access agent-owned files outside these namespaces. The working sandbox shares host networking, and the runs share host resources. Local namespaces cannot prevent deliberate communication over the network, resource contention, or tampering by a host process with the same UID. The broker removes scratch files after every run and sweeps abandoned scratch on restart. Per-run usage logs are kept for collection and removed after seven days, when a run or the broker starts.
 
 ### Installed runner smoke test
 
@@ -232,22 +236,22 @@ starter tasks. A task never changes: make a new one instead.
 - **The check** is a program and its arguments, with up to 16 hidden files of up to 256 KiB each. A
   hidden file cannot replace a file of the starting point.
 - **Without a check** nothing says passed or failed: such runs are `ungraded`, and only your
-  blind votes judge them.
+  the owner compares the results.
 - `requirePrivateTaskTree` in `tasks.ts` is what the runner asks before it uses such a folder:
   all of it must belong to the server's user and be closed to everybody else.
 
 ## Matches (`server/src/arena/match.ts`, `store.ts`, `runner.ts`)
 
-A match runs one task version with one or more recipe versions for `N` repeats (default `3`, maximum `50`). Only one match runs at a time; starting a second while one is running returns `409 Conflict`.
+A match runs one task version with one or more recipe versions for `N` repeats (default `1`, maximum `50`). Only one match runs at a time; starting a second while one is running returns `409 Conflict`.
 
 ### Scheduling and shared limits
 
 - **Account isolation:** Every recipe occupies its `provider_account` plus any `provider_account` named by its `helper_agents`. Runs that share any account never overlap. Runs with disjoint accounts run side by side.
 - **Fair interleaving:** Runs are queued by repeat across setups (`repeat 1: A, B; repeat 2: A, B; ...`) rather than running all repeats of one setup before the next.
 - **Shared session limit:** Active Arena runs count toward `sessions.max_sessions` alongside Work sessions and Applier drafts. When capacity is full, queued Arena runs wait for a free slot rather than exceeding the limit.
-- **Ready first:** Before each run Holt asks whether the tool can start and its login lasts (`runner.notReady`). If not, the run ends `failed` with `not_ready` and the reason, and so do the other runs of that setup, without asking again. Other setups go on.
+- **Ready first:** Before each run Holt asks whether the tool can start (`runner.notReady`). If not, the run ends `failed` with `not_ready` and the reason, and so do the other runs of that setup, without asking again. Other setups go on.
 - **Cancel and restart:** Cancelling a match aborts active runs and marks queued and active runs `cancelled`. After a server restart, any match or run left in progress becomes `interrupted`; it is never silently repeated and never counted as passed or failed.
-- **Deleting:** An ended match can be deleted with its runs, what they left and its votes. Usage records stay.
+- **Deleting:** An ended match can be deleted with its runs and what they left. Usage records stay.
 - **No runner configured:** Holt sets up the runner in production only (`NODE_ENV=production`, which the systemd unit sets). Without it, all read endpoints and recipe edits still work, while `POST /api/arena/matches` refuses with `503`.
 
 ### What a run counts as
@@ -284,9 +288,9 @@ check results and limit readings, and no text.
 
 ### Estimate confirmation
 
-Before starting a match, call `POST /api/arena/estimate`. An estimate is the median of the earlier measured runs of exactly this task version and recipe version. `sample_count` says how many there are. The cost is the median of those with a known cost, `cost_sample_count` of them. With none it is `unknown`, never a guess. It also asks each tool of the match once whether it is ready, side by side, and says what is wrong as `unavailable_reason`.
+Before starting a match, call `POST /api/arena/estimate`. An estimate is the median of the earlier measured runs of exactly this task version and recipe version. `sample_count` says how many there are. The cost is the median of those with a known cost, `cost_sample_count` of them. With none it is `unknown`, never a guess. `limit_5h_percent_per_run` is the median share of the 5-hour limit, null when no run has one. It also asks each tool of the match once whether it is ready, side by side, and says what is wrong as `unavailable_reason`.
 
-The response includes an `estimate_hash` over the versions, the repeats and the numbers; whether a tool is ready is no part of it. `POST /api/arena/matches` must echo it. If the task version or the earlier runs changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
+The response includes an `estimate_hash` over the versions, the repeats and the numbers; that share and whether a tool is ready are no part of it. `POST /api/arena/matches` must echo it. If the task version or the earlier runs changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
 
 ### Waiting for left over quota
 
@@ -304,16 +308,6 @@ With **Use quota up** turned on in Usage → Limits, a confirmed match can wait 
   - `unsupported_provider` — the setup's tool has no tracked limit readings
   - `run_not_finished` — the run was cancelled, interrupted, or broke
 - **Other counts:** files and lines changed, wall-clock duration of the agent (`duration_ms`), `questions`, `refusals` and `stops`.
-
-### Blind votes
-
-Two results of one match with the same repeat number, from two setups, make a pair to vote on
-once both have ended and left something. `GET /api/arena/matches/:id/ballot` gives one pair:
-only the two diffs and last messages, on random sides. It has no names, run ids, times or
-order. The same pair comes back on a reload until it is voted on, with
-`POST /api/arena/ballots/:id/vote` and `left`, `right` or `tie`. Only that answer says which
-runs they were, and not while either of them is in a pair still to be voted on, or a run of the same
-repeat is still at work: then `left_run_id` and `right_run_id` are `null`. A pair is voted on once. What an agent wrote about itself is not removed.
 
 ### Results and statistical rules (`server/src/arena/results.ts`)
 
@@ -358,16 +352,13 @@ All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and ag
 - `POST /api/arena/matches/:id/cancel` — cancel a running match.
 - `DELETE /api/arena/matches/:id` — delete an ended match.
 - `GET /api/arena/runs/:id/evidence` — what one run left.
-- `GET /api/arena/matches/:id/ballot` — the next pair to vote on, and how many remain.
-- `POST /api/arena/ballots/:id/vote` — vote on it.
 - `GET /api/arena/results` — results, comparisons and rankings (optional `task_id` and `task_version` query filters).
 
 ## Web pages (`web/src/arena/`)
 
-- `/arena` shows what the results say about a kind of task or one task, a chart of result against usage, and every match, the running one first. It says "better" only where the server's comparison names a `better_setup` on the score, which is the number shown. Where the pass rate names another setup, it says both and no winner. Otherwise it says that there are too few runs to compare, or no clear winner, with the best score so far below.
-- `/arena/new` chooses the task, the setups and the runs for each. The estimate is beside the choices, and Start sends its `estimate_hash`. The choices are in the address, with the version of each setup.
-- `/arena/:id` shows one match: a column for each setup and a cell for each run. Broken runs are apart, with what to do about them. It asks for new data while the match runs, and after a cancel until the last run has ended. A running match can be cancelled and an ended one deleted.
-- `/arena/:id/runs/:runId` shows one run: its code, test cases, steps and numbers. All of what an agent wrote is plain text.
-- `/arena/:id/vote` shows two results side by side with the task's instructions. It does not ask the server for the match, and nothing on it says who made which, until the answer to a vote names them. A letter key moves to a vote and Enter casts it.
-- `/arena/tasks` lists the tasks. A task's page shows its instructions, how it is checked and its results. `/arena/tasks/new` makes a task from a commit of a project, checked by a command or by votes only.
-- `/arena/setups` lists the setups and whether each can run a short task now; `/arena/new` asks for the chosen task. A setup has a model, an effort, extra instructions, skills and, for Claude, helpers. Saving a change makes a new version.
+- `/arena` has one next step until there is a match: a setup, a task or the first match. Then it shows the results of one task, or of a kind of task over several: what was seen, the numbers, then the matches they come from. It starts with the task of the last match that ended with a result. It says "better" only where the server's comparison names a `better_setup` on the score, which is the number shown. Where the pass rate names another setup, it says both and no winner. Otherwise it says what was seen, with "Early result" or "No clear difference" and the number of runs below. The chart, tokens, limits and how the numbers are made are folded. An address that asks for a task without results says so and shows no other task's.
+- `/arena/new` chooses the task, the setups and the runs for each: one, unless you ask for more. The choices are in the address, with the version of each setup. "Compare a variation" beside a chosen setup changes one skill, the extra instructions or the model, saves that as a setup of its own and chooses both. The original stays as it is, and a setup that is already the same is used again. Above the estimate is the only difference between two chosen setups. Start sends the estimate's `estimate_hash`; what stands in the way of it is beside it.
+- `/arena/:id` shows one match, and speaks of that match only. Who works on what comes first while it runs, then a line of numbers for each setup. Below, two setups stand beside each other by name: the code, the answer or the tests of the same run of both. With three setups or more, each side has a list to choose from. Where the page is narrow, one side shows at a time. The address holds the choice (`left`, `right`, `run`, `tab`, `side`). A run that broke, is not done or left nothing says so in its place, and no other run is shown for it. Broken runs are named above, with a retry for each setup. It asks for new data while the match runs, and after a cancel until the last run has ended. Total cost, usage and deleting are under Match details.
+- `/arena/:id/runs/:runId` shows one run: its code, answer, tests, steps and usage. Failed tests come first. Previous and Next stay within the runs of one setup. All of what an agent wrote is plain text.
+- `/arena/tasks` lists the tasks, your own first. A task's page shows its instructions, how it is checked and its last matches. `/arena/tasks/new` makes a task from a commit of a project, compared by you or checked by a command.
+- `/arena/setups` lists the setups. A setup has a model, an effort, extra instructions, skills and, for Claude, helpers. Saving a change makes a new version. Whether a setup can run the chosen task is said on `/arena/new`.

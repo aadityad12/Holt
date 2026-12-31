@@ -409,7 +409,6 @@ describe("migrations", () => {
         { name: "applier_templates" },
         { name: "applier_versions" },
         { name: "approvals" },
-        { name: "arena_ballots" },
         { name: "arena_matches" },
         { name: "arena_runs" },
         { name: "arena_waiting" },

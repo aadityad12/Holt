@@ -1,71 +1,84 @@
-/** One line of numbers for each setup, the best result first. On a phone each is a small block. */
+/** One line of numbers for each setup. On a phone each is a small block. */
 import type { ReactNode } from "react";
-import type { Row } from "./answer.js";
+import type { Row, Usage } from "./answer.js";
 import {
-  formatCount,
   formatDollars,
   formatDuration,
   formatPlan,
   formatRate,
   formatTokens,
+  plural,
 } from "./format.js";
 
 function Value({
-  value,
+  row,
+  usage,
   format,
 }: {
-  value: number | null;
+  row: Row;
+  usage: Usage;
   format: (value: number) => string;
 }): ReactNode {
+  const value = row[usage];
+  const known = row.readings?.[usage] ?? row.runs;
   return value === null ? (
     <span className="arena-blank">
       <span aria-hidden="true">–</span>
       <span className="visually-hidden">Unknown</span>
     </span>
   ) : (
-    format(value)
+    <>
+      {format(value)}
+      {known < row.runs ? (
+        <span className="arena-note">
+          {" "}
+          {known} of {plural(row.runs, "run")}
+        </span>
+      ) : null}
+    </>
   );
 }
 
 interface Column {
   label: string;
-  /** Left out when no row has it. */
-  isKnown?: (row: Row) => boolean;
+  /** Always, unless this says otherwise. */
+  isShown?: (rows: readonly Row[], hasCases: boolean) => boolean;
   cell: (row: Row) => ReactNode;
 }
 
-const COLUMNS: readonly Column[] = [
-  { label: "Runs passed", isKnown: (row) => row.passed !== null, cell: (row) => row.passed ?? "–" },
+const isGraded = (rows: readonly Row[]) => rows.some(({ score }) => score !== null);
+
+const RESULT: readonly Column[] = [
   {
-    label: "Votes won",
-    isKnown: ({ votes }) => votes.won + votes.lost + votes.tied > 0,
-    cell: ({ votes }) => `${votes.won} of ${votes.won + votes.lost + votes.tied}`,
+    label: "Tests passed",
+    isShown: (rows, hasCases) => hasCases && isGraded(rows),
+    cell: ({ score }) => (score === null ? "–" : formatRate(score)),
   },
-  { label: "Cost", cell: (row) => <Value value={row.cost} format={formatDollars} /> },
-  { label: "Tokens", cell: (row) => <Value value={row.tokens} format={formatTokens} /> },
-  { label: "5-hour limit", cell: (row) => <Value value={row.limit5h} format={formatPlan} /> },
-  { label: "Weekly limit", cell: (row) => <Value value={row.limit7d} format={formatPlan} /> },
-  { label: "Time", cell: (row) => <Value value={row.time} format={formatDuration} /> },
-  {
-    label: "Lines changed",
-    isKnown: (row) => row.lines !== null,
-    cell: (row) => <Value value={row.lines} format={formatCount} />,
-  },
+  { label: "Successful runs", isShown: isGraded, cell: (row) => row.passed ?? "–" },
+  { label: "Runs", isShown: (rows) => !isGraded(rows), cell: (row) => row.runs },
+  { label: "API cost", cell: (row) => <Value row={row} usage="cost" format={formatDollars} /> },
+  { label: "Time", cell: (row) => <Value row={row} usage="time" format={formatDuration} /> },
+];
+
+export const USAGE: readonly Column[] = [
+  { label: "Tokens", cell: (row) => <Value row={row} usage="tokens" format={formatTokens} /> },
+  { label: "5-hour limit", cell: (row) => <Value row={row} usage="limit5h" format={formatPlan} /> },
+  { label: "Weekly limit", cell: (row) => <Value row={row} usage="limit7d" format={formatPlan} /> },
 ];
 
 export function ResultTable({
   rows,
   caption,
-  active,
-  onActive,
+  columns = RESULT,
+  hasCases = true,
 }: {
   rows: readonly Row[];
   caption: string;
-  active?: string | undefined;
-  onActive?: (key: string | undefined) => void;
+  columns?: readonly Column[];
+  /** False when a run is only known to have passed or not. */
+  hasCases?: boolean;
 }) {
-  const isTested = rows.some(({ score }) => score !== null);
-  const columns = COLUMNS.filter(({ isKnown }) => isKnown === undefined || rows.some(isKnown));
+  const shown = columns.filter(({ isShown }) => isShown?.(rows, hasCases) ?? true);
   return (
     <div className="arena-frame">
       <table className="arena-table arena-table--numbers">
@@ -73,8 +86,7 @@ export function ResultTable({
         <thead>
           <tr>
             <th scope="col">Setup</th>
-            {isTested ? <th scope="col">Result</th> : null}
-            {columns.map(({ label }) => (
+            {shown.map(({ label }) => (
               <th key={label} scope="col">
                 {label}
               </th>
@@ -83,23 +95,19 @@ export function ResultTable({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr
-              key={row.key}
-              data-active={row.key === active}
-              onPointerEnter={() => onActive?.(row.key)}
-              onPointerLeave={() => onActive?.(undefined)}
-            >
+            <tr key={row.key}>
               <th scope="row">{row.name}</th>
-              {isTested ? (
-                <td className="arena-result">
-                  <Value value={row.score} format={formatRate} />
+              {row.note !== undefined ? (
+                <td colSpan={shown.length} className="arena-quiet">
+                  {row.note}
                 </td>
-              ) : null}
-              {columns.map(({ label, cell }) => (
-                <td key={label} data-label={label}>
-                  {cell(row)}
-                </td>
-              ))}
+              ) : (
+                shown.map(({ label, cell }) => (
+                  <td key={label} data-label={label}>
+                    {cell(row)}
+                  </td>
+                ))
+              )}
             </tr>
           ))}
         </tbody>

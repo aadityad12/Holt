@@ -124,6 +124,41 @@ jobs:
           cd server
           HOLT_LATEX_SOCKET=/run/holt-latex/sock pnpm exec vitest run tests/latex-compiler.test.ts
 
+  arena:
+    name: Arena runs in their sandbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Where the broker expects them. The box has an AppArmor profile for bwrap instead.
+      - name: Install the sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo install -m 755 "$(command -v node)" /usr/bin/node
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # The other job skips these tests, so a skip is a failure here.
+      - name: Hostile runs against the real sandbox
+        run: |
+          set -o pipefail
+          chmod -R go-w deploy
+          python3 -m unittest deploy.tests.test_arena.ArenaSandboxTest -v 2>&1 | tee /tmp/arena.log
+          ! grep -q skipped /tmp/arena.log
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest

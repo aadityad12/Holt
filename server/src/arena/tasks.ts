@@ -49,7 +49,7 @@ const MAX_CHECK_ARG_CHARS = 1024;
 
 // Matching control characters is the point of this pattern.
 // eslint-disable-next-line no-control-regex
-const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+export const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const BARE_PROGRAM_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Every problem found while validating, hashing, or copying an Arena task. */
@@ -63,7 +63,7 @@ export class ArenaTaskError extends Error {
   }
 }
 
-function str(): z.ZodString {
+export function str(): z.ZodString {
   return z.string({
     error: (issue) => (issue.input === undefined ? "is required" : "must be a string"),
   });
@@ -140,7 +140,7 @@ export const taskManifestSchema = z
       .max(7200, { error: "must be a whole number of seconds from 30 to 7200" }),
     starting_point: safeRelativePathSchema().default("starting-point"),
     instructions: safeRelativePathSchema().default("instructions.md"),
-    /** Left out together with `check_command` when only votes judge the task. */
+    /** Left out together with `check_command` when nothing grades the task. */
     hidden_tests: safeRelativePathSchema().optional(),
     check_command: z
       .array(checkArgSchema(), { error: "must be a list of command arguments" })
@@ -229,11 +229,12 @@ function pathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-function compareUtf8(a: string, b: string): number {
+export function compareUtf8(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
-function formatZodProblems(error: z.ZodError): string[] {
+/** `whole` names what is wrong as a whole, where no field is. */
+export function formatZodProblems(error: z.ZodError, whole = "task"): string[] {
   const problems: string[] = [];
   for (const issue of error.issues) {
     if (issue.code === "unrecognized_keys") {
@@ -241,7 +242,7 @@ function formatZodProblems(error: z.ZodError): string[] {
         problems.push(`${[...issue.path, key].join(".")}: unknown key`);
       }
     } else {
-      problems.push(`${issue.path.join(".") || "(task)"}: ${issue.message}`);
+      problems.push(`${issue.path.join(".") || `(${whole})`}: ${issue.message}`);
     }
   }
   return problems;

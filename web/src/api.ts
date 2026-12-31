@@ -10,7 +10,6 @@ import {
   type SaveFileResponse,
   availabilityResponseSchema,
   type AvailabilityResponse,
-  arenaBallotResponseSchema,
   arenaCreateMatchRequestSchema,
   arenaCreateTaskRequestSchema,
   arenaEstimateRequestSchema,
@@ -24,7 +23,6 @@ import {
   arenaRunEvidenceSchema,
   arenaTaskDetailResponseSchema,
   arenaTasksResponseSchema,
-  arenaVoteResponseSchema,
   actionDispatchResponseSchema,
   approvalResponseSchema,
   approvalsResponseSchema,
@@ -71,7 +69,6 @@ import {
   usageResponseSchema,
   usageSessionResponseSchema,
   type ActionDispatchResponse,
-  type ArenaBallotResponse,
   type ArenaCreateMatchRequest,
   type ArenaCreateTaskRequest,
   type ArenaEstimateRequest,
@@ -86,8 +83,6 @@ import {
   type ArenaRunEvidenceDto,
   type ArenaTaskDetailResponse,
   type ArenaTasksResponse,
-  type ArenaVote,
-  type ArenaVoteResponse,
   type ApprovalResponse,
   type ApprovalsResponse,
   type ChatEffort,
@@ -1062,29 +1057,6 @@ export function fetchArenaRunEvidence(
   return apiRequest(`/api/arena/runs/${encodeURIComponent(runId)}/evidence`, {
     schema: arenaRunEvidenceSchema,
     ...options,
-  });
-}
-
-export function fetchArenaBallot(
-  matchId: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaBallotResponse> {
-  return apiRequest(`/api/arena/matches/${encodeURIComponent(matchId)}/ballot`, {
-    schema: arenaBallotResponseSchema,
-    ...options,
-  });
-}
-
-export function voteArenaBallot(
-  id: string,
-  vote: ArenaVote,
-  options: FetchStatusOptions = {},
-): Promise<ArenaVoteResponse> {
-  return apiRequest(`/api/arena/ballots/${encodeURIComponent(id)}/vote`, {
-    ...options,
-    method: "POST",
-    json: { vote },
-    schema: arenaVoteResponseSchema,
   });
 }
 

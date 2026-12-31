@@ -1,87 +1,67 @@
-/** `/arena/setups`: the setups, and whether each can run now. */
+/** `/arena/setups`: the setups, each with a way to compare it with a changed one. */
 import type { PageProps } from "./ArenaPage.js";
 import { ArenaLink } from "./common.js";
-import { describeRecipe, formatDuration } from "./format.js";
-import { useReadiness } from "./NewMatch.js";
+import { FirstSteps } from "./FirstSteps.js";
+import { describeRecipe, variationPath, type Catalog } from "./format.js";
 
-export function SetupsPage({ catalog, onUnauthorized }: PageProps) {
-  // No task is chosen here, so the first one stands for a short run.
-  const task = catalog.tasks?.[0];
-  const { reasonOf } = useReadiness(catalog.recipes, task?.id ?? "", [], onUnauthorized);
-  const recipes = catalog.recipes ?? [];
+/** Whether Holt lists the models of the account, and not this one. */
+const isModelGone = (account: string, model: string, providers: Catalog["providers"]) =>
+  providers.some(
+    ({ provider, models }) =>
+      provider === account &&
+      !models.some(({ id, resolved_model: named }) => id === model || named === model),
+  );
+
+export function SetupsPage({ catalog }: PageProps) {
+  const { recipes, providers } = catalog;
+  if (recipes === null) return <p>The setups could not be loaded. Reload the page to try again.</p>;
+  if (recipes.length === 0) return <FirstSteps catalog={catalog} />;
   return (
     <div className="arena-stack">
-      <div className="arena-filter">
-        <p className="arena-lead">
-          A setup is a model, how hard it thinks, and any instructions, skills or helpers it gets.
-        </p>
+      <div className="arena-toolbar">
         <ArenaLink to="/arena/setups/new" className="btn-secondary">
-          Add a setup
+          New setup
         </ArenaLink>
       </div>
-      {recipes.length === 0 ? (
-        <p>
-          {catalog.recipes === null
-            ? "The setups could not be loaded. Reload the page to try again."
-            : "There are no setups yet. Add two to compare them."}
-        </p>
-      ) : (
-        <div className="arena-frame">
-          <table className="arena-table arena-table--setups">
-            <thead>
-              <tr>
-                <th scope="col">Setup</th>
-                <th scope="col">Can it run now?</th>
-                <th scope="col">
-                  <span className="visually-hidden">Actions</span>
+      <div className="arena-frame">
+        <table className="arena-table">
+          <thead>
+            <tr>
+              <th scope="col">Setup</th>
+              <th scope="col">
+                <span className="visually-hidden">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {recipes.map((recipe) => (
+              <tr key={recipe.id} className="arena-row-link">
+                <th scope="row">
+                  <ArenaLink to={`/arena/setups/${recipe.id}`}>{recipe.name}</ArenaLink>
+                  <span className="arena-note">
+                    {[
+                      ...describeRecipe(recipe, providers),
+                      ...(recipe.version > 1 ? [`version ${recipe.version}`] : []),
+                    ].join(" · ")}
+                  </span>
+                  {isModelGone(recipe.provider_account, recipe.model, providers) ? (
+                    <span className="arena-broken">This model is not offered now</span>
+                  ) : null}
                 </th>
+                <td className="arena-row-actions">
+                  <ArenaLink
+                    to={variationPath(recipe)}
+                    className="btn-secondary"
+                    aria-label={`Compare a variation of ${recipe.name}`}
+                  >
+                    Compare a variation
+                  </ArenaLink>
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {recipes.map((recipe) => {
-                const reason = reasonOf(`${recipe.id}@${recipe.version}`);
-                return (
-                  <tr key={recipe.id} className="arena-row-link">
-                    <th scope="row">
-                      <ArenaLink to={`/arena/setups/${recipe.id}`}>{recipe.name}</ArenaLink>
-                      <span className="arena-note">
-                        {[
-                          ...describeRecipe(recipe, catalog.providers),
-                          ...(recipe.version > 1 ? [`version ${recipe.version}`] : []),
-                        ].join(" · ")}
-                      </span>
-                    </th>
-                    <td>
-                      {reason === undefined ? (
-                        <span className="arena-quiet">Not known</span>
-                      ) : (
-                        <span className="arena-ready" data-ready={reason === null}>
-                          {reason ?? "Ready"}
-                        </span>
-                      )}
-                    </td>
-                    <td className="arena-row-actions">
-                      <ArenaLink
-                        to={`/arena/setups/new?copy=${recipe.id}`}
-                        className="btn-secondary"
-                        aria-label={`Duplicate ${recipe.name}`}
-                      >
-                        Duplicate
-                      </ArenaLink>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {recipes.length === 0 || task === undefined ? null : (
-        <p className="arena-note">
-          Checked for a run of up to {formatDuration(task.time_limit_seconds * 1000)}. A longer task
-          can need a newer sign-in. New match checks the task you choose.
-        </p>
-      )}
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

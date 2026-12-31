@@ -1,11 +1,10 @@
 /**
  * Arena in the built app, under Holt's CSP: hostile text stays text, a phone needs no sideways
- * scroll, a match starts by keyboard, and a vote stays blind until it is in.
+ * scroll, a match starts by keyboard.
  */
 import { expect, test, type Page } from "@playwright/test";
 import {
   answers,
-  BALLOT,
   BROKEN,
   estimate,
   evidence,
@@ -20,7 +19,7 @@ import {
   summary,
   TASKS,
   unfinished,
-  VOTED,
+  UNCHECKED,
 } from "../tests/fixtures/arena.js";
 import { expectFits } from "./fits.js";
 import { PAYLOAD } from "./hostile.mjs";
@@ -115,7 +114,6 @@ for (const theme of ["light", "dark"] as const) {
     const named = <T extends object>(rows: T[]) =>
       rows.map((row) => ({ ...row, recipe_name: hostile("setup") }));
     const first = played.runs[0]!;
-    const side = { diff: hostile("diff"), diff_cut: true, answer: hostile("answer") };
     const asked = estimate({
       task_id: tasks[0]!.id,
       repeats: 3,
@@ -139,11 +137,7 @@ for (const theme of ["light", "dark"] as const) {
         leftover: true,
       },
       [`GET /api/arena/matches/${played.id}`]: {
-        match: { ...played, votes_open: 1, contenders: named(played.contenders) },
-      },
-      [`GET /api/arena/matches/${played.id}/ballot`]: {
-        ballot: { ...BALLOT.ballot, left: side, right: side },
-        remaining: 1,
+        match: { ...played, contenders: named(played.contenders) },
       },
       [`GET /api/arena/runs/${first.id}/evidence`]: {
         ...evidence(first.id),
@@ -174,20 +168,23 @@ for (const theme of ["light", "dark"] as const) {
 
     await page.goto("/arena");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByText("Result vs. usage").click();
     await expect(page.getByRole("figure")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Waiting for left over quota" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Waiting for spare quota" })).toBeVisible();
     await expectSafe(page, ["task", "setup"]);
     const pages: [string, string[]][] = [
-      ["/arena/tasks", ["task", "summary", "setup"]],
-      [`/arena/tasks/${tasks[0]!.id}`, ["task", "instructions", "file", "setup"]],
+      ["/arena/tasks", ["task", "summary"]],
+      [`/arena/tasks/${tasks[0]!.id}`, ["task", "instructions", "file"]],
       ["/arena/new?setup=opus-high&setup=sonnet-team", ["task", "summary", "setup", "reason"]],
-      [`/arena/${played.id}`, ["task", "setup"]],
+      [`/arena/${played.id}`, ["task", "setup", "error", "path", "diff"]],
+      [`/arena/${played.id}?tab=answer`, ["answer"]],
+      [`/arena/${played.id}?tab=tests`, ["case", "output"]],
       [`/arena/${played.id}/runs/${first.id}`, ["task", "setup", "error", "path", "diff"]],
       [`/arena/${played.id}/runs/${first.id}?tab=tests`, ["case", "output"]],
-      [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step", "answer"]],
-      [`/arena/${played.id}/runs/${played.runs[1]!.id}?tab=numbers`, ["failure"]],
-      [`/arena/${played.id}/vote`, ["task", "instructions", "diff"]],
-      ["/arena/setups", ["setup", "reason"]],
+      [`/arena/${played.id}/runs/${first.id}?tab=steps`, ["step"]],
+      [`/arena/${played.id}/runs/${first.id}?tab=answer`, ["answer"]],
+      [`/arena/${played.id}/runs/${played.runs[1]!.id}`, ["failure"]],
+      ["/arena/setups", ["setup"]],
       ["/arena/setups/opus-high", ["setup"]],
     ];
     for (const [path, markers] of pages) {
@@ -202,7 +199,7 @@ test("every Arena page fits a 360px phone", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await serve(page, {
     "GET /api/arena/matches": {
-      matches: [RUNNING, VOTED, BROKEN, FINISHED].map(summary),
+      matches: [RUNNING, UNCHECKED, BROKEN, FINISHED].map(summary),
       waiting: [WAITING],
       leftover: true,
     },
@@ -210,15 +207,18 @@ test("every Arena page fits a 360px phone", async ({ page }) => {
   for (const [path, landmark] of [
     ["/arena", "Matches"],
     ["/arena/tasks", "Arena"],
-    ["/arena/tasks/own-settings-page", "How it is checked"],
-    ["/arena/tasks/new", "New task from your own work"],
-    ["/arena/new?setup=opus-high&setup=codex", "For each setup"],
+    ["/arena/tasks/own-settings-page", "Instructions"],
+    ["/arena/tasks/new", "New task"],
+    ["/arena/new?setup=opus-high&vary=opus-high@1", "Estimate"],
     [`/arena/${RUNNING.id}`, "2 of 6 runs done."],
-    [`/arena/${BROKEN.id}`, "GPT-6.3 Astra"],
-    [`/arena/${FINISHED.id}/runs/${FINISHED.runs[1]!.id}`, "Sonnet 5.6 with a reviewer, run 1"],
-    [`/arena/${VOTED.id}/vote`, "Left"],
+    [`/arena/${BROKEN.id}`, "Request log summary"],
+    [`/arena/${FINISHED.id}?right=codex@1&run=2`, "Env file parser"],
+    [
+      `/arena/${FINISHED.id}/runs/${FINISHED.runs[1]!.id}`,
+      "Sonnet 5.6 with a reviewer, run 1 of 3",
+    ],
     ["/arena/setups", "Arena"],
-    ["/arena/setups/sonnet-team", "Versions"],
+    ["/arena/setups/sonnet-team", "Sonnet 5.6 with a reviewer"],
   ] as const) {
     await page.goto(path);
     await expect(page.getByRole("heading", { name: landmark, exact: true })).toBeVisible();
@@ -236,40 +236,45 @@ test("a match starts from More, with the keyboard, after the estimate", async ({
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("link", { name: "Arena" }).click();
   await page.getByRole("link", { name: "New match" }).click();
+  await page.getByLabel("Task", { exact: true }).selectOption("s-env-template");
   await page.getByRole("checkbox", { name: /^Opus/ }).press("Space");
   await page.getByRole("checkbox", { name: /^Sonnet/ }).press("Space");
-  await expect(page.getByText("About $5.61")).toBeVisible();
+  await expect(page.getByText("About $1.87")).toBeVisible();
   expect(asked).not.toContain("POST /api/arena/matches");
-  await page.getByRole("button", { name: "Start 6 runs" }).press("Enter");
+  await page.getByRole("button", { name: "Start 2 runs" }).press("Enter");
   await expect(page).toHaveURL(new RegExp(`/arena/${RUNNING.id}$`));
   await expect(page.getByRole("progressbar", { name: "Runs finished" })).toBeVisible();
 });
 
-test("a vote page does not tell which setup made which before the vote", async ({ page }) => {
-  const asked = await serve(page);
-  // From the match, so that nothing it knew is carried over.
-  await page.goto(`/arena/${VOTED.id}`);
-  await page.getByRole("link", { name: "Compare blind (2)" }).click();
-  await expect(page.getByRole("heading", { name: "Which result is better?" })).toBeVisible();
-  const names = /Opus|Sonnet|GPT|Gemini|opus-high|sonnet-team|run-4/;
-  const everything = async () => [await page.content(), page.url(), await page.title()].join("\n");
-  expect(await everything()).not.toMatch(names);
-  await page.getByText("What they were told to do").click();
-  await expect(page.getByText(/prints its settings/)).toBeVisible();
-  await page.getByRole("button", { name: "Answer" }).click();
-  expect(await everything()).not.toMatch(names);
+test("two setups stand beside each other, and one at a time where that is too narrow", async ({
+  page,
+}) => {
+  await serve(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/arena/${FINISHED.id}`);
+  const [opus, sonnet, codex] = ["Opus 5.6", "Sonnet 5.6 with a reviewer", "GPT-6.3 Astra"].map(
+    (name) => page.getByRole("region", { name, exact: true }),
+  );
+  await expect(opus!.getByText("src/parse.mjs")).toBeVisible();
+  await expect(sonnet!.getByText("src/parse.mjs")).toBeVisible();
+  const boxes = await Promise.all([opus!.boundingBox(), sonnet!.boundingBox()]);
+  expect(boxes[0]!.y).toBe(boxes[1]!.y);
+  expect(boxes[0]!.width).toBe(boxes[1]!.width);
+  const sides = page.getByRole("group", { name: "Setup to show" });
+  await expect(sides).toBeHidden();
+  await page.getByLabel("Second setup to compare").selectOption("GPT-6.3 Astra");
+  await expect(codex!).toBeVisible();
 
-  // Opened by itself, it does not ask for what would tell.
-  asked.length = 0;
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "Left", exact: true })).toBeVisible();
-  expect(asked.filter((key) => /matches\/[^/]+$|\/runs\//.test(key))).toEqual([]);
-  await page.keyboard.press("l");
-  await expect(page.getByRole("button", { name: "Left is better" })).toBeFocused();
-  expect(asked.filter((key) => key.startsWith("POST"))).toEqual([]);
-  await page.keyboard.press("Enter");
-  await expect(
-    page.getByRole("heading", { name: "Left: Sonnet 5.6 with a reviewer" }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Next pair" })).toBeVisible();
+  for (const width of [700, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await sides.getByRole("button", { name: "Opus 5.6" }).click();
+    await expect(codex!).toBeHidden();
+    await expect(opus!).toBeVisible();
+    await sides.getByRole("button", { name: "GPT-6.3 Astra" }).click();
+    await expect(codex!).toBeVisible();
+    await expect(opus!).toBeHidden();
+    await page.getByRole("button", { name: /^Run 2/ }).click();
+    await expect(codex!.getByText("Out of time, 9 of 16")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
 });
