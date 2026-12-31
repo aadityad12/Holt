@@ -11,7 +11,6 @@ import {
   type ArenaEstimateRequest,
   type ArenaEstimateResponse,
   type ArenaRecipeDto,
-  type ArenaResultsResponse,
   type ArenaSetupEstimateDto,
   type ArenaSetupRef,
   type ArenaTaskSummaryDto,
@@ -32,12 +31,12 @@ import {
   BackLink,
   DOLLARS_NOTE,
   ErrorText,
+  Fold,
   isActive,
   isStopping,
   Loading,
   refusalText,
   useAction,
-  useResults,
   type AuthProps,
 } from "./common.js";
 import { differenceOf } from "./difference.js";
@@ -129,24 +128,14 @@ export function linesOf(setups: readonly ArenaSetupEstimateDto[]): ArenaSetupEst
 }
 
 /** The share of each account's 5-hour limit, where every setup on it has earlier readings. */
-function planShares(
-  estimate: ArenaEstimateResponse,
-  results: ArenaResultsResponse | undefined,
-): { account: string; percent: number }[] {
-  const known = results?.groups.find(
-    (group) => group.task_id === estimate.task_id && group.task_version === estimate.task_version,
-  )?.setups;
-  const accounts = [...new Set(estimate.setups.map((setup) => setup.provider_account))];
+function planShares({ setups, repeats }: ArenaEstimateResponse) {
+  const accounts = [...new Set(setups.map((setup) => setup.provider_account))];
   return accounts.flatMap((account) => {
-    const shares = estimate.setups
+    const shares = setups
       .filter((setup) => setup.provider_account === account)
-      .map(
-        (setup) =>
-          known?.find((entry) => setupKey(entry) === setupKey(setup))?.limit_5h_percent.median ??
-          null,
-      );
+      .map((setup) => setup.limit_5h_percent_per_run);
     return shares.every((share) => share !== null)
-      ? [{ account, percent: shares.reduce((sum, share) => sum + share, 0) * estimate.repeats }]
+      ? [{ account, percent: shares.reduce((sum, share) => sum + share, 0) * repeats }]
       : [];
   });
 }
@@ -154,11 +143,9 @@ function planShares(
 function Estimate({
   estimate,
   isCurrent,
-  results,
 }: {
   estimate: ArenaEstimateResponse;
   isCurrent: boolean;
-  results: ArenaResultsResponse | undefined;
 }) {
   const { setups } = estimate;
   const names = setupNames(setups, null);
@@ -174,7 +161,7 @@ function Estimate({
   const time = times.some((entry) => entry === null)
     ? null
     : Math.max(...times.map((entry) => entry!));
-  const shares = planShares(estimate, results);
+  const shares = planShares(estimate);
   const unpriced = setups.filter((setup) => setup.estimated_cost_usd === null);
   return (
     <div aria-busy={!isCurrent} className="arena-estimate-body">
@@ -205,8 +192,7 @@ function Estimate({
       {lines.some((line) => line.length > 1) ? (
         <p className="arena-note">Shared account · runs take turns</p>
       ) : null}
-      <details className="arena-fold">
-        <summary>Estimate details</summary>
+      <Fold label="Estimate details">
         <div>
           <dl className="arena-facts">
             {setups.map((setup) => (
@@ -230,7 +216,7 @@ function Estimate({
           </dl>
           <p className="arena-note">Worked out from earlier runs of this task. {DOLLARS_NOTE}</p>
         </div>
-      </details>
+      </Fold>
     </div>
   );
 }
@@ -381,7 +367,6 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
     choose({ add: added.current, vary: "" });
   };
 
-  const { data: results } = useResults(onUnauthorized);
   const isTooMany = chosen.size > ARENA_MAX_SETUPS_PER_MATCH;
   const request: ArenaEstimateRequest | undefined =
     task === undefined || chosen.size === 0 || gone.length > 0 || isTooMany
@@ -411,10 +396,7 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
     run(
       () =>
         send({ ...request, estimate_hash: estimate.estimate_hash }, { onUnauthorized }).then(
-          (path) => {
-            matches.reload();
-            navigate(path);
-          },
+          (path) => navigate(path),
           (reason: unknown) => {
             const refusal = arenaRefusal(reason);
             if (refusal?.error !== "estimate_changed" || refusal.estimate === undefined)
@@ -541,13 +523,12 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
                     </label>
                   ))}
                 </div>
-                <details className="arena-fold">
-                  <summary>Why repeat?</summary>
+                <Fold label="Why repeat?">
                   <p>
                     The same setup does better on one run and worse on the next. Runs add up over
                     matches, so you can start with one.
                   </p>
-                </details>
+                </Fold>
               </fieldset>
             </div>
 
@@ -568,7 +549,7 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
               ) : estimate === undefined ? (
                 <Loading>Working out the cost…</Loading>
               ) : (
-                <Estimate estimate={estimate} isCurrent={isCurrent} results={results} />
+                <Estimate estimate={estimate} isCurrent={isCurrent} />
               )}
               {blocked.map((setup) => (
                 <div key={setupKey(setup)} className="arena-notice">

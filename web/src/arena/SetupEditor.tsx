@@ -10,7 +10,7 @@ import {
 } from "../api.js";
 import { relativeTime } from "../relative-time.js";
 import type { PageProps } from "./ArenaPage.js";
-import { BackLink, ErrorText, Unloaded, useAction, useLoad, useOrigin } from "./common.js";
+import { BackLink, ErrorText, Fold, Unloaded, useAction, useLoad, useOrigin } from "./common.js";
 import { changesBetween, differenceOf, freeName, idOf, variationName } from "./difference.js";
 import { TextField, useProblem } from "./fields.js";
 import { autoSetupName, modelLabel, withSetup, type Catalog } from "./format.js";
@@ -185,8 +185,7 @@ export function EditSetup(props: PageProps) {
           )
         }
       />
-      <details className="arena-fold arena-history">
-        <summary>Versions ({history.length})</summary>
+      <Fold label={`Versions (${history.length})`}>
         <ol className="arena-versions">
           {history.map((entry, index) => {
             const before = history[index + 1];
@@ -207,7 +206,7 @@ export function EditSetup(props: PageProps) {
             );
           })}
         </ol>
-      </details>
+      </Fold>
     </section>
   );
 }

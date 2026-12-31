@@ -8,13 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import {
-  ApiResponseError,
-  arenaRefusal,
-  fetchArenaMatch,
-  fetchArenaResults,
-  UnauthorizedError,
-} from "../api.js";
+import { ApiResponseError, arenaRefusal, fetchArenaMatch, UnauthorizedError } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 
 export interface AuthProps {
@@ -52,18 +46,21 @@ export interface Loaded<T> {
 }
 
 /**
- * Loads when `load` changes and on `reload`, and keeps asking while `active` says the answer
- * is still changing. A failed poll keeps the last answer and is tried again.
+ * Loads when `load` or `place` changes and on `reload`, and keeps asking while `active` says the
+ * answer is still changing. A failed poll keeps the last answer and is tried again. Where `place`
+ * is null, nobody looks at the answer: it is kept and not asked for.
  */
 export function useLoad<T>(
   load: (signal: AbortSignal) => Promise<T>,
   active: (data: T) => boolean = never,
+  place: string | null = "",
 ): Loaded<T> {
   const [state, setState] = useState<{ source: unknown; data?: T; failure?: unknown }>({
     source: load,
   });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (place === null) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,7 +87,7 @@ export function useLoad<T>(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [load, active, attempt]);
+  }, [load, active, place, attempt]);
   const reload = useCallback(() => setAttempt((count) => count + 1), []);
   const setData = useCallback((data: T) => setState({ source: load, data }), [load]);
   // An answer to an earlier question, such as another match, is not shown.
@@ -118,14 +115,6 @@ export function useMatch(id: string, onUnauthorized: () => void) {
     [id, onUnauthorized],
   );
   return useLoad(load, isActive);
-}
-
-export function useResults(onUnauthorized: () => void) {
-  const load = useCallback(
-    (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
-    [onUnauthorized],
-  );
-  return useLoad(load);
 }
 
 /**

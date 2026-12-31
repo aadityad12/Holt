@@ -2,7 +2,7 @@
 import type { ArenaRecipeDto } from "@holt/shared";
 import { useState } from "react";
 import { createArenaRecipe } from "../api.js";
-import { ArenaLink, ErrorText, useAction, type AuthProps } from "./common.js";
+import { ArenaLink, ErrorText, Segments, useAction, type AuthProps } from "./common.js";
 import { differenceOf, freeName, variationName } from "./difference.js";
 import { useProblem } from "./fields.js";
 import type { Catalog } from "./format.js";
@@ -17,8 +17,11 @@ import {
   type Draft,
 } from "./SetupFields.js";
 
-const PARTS = { skill: "Skill", prompt: "Extra instructions", model: "Model" } as const;
-type Part = keyof typeof PARTS;
+const PARTS = [
+  { id: "skill", text: "Skill" },
+  { id: "prompt", text: "Extra instructions" },
+  { id: "model", text: "Model" },
+] as const;
 
 interface VariationProps extends AuthProps {
   source: ArenaRecipeDto;
@@ -90,7 +93,7 @@ export function WithoutButtons(props: VariationProps) {
 
 export function VariationForm(props: VariationProps) {
   const { source, catalog } = props;
-  const [part, setPart] = useState<Part>("skill");
+  const [part, setPart] = useState<(typeof PARTS)[number]["id"]>("skill");
   const [draft, setDraft] = useState(() => {
     const own = draftOf(source, catalog.providers);
     return own.skills.length === 0 ? { ...own, skills: [newSkill()] } : own;
@@ -115,18 +118,7 @@ export function VariationForm(props: VariationProps) {
         else setPart("skill");
       }}
     >
-      <div className="arena-segments" role="group" aria-label="What to change">
-        {(Object.keys(PARTS) as Part[]).map((entry) => (
-          <button
-            key={entry}
-            type="button"
-            aria-pressed={entry === part}
-            onClick={() => setPart(entry)}
-          >
-            {PARTS[entry]}
-          </button>
-        ))}
-      </div>
+      <Segments label="What to change" options={PARTS} value={part} onPick={setPart} />
       <fieldset>
         {part === "skill" ? (
           <SkillList {...fields} problem={problem} />

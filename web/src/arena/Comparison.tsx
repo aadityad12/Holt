@@ -7,6 +7,7 @@ import {
 } from "@holt/shared";
 import type { Contender } from "./answer.js";
 import { ArenaLink, Segments, useQuery, type AuthProps } from "./common.js";
+import { SelectField } from "./fields.js";
 import { Evidence, runSentence, RunState, useEvidence, type Part } from "./evidence.js";
 import { formatDollars, formatDuration, runCost, runLabel } from "./format.js";
 
@@ -145,19 +146,19 @@ export function Comparison({
               {contenders.length < 3 && contender !== undefined ? (
                 <h3>{contender.name}</h3>
               ) : (
-                <label className="arena-field">
-                  <span className="visually-hidden">
-                    {index === 0 ? "First setup to compare" : "Second setup to compare"}
-                  </span>
-                  <select value={key} onChange={(event) => change({ [side]: event.target.value })}>
-                    {contender === undefined ? <option value={key}>Choose a setup</option> : null}
-                    {contenders.map((entry) => (
-                      <option key={entry.key} value={entry.key} disabled={entry.key === other}>
-                        {entry.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <SelectField
+                  label={index === 0 ? "First setup to compare" : "Second setup to compare"}
+                  isLabelHidden
+                  value={key}
+                  onChange={(value) => change({ [side]: value })}
+                >
+                  {contender === undefined ? <option value={key}>Choose a setup</option> : null}
+                  {contenders.map((entry) => (
+                    <option key={entry.key} value={entry.key} disabled={entry.key === other}>
+                      {entry.name}
+                    </option>
+                  ))}
+                </SelectField>
               )}
               {contender === undefined ? (
                 <p className="arena-quiet">This setup is not in this match.</p>

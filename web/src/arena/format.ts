@@ -36,9 +36,6 @@ export function formatDuration(ms: number): string {
   return seconds % 60 === 0 ? `${minutes} min` : `${minutes} min ${seconds % 60} s`;
 }
 
-export const orUnknown = (value: number | null, format: (value: number) => string): string =>
-  value === null ? "Unknown" : format(value);
-
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }

@@ -10,7 +10,7 @@ import { useCallback, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { createArenaTask, fetchProjects } from "../api.js";
 import type { PageProps } from "./ArenaPage.js";
-import { BackLink, ErrorText, useAction, useLoad, useOrigin } from "./common.js";
+import { BackLink, ErrorText, Fold, useAction, useLoad, useOrigin } from "./common.js";
 import {
   FileList,
   namelessFile,
@@ -260,8 +260,7 @@ export function NewTask({ catalog, updateCatalog, onUnauthorized }: PageProps) {
             </SelectField>
           </fieldset>
 
-          <details className="arena-fold">
-            <summary>Task details</summary>
+          <Fold label="Task details">
             <div className="arena-file">
               <TextField
                 label="Summary (optional)"
@@ -294,7 +293,7 @@ export function NewTask({ catalog, updateCatalog, onUnauthorized }: PageProps) {
                 </SelectField>
               </div>
             </div>
-          </details>
+          </Fold>
           <ErrorText>{error}</ErrorText>
           <div className="arena-actions">
             <button type="submit" className="btn-primary" disabled={busy}>

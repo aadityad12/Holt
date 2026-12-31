@@ -181,7 +181,11 @@ function taskSummaryOf(
  * minute is no part of it.
  */
 function computeEstimateHash(estimate: Omit<ArenaEstimateResponse, "estimate_hash">): string {
-  const setups = estimate.setups.map((setup) => ({ ...setup, unavailable_reason: null }));
+  const setups = estimate.setups.map((setup) => ({
+    ...setup,
+    limit_5h_percent_per_run: undefined,
+    unavailable_reason: null,
+  }));
   return createHash("sha256")
     .update("holt-arena-estimate-v2\0")
     .update(JSON.stringify({ ...estimate, setups }), "utf8")
@@ -549,6 +553,7 @@ export class ArenaService {
     recipes: readonly StoredRecipe[],
     repeats: number,
   ): ArenaEstimateResponse {
+    this.store.measureLimits(this.kindOf, this.now());
     const setups = recipes.map((recipe): ArenaSetupEstimateDto => {
       const runs = this.measuredRuns(task, recipe);
       const usages = [
@@ -576,6 +581,7 @@ export class ArenaService {
         tokens_per_run: tokensPerRun,
         cost_usd_per_run: cost === null ? null : roundUsd(cost),
         duration_ms_per_run: durationPerRun,
+        limit_5h_percent_per_run: medianOf(runs.map((run) => run.limit_5h_delta)),
         estimated_tokens: tokensPerRun === null ? null : tokensPerRun * repeats,
         estimated_cost_usd: cost === null ? null : roundUsd(cost * repeats),
         estimated_duration_ms: durationPerRun === null ? null : durationPerRun * repeats,

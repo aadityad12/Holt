@@ -6,9 +6,9 @@ import type {
   ArenaTaskVersionResultsDto,
   ArenaWaitingMatchDto,
 } from "@holt/shared";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
-import { removeWaitingArenaMatch } from "../api.js";
+import { fetchArenaResults, removeWaitingArenaMatch } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 import { relativeTime } from "../relative-time.js";
 import {
@@ -32,11 +32,12 @@ import {
   refusalText,
   StaleNotice,
   useAction,
+  useLoad,
   useMatch,
   useQuery,
-  useResults,
   type AuthProps,
 } from "./common.js";
+import { SelectField } from "./fields.js";
 import {
   DELETED_TASK,
   formatRate,
@@ -249,7 +250,7 @@ function viewsOf(
   };
 }
 
-export function AnswerBlock({ answer: { lead, label }, id }: { answer: Answer; id: string }) {
+function AnswerBlock({ answer: { lead, label }, id }: { answer: Answer; id: string }) {
   return (
     <div className="arena-answer">
       <h2 id={id}>{lead}</h2>
@@ -382,22 +383,20 @@ function Results({
     <>
       <section className="arena-results" aria-labelledby="arena-answer">
         <div className="arena-filter">
-          <label className="arena-field">
-            <span>Results for</span>
-            <select
-              value={view.id}
-              onChange={(event) => change({ show: event.target.value, matches: undefined })}
-            >
-              {kinds.length === 0 ? (
-                options(listed)
-              ) : (
-                <>
-                  <optgroup label="Tasks">{options(listed)}</optgroup>
-                  <optgroup label="Task types">{options(kinds)}</optgroup>
-                </>
-              )}
-            </select>
-          </label>
+          <SelectField
+            label="Results for"
+            value={view.id}
+            onChange={(show) => change({ show, matches: undefined })}
+          >
+            {kinds.length === 0 ? (
+              options(listed)
+            ) : (
+              <>
+                <optgroup label="Tasks">{options(listed)}</optgroup>
+                <optgroup label="Task types">{options(kinds)}</optgroup>
+              </>
+            )}
+          </SelectField>
           {view.taskIds.length === 1 && catalog.tasks?.some(({ id }) => id === view.taskIds[0]) ? (
             <ArenaLink to={`/arena/tasks/${view.taskIds[0]}`}>See the task</ArenaLink>
           ) : null}
@@ -467,7 +466,11 @@ export function ResultsPage({ catalog, matches: list, onUnauthorized }: PageProp
   const matches = list.data?.matches;
   // Results change only when another run has ended.
   const done = matches?.reduce((sum, match) => sum + match.completed_runs, 0);
-  const results = useResults(onUnauthorized);
+  const load = useCallback(
+    (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
+    [onUnauthorized],
+  );
+  const results = useLoad(load);
   const { reload } = results;
   const [seen, setSeen] = useState(done);
   if (seen !== done) {

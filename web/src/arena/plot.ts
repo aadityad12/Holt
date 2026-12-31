@@ -9,13 +9,13 @@ export interface PlotPoint {
   y: number;
 }
 
-export interface Placed extends PlotPoint {
+interface Placed extends PlotPoint {
   cx: number;
   cy: number;
   label: { text: string; x: number; y: number; anchor: "start" | "end"; leader: boolean };
 }
 
-export interface Box {
+interface Box {
   left: number;
   right: number;
   top: number;

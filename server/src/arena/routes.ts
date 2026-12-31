@@ -17,7 +17,6 @@ import {
   arenaRecipeMutationResponseSchema,
   arenaRecipesResponseSchema,
   arenaResultsResponseSchema,
-  arenaRunEvidenceSchema,
   arenaTaskDetailResponseSchema,
   arenaTasksResponseSchema,
 } from "@holt/shared";
@@ -202,7 +201,7 @@ export function registerArenaApi(api: FastifyInstance, options: ArenaRouteOption
   api.get<ById>("/arena/runs/:id/evidence", { onRequest }, async (request, reply) => {
     const evidence = service.evidence(request.params.id);
     if (evidence === undefined) return reply.code(404).send({ error: "evidence_not_found" });
-    return arenaRunEvidenceSchema.parse(evidence);
+    return evidence;
   });
 
   api.get<{ Querystring: { task_id?: string; task_version?: string } }>(

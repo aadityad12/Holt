@@ -594,6 +594,7 @@ export function estimate(
       tokens_per_run: per(typical.cost * 409_000),
       cost_usd_per_run: per(typical.cost),
       duration_ms_per_run: per(typical.minutes * 60_000),
+      limit_5h_percent_per_run: isKnown ? typical.share : null,
       estimated_tokens: per(typical.cost * 409_000 * repeats),
       estimated_cost_usd: per(typical.cost * repeats),
       estimated_duration_ms: per(typical.minutes * 60_000 * repeats),

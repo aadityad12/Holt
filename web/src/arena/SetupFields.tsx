@@ -2,6 +2,7 @@
 import type { ArenaRecipeDto, ChatEffort, ChatModelOption } from "@holt/shared";
 import type { ArenaRecipeInput } from "../api.js";
 import { formatEffortLabel } from "../components/ModelPicker.js";
+import { Fold } from "./common.js";
 import { skillsOf, type SkillDraft } from "./difference.js";
 import {
   counted,
@@ -322,8 +323,7 @@ export function HelperList({
   const group = groupsOf(providers).find(({ provider }) => provider === account);
   if (group?.tool !== "claude") return null;
   return (
-    <details className="arena-fold">
-      <summary>{counted("Helpers", helpers)}</summary>
+    <Fold label={counted("Helpers", helpers)}>
       <div className="arena-file">
         <p className="arena-note">Other models this one can hand parts of the work to.</p>
         {helpers.map((helper, index) => {
@@ -401,6 +401,6 @@ export function HelperList({
           Add helper
         </button>
       </div>
-    </details>
+    </Fold>
   );
 }

@@ -1,6 +1,6 @@
 /** The fields Arena's forms are made of, and which one keeps a form from being saved. */
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { ErrorText } from "./common.js";
+import { ErrorText, Fold } from "./common.js";
 
 export interface Problem {
   field: string;
@@ -62,18 +62,21 @@ export function TextField({
 
 export function SelectField({
   label,
+  isLabelHidden = false,
   value,
   onChange,
   children,
 }: {
   label: string;
+  /** Said to a screen reader only, where the page around the field shows what it is. */
+  isLabelHidden?: boolean;
   value: string | number;
   onChange: (value: string) => void;
   children: ReactNode;
 }) {
   return (
     <label className="arena-field">
-      <span>{label}</span>
+      <span className={isLabelHidden ? "visually-hidden" : undefined}>{label}</span>
       <select value={value} onChange={(event) => onChange(event.target.value)}>
         {children}
       </select>
@@ -114,8 +117,7 @@ export function FileList({
   problem: Problem | undefined;
 }) {
   return (
-    <details className="arena-fold">
-      <summary>{counted(label, files)}</summary>
+    <Fold label={counted(label, files)}>
       <div className="arena-file">
         {note === undefined ? null : <p className="arena-note">{note}</p>}
         {files.map((file, index) => (
@@ -154,7 +156,7 @@ export function FileList({
           Add file
         </button>
       </div>
-    </details>
+    </Fold>
   );
 }
 

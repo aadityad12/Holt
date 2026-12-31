@@ -288,9 +288,9 @@ check results and limit readings, and no text.
 
 ### Estimate confirmation
 
-Before starting a match, call `POST /api/arena/estimate`. An estimate is the median of the earlier measured runs of exactly this task version and recipe version. `sample_count` says how many there are. The cost is the median of those with a known cost, `cost_sample_count` of them. With none it is `unknown`, never a guess. It also asks each tool of the match once whether it is ready, side by side, and says what is wrong as `unavailable_reason`.
+Before starting a match, call `POST /api/arena/estimate`. An estimate is the median of the earlier measured runs of exactly this task version and recipe version. `sample_count` says how many there are. The cost is the median of those with a known cost, `cost_sample_count` of them. With none it is `unknown`, never a guess. `limit_5h_percent_per_run` is the median share of the 5-hour limit, null when no run has one. It also asks each tool of the match once whether it is ready, side by side, and says what is wrong as `unavailable_reason`.
 
-The response includes an `estimate_hash` over the versions, the repeats and the numbers; whether a tool is ready is no part of it. `POST /api/arena/matches` must echo it. If the task version or the earlier runs changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
+The response includes an `estimate_hash` over the versions, the repeats and the numbers; that share and whether a tool is ready are no part of it. `POST /api/arena/matches` must echo it. If the task version or the earlier runs changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
 
 ### Waiting for left over quota
 

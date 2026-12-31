@@ -10,7 +10,8 @@
   overflow-wrap: anywhere;
 }
 
-.arena-page :is(p, h2, h3, dl, dd, figure, fieldset) {
+.arena-page :is(p, h2, h3, dl, dd, figure, fieldset),
+:is(.arena-head, .arena-stack > div) > .page-title {
   margin: 0;
 }
 
@@ -47,11 +48,14 @@
 
 /* Secondary text. It takes its own line under a name. */
 .arena-note,
-.arena-quiet {
+.arena-quiet,
+.arena-lead,
+.arena-meta {
   color: var(--muted);
 }
 
-.arena-note {
+.arena-note,
+.arena-meta {
   font-size: var(--text-sm);
   font-weight: 400;
 }
@@ -65,10 +69,6 @@
   max-width: 44rem;
 }
 
-.arena-lead {
-  color: var(--muted);
-}
-
 .arena-head {
   display: flex;
   flex-wrap: wrap;
@@ -77,21 +77,8 @@
   gap: 0.5rem 1rem;
 }
 
-.arena-head .page-title {
-  margin: 0;
-}
-
-.arena-stack > div > .page-title {
-  margin: 0;
-}
-
 .arena-page > .arena-head {
   margin-bottom: 0.75rem;
-}
-
-.arena-meta {
-  color: var(--muted);
-  font-size: var(--text-sm);
 }
 
 .arena-section-title {
@@ -99,7 +86,8 @@
   font-weight: 650;
 }
 
-.arena-stack > section:not(.arena-results) {
+.arena-stack > section:not(.arena-results),
+.arena-sides > section {
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
@@ -284,18 +272,15 @@
   color: var(--muted);
 }
 
-.arena-folds {
+.arena-folds,
+.arena-usage {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
 }
 
-.arena-fold > .arena-facts {
+:is(.arena-fold, .arena-usage) > .arena-facts {
   max-width: 30rem;
-}
-
-.arena-form .arena-fold {
-  width: 100%;
 }
 
 /* The chart. Its points are the only colour in it. */
@@ -456,10 +441,7 @@
 }
 
 .arena-table--tasks td,
-.arena-table .arena-row-actions {
-  white-space: nowrap;
-}
-
+.arena-row-actions,
 .arena-when {
   white-space: nowrap;
 }
@@ -507,9 +489,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.125rem 1.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
 .arena-broken {
@@ -522,6 +501,8 @@ th > .arena-broken {
   font-size: var(--text-sm);
 }
 
+.arena-active,
+.arena-inline,
 .arena-versions,
 .arena-timeline,
 .arena-cases,
@@ -585,6 +566,7 @@ th > .arena-broken {
 }
 
 .arena-code,
+.arena-field .arena-code,
 .arena-files {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -628,7 +610,7 @@ th > .arena-broken {
   font-weight: 650;
 }
 
-.arena-form :is(.arena-choices, .arena-pair, .arena-item, .arena-picker) {
+.arena-form :is(.arena-fold, .arena-choices, .arena-pair, .arena-item, .arena-file) {
   width: 100%;
 }
 
@@ -678,11 +660,6 @@ th > .arena-broken {
   resize: vertical;
 }
 
-.arena-field .arena-code {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-}
-
 .arena-pair {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
@@ -696,10 +673,6 @@ th > .arena-broken {
   flex-direction: column;
   align-items: flex-start;
   gap: 0.875rem;
-}
-
-.arena-file {
-  width: 100%;
 }
 
 .arena-item {
@@ -809,7 +782,8 @@ th > .arena-broken {
   border-radius: var(--radius-m);
 }
 
-.arena-estimate h2 {
+.arena-estimate h2,
+.arena-sides h3 {
   font-size: 1rem;
 }
 
@@ -862,12 +836,6 @@ th > .arena-broken {
 }
 
 /* A match: who works now, then two setups beside each other. */
-.arena-active {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 .arena-answer > .btn-secondary {
   margin-top: 0.5rem;
 }
@@ -929,17 +897,6 @@ th > .arena-broken {
   grid-auto-flow: column;
   align-items: start;
   gap: 1.25rem;
-}
-
-.arena-sides > section {
-  display: flex;
-  flex-direction: column;
-  gap: 0.625rem;
-  min-width: 0;
-}
-
-.arena-sides h3 {
-  font-size: 1rem;
 }
 
 .arena-work-line > a {
@@ -1154,16 +1111,6 @@ th > .arena-broken {
   font-weight: 600;
 }
 
-.arena-usage {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.arena-usage > .arena-facts {
-  max-width: 30rem;
-}
-
 .arena-versions > li {
   display: grid;
   grid-template-columns: 6rem 8rem minmax(0, 1fr);
@@ -1172,7 +1119,8 @@ th > .arena-broken {
   border-top: 1px solid var(--line);
 }
 
-.arena-history {
+/* The versions of a setup. */
+.arena-form + .arena-fold {
   max-width: 46rem;
   margin-top: 1.75rem;
 }

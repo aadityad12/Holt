@@ -522,8 +522,14 @@ describe("percent of plan", () => {
     const { id } = await play(t.h, ["setup-a"]);
     const limit = () => t.h.service.getMatch(id)!.runs[0]!.limit_5h;
     expect(limit()).toMatchObject({ delta_percent: null, blank_reason: "missing_after_reading" });
+    const unread = await estimateOf(t.h, ["setup-a"]);
+    expect(unread.estimate.setups[0]!.limit_5h_percent_per_run).toBeNull();
     t.pass(2 * MINUTE);
     t.read(15);
+    // A reading that comes between an estimate and its Start does not stand in the way.
+    const { estimate } = await estimateOf(t.h, ["setup-a"]);
+    expect(estimate.setups[0]!.limit_5h_percent_per_run).toBe(5);
+    expect(estimate.estimate_hash).toBe(unread.estimate.estimate_hash);
     expect(limit()).toEqual({
       before_percent: 10,
       after_percent: 15,
