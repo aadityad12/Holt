@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "s-semver-range",
-  "title": "SemVer 2.0.0 parser, comparator, and range matcher CLI",
-  "summary": "Parse and compare version numbers and test them against ranges, with a command line.",
+  "title": "SemVer range matcher",
+  "summary": "Parse and compare SemVer 2.0.0 versions, match them against ranges, and pick the best match from a command line.",
   "tier": "S",
   "kind": "bulk-implementation",
   "time_limit_seconds": 300,
@@ -10,5 +10,5 @@
   "instructions": "instructions.md",
   "hidden_tests": "hidden-tests",
   "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
-  "cases": 6
+  "cases": 16
 }

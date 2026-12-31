@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "m-review-fileshare",
+  "title": "File-sharing service code review",
+  "summary": "Review a pull request diff for a file-sharing service and report real security and correctness defects in review.json.",
+  "tier": "M",
+  "kind": "code-review",
+  "time_limit_seconds": 900,
+  "starting_point": "starting-point",
+  "instructions": "instructions.md",
+  "hidden_tests": "hidden-tests",
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 12
+}

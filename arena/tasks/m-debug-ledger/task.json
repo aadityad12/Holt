@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "m-debug-ledger",
+  "title": "Expense ledger bug fixes",
+  "summary": "Fix reported bugs in a multi-currency expense ledger without breaking existing behavior.",
+  "tier": "M",
+  "kind": "debugging",
+  "time_limit_seconds": 900,
+  "starting_point": "starting-point",
+  "instructions": "instructions.md",
+  "hidden_tests": "hidden-tests",
+  "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
+  "cases": 16
+}

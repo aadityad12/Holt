@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "s-env-template",
-  "title": "Env file parser and schema validator CLI",
-  "summary": "Read .env files, check them against a schema with types, and report the problems from a command line.",
+  "title": "Env file parser and validator",
+  "summary": "Read .env files, check them against a schema with types, and report problems from a command line.",
   "tier": "S",
   "kind": "bulk-implementation",
   "time_limit_seconds": 300,
@@ -10,5 +10,5 @@
   "instructions": "instructions.md",
   "hidden_tests": "hidden-tests",
   "check_command": ["node", "--test", "--test-reporter=tap", "test/hidden/check.test.mjs"],
-  "cases": 5
+  "cases": 16
 }

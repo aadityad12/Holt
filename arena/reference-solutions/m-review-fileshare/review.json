@@ -1,0 +1,60 @@
+{
+  "findings": [
+    {
+      "file": "src/auth.mjs",
+      "line": 51,
+      "severity": "high",
+      "category": "security",
+      "summary": "authenticate checks record.revoked && record.expiresAt <= now instead of ||, so revoked tokens remain valid until expiry and expired tokens remain valid unless revoked."
+    },
+    {
+      "file": "src/storage.mjs",
+      "line": 31,
+      "severity": "high",
+      "category": "security",
+      "summary": "resolveUserPath checks target.startsWith(absRoot) without a trailing path separator, allowing path traversal into sibling directories sharing the root prefix."
+    },
+    {
+      "file": "src/storage.mjs",
+      "line": 42,
+      "severity": "medium",
+      "category": "correctness",
+      "summary": "put computes byteSize using string.length instead of UTF-8 Buffer.byteLength and adds to usedBytes without subtracting the previous file size on overwrite, causing quota accounting drift."
+    },
+    {
+      "file": "src/export.mjs",
+      "line": 12,
+      "severity": "high",
+      "category": "security",
+      "summary": "exportBundle interpolates untrusted entryName into an execSync shell command string, enabling arbitrary OS command injection."
+    },
+    {
+      "file": "src/listing.mjs",
+      "line": 30,
+      "severity": "medium",
+      "category": "correctness",
+      "summary": "listFiles computes offset as page * pageSize for 1-based page numbers, skipping the entire first page of results instead of using (page - 1) * pageSize."
+    },
+    {
+      "file": "src/shares.mjs",
+      "line": 32,
+      "severity": "medium",
+      "category": "correctness",
+      "summary": "consume checks record.downloads > record.maxDownloads instead of >=, allowing one extra download past maxDownloads."
+    },
+    {
+      "file": "src/http.mjs",
+      "line": 35,
+      "severity": "high",
+      "category": "security",
+      "summary": "renderDirectoryPage interpolates title and file names directly into HTML without escaping, enabling stored XSS / HTML injection."
+    },
+    {
+      "file": "src/http.mjs",
+      "line": 59,
+      "severity": "medium",
+      "category": "correctness",
+      "summary": "sendFileDownload slices buf.subarray(start, end) instead of (start, end + 1), omitting the inclusive end byte and sending a mismatched Content-Length for HTTP Range responses."
+    }
+  ]
+}

@@ -183,13 +183,18 @@ For each printed session ID, drop the `holt-` prefix and read the usage counters
 
 Starter tasks live in `arena/tasks/`, with matching reference solutions stored separately in `arena/reference-solutions/<id>/` (outside `starting-point/` and never copied into run workspaces). Each starter task is a self-contained Node 22 ESM project using only the built-in test runner (`node --test`), with no `npm install` and no network access.
 
-| ID               | Tier | Kind                  | Summary                                                                                        |
-| ---------------- | ---- | --------------------- | ---------------------------------------------------------------------------------------------- |
-| `s-env-template` | S    | `bulk-implementation` | `.env` file parser, typed schema validator, and CLI                                            |
-| `s-semver-range` | S    | `bulk-implementation` | Strict SemVer 2.0.0 parser, comparator, range matcher, and CLI                                 |
-| `s-log-rollup`   | S    | `bulk-implementation` | JSONL request-log filter, percentile rollup aggregator, Markdown formatter, and CLI            |
-| `m-task-dag`     | M    | `bulk-implementation` | Multi-module task DAG validator, wave planner, critical path, concurrent scheduler, and CLI    |
-| `m-mini-kv`      | M    | `bulk-implementation` | Append-only WAL key-value store with checksums, TTL, atomic snapshots, crash recovery, and CLI |
+| ID                    | Tier | Kind                  | Cases | Summary                                                                                                  |
+| --------------------- | ---- | --------------------- | ----: | -------------------------------------------------------------------------------------------------------- |
+| `s-env-template`      | S    | `bulk-implementation` |    16 | Read .env files, check them against a schema with types, and report problems from a command line.        |
+| `s-semver-range`      | S    | `bulk-implementation` |    16 | Parse and compare SemVer 2.0.0 versions, match them against ranges, and pick the best match from a CLI.  |
+| `s-log-rollup`        | S    | `bulk-implementation` |    14 | Turn a JSONL request log into per-route counts, error rates, and percentiles as JSON or Markdown.        |
+| `s-tests-cron`        | S    | `test-writing`        |    14 | Write a thorough Node test suite for a cron expression parser and next-run calculator.                   |
+| `m-task-dag`          | M    | `bulk-implementation` |    17 | Validate a task dependency graph, plan parallel waves and the critical path, and run tasks concurrently. |
+| `m-mini-kv`           | M    | `bulk-implementation` |    17 | Build an embedded key-value store with checksummed WAL logs, TTL expiry, atomic snapshots, and recovery. |
+| `m-debug-ledger`      | M    | `debugging`           |    16 | Fix reported bugs in a multi-currency expense ledger without breaking existing behavior.                 |
+| `m-refactor-pipeline` | M    | `refactor`            |    15 | Split a monolithic markdown-and-template processor into composable stages with isolated state.           |
+| `m-review-fileshare`  | M    | `code-review`         |    12 | Review a pull request diff for a file-sharing service and report real defects in `review.json`.          |
+| `l-issue-tracker`     | L    | `bulk-implementation` |    38 | Build an issue tracker with persistent storage, a query language, import/export, an HTTP API, and a CLI. |
 
 ## Writing a new task
 
