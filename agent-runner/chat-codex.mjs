@@ -216,7 +216,7 @@ export function requirementsProblem(requirements, hooks, hookCommand) {
 /**
  * One codex app server for a chat.
  * @param {any} config
- * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void; codexTurn: Record<string, any> } }} host
+ * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void; codexTurn: Record<string, any>; refusal: (why: string) => string } }} host
  * @param {{ guard?: string; hookCommand?: string }} [paths] Tests only.
  */
 export function createCodexDriver(config, host, paths = {}) {
@@ -620,7 +620,10 @@ export function createCodexDriver(config, host, paths = {}) {
         const id = `guard-${randomUUID()}`;
         emit({ type: "tool_use", id, name: "Holt guard", input_summary: request.input_summary });
         emit({ type: "tool_result", id, ok: false, output_summary: verdict.why });
-        steer(`Holt's guard blocked that, so it was not run: ${verdict.why}`);
+        steer(
+          host.arena?.refusal(verdict.why) ??
+            `Holt's guard blocked that, so it was not run: ${verdict.why}`,
+        );
         return;
       }
     }

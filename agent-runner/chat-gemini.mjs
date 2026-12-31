@@ -192,8 +192,6 @@ export function createGeminiDriver(config, host, paths = {}) {
   const activeTools = new Map();
   const early = [];
   const runNonce = randomUUID().slice(0, 8);
-  /** Whether an Arena run's agent was told that nobody approves: once is enough. */
-  let told = false;
   let child;
   let tail = () => "";
   let nextId = 0;
@@ -555,10 +553,6 @@ export function createGeminiDriver(config, host, paths = {}) {
           input_summary: info.request.input_summary,
         });
         emit({ type: "tool_result", id, ok: false, output_summary: verdict.why });
-        if (host.arena !== undefined && !told) {
-          active.denyNotes.push(`Holt's guard blocked that, so it was not run: ${verdict.why}`);
-          told = true;
-        }
         return;
       }
     }
@@ -602,7 +596,9 @@ export function createGeminiDriver(config, host, paths = {}) {
           ? pathsReason(info.request.tool)
           : info.kind === "command"
             ? askReason(info.command, cwd, info.cmdCwd)
-            : "Holt does not know this tool";
+            : info.kind === "web"
+              ? callReason("WebSearch", {}, cwd)
+              : "Holt does not know this tool";
     const full = why === undefined;
     const edit =
       full &&
@@ -909,10 +905,9 @@ export function createGeminiDriver(config, host, paths = {}) {
         /^(?:Nobody answered this request in time|This chat is Read only|Denied by the owner|Approval timed out|Too many requests are waiting for approval|Holt (?:could not record|has closed))/.test(
           note,
         );
-      if (msg.allow !== true && !isSystemRefusal && turn !== undefined && !told) {
-        turn.denyNotes.push(note);
-        told = host.arena !== undefined;
-      }
+      // In Arena nobody writes a note, and one more prompt after the agent ended is another task.
+      if (msg.allow !== true && !isSystemRefusal && host.arena === undefined)
+        turn?.denyNotes.push(note);
       replyPermission(
         request.rpcId,
         msg.allow === true ? request.allowOnceId : request.rejectOnceId,

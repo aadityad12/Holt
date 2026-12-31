@@ -267,10 +267,18 @@ describe("the codex driver", () => {
         .map(({ type, name, input_summary: text }) => [type, name, text]);
     };
     const chat = await asked();
+    const refusal = vi.fn(() => "Not that.");
     expect(chat.filter(([type]) => type === "permission_request").length).toBeGreaterThan(3);
     expect(
-      await asked({ answer: "", questions: vi.fn(), stopped: vi.fn(), codexTurn: CODEX_TURN }),
+      await asked({
+        answer: "",
+        questions: vi.fn(),
+        stopped: vi.fn(),
+        codexTurn: CODEX_TURN,
+        refusal,
+      }),
     ).toEqual(chat);
+    expect(refusal).toHaveBeenCalledOnce();
   });
 
   it.each([

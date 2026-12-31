@@ -160,6 +160,14 @@ export function classifyToolCall(toolCall, cwd) {
       request: { tool: "TodoWrite", input_summary: cap(plain(input)) },
     };
 
+  if (rawName === "search_web" && paths.length === 0 && Object.keys(input).join() === "query")
+    return {
+      kind: /** @type {const} */ ("web"),
+      paths,
+      events: [{ tool_name: "WebSearch", tool_input: input, cwd }],
+      request: { tool: "WebSearch", input_summary: cap(plain(input)) },
+    };
+
   return {
     kind: /** @type {const} */ ("other"),
     paths,

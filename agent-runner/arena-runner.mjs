@@ -6,9 +6,11 @@ import { createCodexDriver } from "./chat-codex.mjs";
 import { createGeminiDriver } from "./chat-gemini.mjs";
 
 const ANSWER = "Use your best judgment and continue with the task as written.";
+/** What the guard adds for a chat. An agent that believes it here waits for nobody. */
+const OWNER_ONLY = /\. Ask the owner to do this; the agent may not\.$/;
 /** What the agent is told, whichever it is, so that it can go on in another way. */
 const refusal = (why) =>
-  `Nobody is here to approve this, so it was not done: ${why}. Go on with the task in another way.`;
+  `This was not done: ${why.replace(OWNER_ONLY, "")}. Nobody is here to approve it. Go on with the task in a way that is allowed.`;
 /**
  * Codex cannot start its sandbox inside Arena's, which stands in for it. It then asks about every
  * command (`untrusted`), so what may run is still decided by its driver. The requirements of chats
@@ -84,6 +86,7 @@ export async function runArena(request, cli = CLI) {
     arena: {
       answer: ANSWER,
       codexTurn: CODEX_TURN,
+      refusal,
       questions: (count) => {
         for (let i = 0; i < count; i += 1) say("question");
       },
