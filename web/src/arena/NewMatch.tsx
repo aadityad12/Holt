@@ -557,7 +557,7 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
               {isTooMany ? (
                 <p>Choose at most {ARENA_MAX_SETUPS_PER_MATCH} setups for one match.</p>
               ) : request === undefined ? (
-                <p>Choose a task and the setups to compare.</p>
+                <p>Choose {task === undefined ? "a task" : "the setups"} to compare.</p>
               ) : failure !== undefined ? (
                 <>
                   <ErrorText>{refusalText(failure, "Unable to work out the cost.")}</ErrorText>
