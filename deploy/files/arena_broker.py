@@ -47,6 +47,33 @@ SIGN_INS = {
     "codex": (".codex", ("auth.json", "auth.lock")),
     "gemini": (".gemini/antigravity-cli", ("antigravity-oauth-token", "antigravity-oauth-token-unified")),
 }
+# What else a later chat reads there and does what it says, or runs. The names are those that the
+# CLIs of provision.sh open or have in their code; "/" marks a folder. Codex's .env and
+# environments.toml are not here: a chat refuses to start when they exist (chat-codex.mjs).
+STEERING = {
+    "claude": """
+        agent-memory/ agents/ backups/ cache/ ccr/ chrome/ commands/ cowork_plugins/ daemon/ dev-mods/
+        file-history/ hooks/ ide/ jobs/ local/ mcp-discovery-cache/ mcp-skill-archives/ memory/
+        output-styles/ plans/ plugins/ projects/ remote/ remote-control/ routines/ rules/ seed-admin/
+        session-env/ sessions/ shell-snapshots/ skills/ state/ tasks/ teams/ workflows/
+        .config.json CLAUDE.md daemon.json keybindings.json launch.json loop.md policy-limits.json
+        policy-limits.json.stamp.json remote-settings-consent.json remote-settings-helper-consent
+        remote-settings.json scheduled_tasks.json settings.json settings.local.json
+    """.split(),
+    "codex": [
+        *"""
+        .claude-plugin/ .codex-plugin/ .cursor-plugin/ .tmp/ agents/ app-server-control/
+        app-server-daemon/ archived_sessions/ cache/ memories/ memories_extensions/ packages/ plugins/
+        rules/ sessions/ shell_snapshots/ skills/ tmp/
+        .credentials.json AGENTS.md AGENTS.override.md cloud-config-bundle-cache.json config.toml
+        hooks.json models_cache.json
+        """.split(),
+        # SQLite takes over what it finds in the two files beside a database.
+        *(f"{name}.sqlite{end}" for end in ("", "-journal", "-wal") for name in (
+            "goals_1", "memories_1", "memories_v2_1", "queue_1", "state_5", "thread_history_1"
+        )),
+    ],
+}
 # Run in every sandbox by check_sandbox: nothing but itself in /proc, no tasks in sight, what
 # holds the tool in place, and a sign-in that the tool can renew.
 PROBE = """
@@ -198,16 +225,38 @@ def check_request(msg):
     return [f"/usr/bin/{argv[0]}", *argv[1:]], msg["seconds"], msg["hidden"], msg["network"]
 
 
+def fill(tool):
+    """Makes what is missing of STEERING, with nothing in it: only what is there can be covered."""
+    with contextlib.ExitStack() as stack:
+        parent = os.open(LOGIN_HOME / SIGN_INS[tool][0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, parent)
+        for entry in STEERING[tool]:
+            name = entry.rstrip("/")
+            with contextlib.suppress(FileExistsError):
+                if name != entry:
+                    os.mkdir(name, 0o700, dir_fd=parent)
+                    continue
+                # Claude Code passes over an empty .config.json only when nobody may write it.
+                mode = 0o400 if name == ".config.json" else 0o600
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=parent)
+                with os.fdopen(fd, "w") as handle:
+                    handle.write("{}" if name.endswith(".json") and mode == 0o600 else "")
+            if stat.S_ISLNK(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+                raise ValueError(f"{name} of {tool} is a link, which a run could replace")
+
+
 def sign_in(tool):
     """bwrap's arguments that give a run the live sign-in of its tool. The tool renews it there, as
     in a chat, so it gets the folder; whatever else is in that is covered."""
     folder, own = SIGN_INS[tool]
+    live = LOGIN_HOME / folder
     args = []
-    if not (LOGIN_HOME / folder).is_dir():
+    if live.is_symlink() or not live.is_dir():
         return args
     if tool != "gemini":
-        args += ["--bind", str(LOGIN_HOME / folder), LOGIN]
-    for entry in os.scandir(LOGIN_HOME / folder):
+        fill(tool)
+        args += ["--bind", str(live), LOGIN]
+    for entry in os.scandir(live):
         path = f"{LOGIN}/{entry.name}"
         if tool == "gemini":
             # It renews in memory, and needs only to read.
@@ -225,13 +274,16 @@ def sign_in(tool):
 
 def tidy(tool):
     """bwrap makes the file it is to cover when that has gone since it was listed: an empty one
-    that nobody may write, which could stop a chat."""
+    that nobody may write, which could stop a chat. Removing it also ends its cover."""
     folder, own = SIGN_INS[tool]
     for path in (LOGIN_HOME / folder).glob("*"):
         with contextlib.suppress(FileNotFoundError):
             info = path.lstat()
             if info.st_mode == stat.S_IFREG | 0o444 and info.st_size == 0 and not path.name.startswith(own):
-                path.unlink()
+                if path.name in STEERING.get(tool, ()):
+                    path.chmod(0o600)
+                else:
+                    path.unlink()
 
 
 def read_tokens(tool):
@@ -821,9 +873,13 @@ def run_workspace(conn, session, folder, base, msg):
     payload["helpers"] = bool(msg["helpers"])
     payload["session_id"] = session
     story = Story()
+    is_up = False
 
     def heard(data):
-        tidy(tool)
+        nonlocal is_up
+        if not is_up:
+            tidy(tool)
+        is_up = True
         story(data)
 
     try:
@@ -893,7 +949,11 @@ def check_sandbox(names=(*TOOLS, "grading")):
             path.mkdir()
         for name in names:
             tool = {} if name == "grading" else {"home": home, "logs": logs, "tool": name}
-            args, program = sandbox(workspace, [NODE, "-e", PROBE, name], **tool)
+            try:
+                args, program = sandbox(workspace, [NODE, "-e", PROBE, name], **tool)
+            except (OSError, ValueError) as error:
+                print(f"the {name} sandbox failed: {error}", file=sys.stderr, flush=True)
+                return False
             result = subprocess.run(
                 [*args, "--", *program], env={}, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10, check=False,

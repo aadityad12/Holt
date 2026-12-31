@@ -145,6 +145,7 @@ export async function runArena(request, cli = CLI) {
 
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   let ok = false;
+  say("started");
   try {
     ok = await runArena(JSON.parse(readFileSync(0, "utf8")));
   } catch (error) {

@@ -146,6 +146,8 @@ Holt stages the deterministic starting point and sends the recipe through `agent
 
 **The sign-in.** A run uses the same sign-in as chats, and the tool renews it itself as it does there. For Claude Code and Codex the broker mounts the live `~/.claude` or `~/.codex` of `agent` at `/login`, writable, and covers everything that is in it when the run starts, except the sign-in and its locks. The tool finds it through `CLAUDE_SECURESTORAGE_CONFIG_DIR`, or through links in its own `~/.codex`. For Gemini, which renews in memory, only the sign-in files in `~/.gemini/antigravity-cli` are mounted, read-only. A run gets the sign-in of its own tool only. An agent can read it, send it away or damage it; see the [threat model](threat-model.md). Holt's own Gemini hook file is mounted read-only, as it is for chats.
 
+Before each run and each check of whether a tool can start, the broker makes the files and folders in it that could steer a later chat and are missing (`STEERING` in `deploy/files/arena_broker.py`): an empty folder, `{}`, or an empty file. You will therefore see an empty `CLAUDE.md` or `config.toml` there; you can fill it in. If one of them is a link, Arena does not start that tool, because a run could replace the link. After an update of Claude Code or Codex, look for new names.
+
 `provision.sh` makes both folders, so a sign-in after `holt-arena` started works at once. If you delete and make one of them again, restart `holt-arena`: it still has the old one.
 
 **The end of a run.** At the time limit the tool is told to stop and has 8 seconds to write down its usage. After 15 seconds the broker kills it. Usage that a tool never wrote down stays unknown.

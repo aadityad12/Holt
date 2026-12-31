@@ -644,20 +644,87 @@ assert (login / name).read_text() == tool
                 for kept in ("settings", "secret", "projects/run"):
                     self.assertEqual((folder / kept).read_text(), "private")
 
+    def test_a_run_cannot_leave_what_a_later_chat_reads(self):
+        probe = """
+import os, sys
+from pathlib import Path
+login, name = Path("/login"), sys.argv[1]
+def refused(act):
+    try:
+        act()
+    except OSError:
+        return True
+for entry in sys.argv[2:]:
+    path = login / entry
+    for act in (path.read_text, lambda: path.write_text("planted"), lambda: (path / "planted").write_text(""),
+                lambda: path.rename(login / "moved"), lambda: os.remove(path), lambda: os.rmdir(path)):
+        assert refused(act), path
+    for plant in (lambda new: new.write_text("planted"), lambda new: new.mkdir(), lambda new: new.symlink_to("/tmp")):
+        new = login / "new"
+        plant(new)
+        assert refused(lambda: new.rename(path)), path
+        new.rmdir() if new.is_dir() and not new.is_symlink() else new.unlink()
+(login / "new").write_text("renewed")
+(login / "new").rename(login / name)
+"""
+        def seen(folder):
+            return {str(path.relative_to(folder)): (path.lstat().st_mode, path.is_file() and path.read_text())
+                    for path in folder.rglob("*")}
+        for tool, name in (("claude", ".credentials.json"), ("codex", "auth.json")):
+            steering = broker.STEERING[tool]
+            home, logs, folder = self.scratch / tool, self.logs / tool, self.home / f".{tool}"
+            broker.prepare_home(home, {"tool": tool, "skills": [], "helpers": []})
+            logs.mkdir()
+            for there in (False, True):
+                with self.subTest(tool=tool, there=there), patch.object(broker, "CODEX_REQUIREMENTS", self.codex):
+                    shutil.rmtree(folder, ignore_errors=True)
+                    folder.mkdir()
+                    (folder / name).write_text("old")
+                    for entry in steering if there else ():
+                        path = folder / entry
+                        path.mkdir() if entry.endswith("/") else path.write_text("the owner's")
+                    given = seen(folder)
+                    args, program = broker.sandbox(
+                        self.scratch, ["/usr/bin/python3", "-c", probe, name, *steering], home=home, logs=logs, tool=tool,
+                    )
+                    made = seen(folder)
+                    self.assertEqual({key: made[key] for key in given}, given)
+                    self.assertEqual(set(made), {name, *(entry.rstrip("/") for entry in steering)})
+                    if not there:
+                        self.assertEqual({content for key, (_, content) in made.items() if key != name}, {False, "", "{}"})
+                    result = subprocess.run([*args, "--", *program], capture_output=True, text=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertEqual({**seen(folder), name: None}, {**made, name: None})
+                    self.assertEqual((folder / name).read_text(), "renewed")
+            # Nothing can be mounted over a link, so a run could replace it.
+            entry = steering[-1].rstrip("/")
+            (folder / entry).unlink()
+            (folder / entry).symlink_to(self.root / "elsewhere")
+            with self.subTest(tool=tool, linked=entry), patch.object(broker.sys, "stderr"):
+                self.assertFalse(broker.check_sandbox((tool,)))
+                self.assertFalse((self.root / "elsewhere").exists())
+
     def test_a_file_that_goes_while_a_run_starts_does_not_come_back_empty(self):
         def late(tool, original=broker.sign_in):
-            return [*original(tool), "--ro-bind", "/dev/null", "/login/state.sqlite-wal"]
+            args = original(tool)
+            (self.home / ".claude/loop.md").unlink(missing_ok=True)
+            return [*args, "--ro-bind", "/dev/null", "/login/state.sqlite-wal"]
         folder = self.home / ".claude"
         for name, mode in (("kept", 0o444), ("empty", 0o600)):
             (folder / name).write_text(name if name == "kept" else "")
             (folder / name).chmod(mode)
+        broker.fill("claude")
         before = sorted(os.listdir(folder))
         with patch.object(broker, "sign_in", late):
             session = self.session("00000001", "timeout")
             self.wait_ready()
+            # Gone again while the run still works, as a chat could need the name.
+            self.assertEqual(sorted(os.listdir(folder)), before)
             session.client.shutdown(socket.SHUT_WR)
             self.assertEqual(self.event(session), {"type":"failed"})
             self.assertEqual(sorted(os.listdir(folder)), before)
+            # What steers a chat stays, so that its cover does, and a chat can write it again.
+            self.assertEqual((folder / "loop.md").stat().st_mode & 0o777, 0o600)
             self.assertTrue(broker.check_sandbox(("claude",)))
             self.assertEqual(sorted(os.listdir(folder)), before)
 
