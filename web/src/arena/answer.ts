@@ -134,7 +134,7 @@ function troubleOf(counted: readonly ArenaRunDto[]): string {
   const text = (
     [
       ["ran out of time", (run) => run.status === "timed_out"],
-      [`refused ${plural(refused, "command")}`, (run) => run.refusals > 0],
+      [`${plural(refused, "command")} refused`, (run) => run.refusals > 0],
       ["changed no files", (run) => run.files_changed === 0],
     ] satisfies [string, (run: ArenaRunDto) => boolean][]
   )

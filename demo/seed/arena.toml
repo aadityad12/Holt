@@ -140,8 +140,8 @@ task = "s-env-template"
 started = "3h"
 runs = [
   { setup = "sonnet-medium", minutes = 0.8, end = "passed" },
-  { setup = "astra-medium", minutes = 0.7, end = "failed", missed = 15, evidence = "env-astra" },
-  { setup = "carbon", minutes = 5, end = "timed_out", missed = 15, evidence = "env-carbon" },
+  { setup = "astra-medium", minutes = 0.7, end = "failed", missed = 16, evidence = "env-astra" },
+  { setup = "carbon", minutes = 5, end = "timed_out", missed = 16, evidence = "env-carbon" },
 ]
 
 [[match]]

@@ -1084,7 +1084,7 @@ describe("Arena match page", () => {
         .map(({ textContent }) => textContent),
     ).toEqual([
       "Opus 5.6",
-      "GPT-6.3 AstraRefused 1 command · changed no files",
+      "GPT-6.3 Astra1 command refused · changed no files",
       "Gemini 3.5 FlashRan out of time · changed no files",
     ]);
     expect(within(table).getByRole("row", { name: /^Opus/ }).textContent).toContain("16 of 16");

@@ -238,13 +238,13 @@ describe("what results say", () => {
       return [contenders[0]!.trouble, heldBackText(contenders)];
     };
     expect(say(run("codex", 1))).toEqual([undefined, ""]);
-    expect(say(run("codex", 1, { refusals: 1 }))).toEqual(["Refused 1 command", ""]);
+    expect(say(run("codex", 1, { refusals: 1 }))).toEqual(["1 command refused", ""]);
     expect(say(run("codex", 1, { files_changed: 0 }))).toEqual(["Changed no files", ""]);
     expect(say(run("codex", 1, { files_changed: null }))).toEqual([undefined, ""]);
     expect(
       say(run("codex", 1, { ...refused, status: "timed_out" }), run("codex", 2, refused)),
     ).toEqual([
-      "Ran out of time in 1 of 2 runs · refused 4 commands in 2 of 2 runs · changed no files in 2 of 2 runs",
+      "Ran out of time in 1 of 2 runs · 4 commands refused in 2 of 2 runs · changed no files in 2 of 2 runs",
       "GPT-6.3 Astra was refused a command and changed no files, so this may not show what it can do.",
     ]);
     // One of its runs shows what it can do.

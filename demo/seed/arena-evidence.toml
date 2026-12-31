@@ -299,6 +299,7 @@ failed = [
   "validateEnv reports unknown keys in strict mode and sorts all errors lexicographically",
   "CLI prints sorted JSON with trailing newline and exits 0 on valid input",
   "CLI writes errors to stderr and exits 1 on parse or validation failure",
+  "CLI exits 2 on bad flags, missing files, or invalid schema JSON",
 ]
 steps = [
   { at = 4, kind = "text", text = "I'll read the project and its tests, then write the parser, the validator and the command." },
@@ -359,6 +360,7 @@ failed = [
   "validateEnv reports unknown keys in strict mode and sorts all errors lexicographically",
   "CLI prints sorted JSON with trailing newline and exits 0 on valid input",
   "CLI writes errors to stderr and exits 1 on parse or validation failure",
+  "CLI exits 2 on bad flags, missing files, or invalid schema JSON",
 ]
 steps = [
   { at = 11, kind = "tool", text = "Read package.json, src/env.mjs, src/cli.mjs, test/example.test.mjs" },
