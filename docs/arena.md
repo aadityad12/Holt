@@ -238,7 +238,7 @@ starter tasks. A task never changes: make a new one instead.
 
 ## Matches (`server/src/arena/match.ts`, `store.ts`, `runner.ts`)
 
-A match runs one task version with one or more recipe versions for `N` repeats (default `3`, maximum `50`). Only one match runs at a time; starting a second while one is running returns `409 Conflict`.
+A match runs one task version with one or more recipe versions for `N` repeats (default `1`, maximum `50`). Only one match runs at a time; starting a second while one is running returns `409 Conflict`.
 
 ### Scheduling and shared limits
 
@@ -352,9 +352,9 @@ All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and ag
 
 ## Web pages (`web/src/arena/`)
 
-- `/arena` shows what the results say about a kind of task or one task, a chart of result against usage, and every match, the running one first. It says "better" only where the server's comparison names a `better_setup` on the score, which is the number shown. Where the pass rate names another setup, it says both and no winner. Otherwise it says that there are too few runs to compare, or no clear winner, with the best score so far below.
-- `/arena/new` chooses the task, the setups and the runs for each. The estimate is beside the choices, and Start sends its `estimate_hash`. The choices are in the address, with the version of each setup.
+- `/arena` has one next step until there is a match: a setup, a task or the first match. Then it shows what the results say about a kind of task or one task, a chart of result against usage, and every match, the running one first. It says "better" only where the server's comparison names a `better_setup` on the score, which is the number shown. Where the pass rate names another setup, it says both and no winner. Otherwise it says that there are too few runs to compare, or no clear winner, with the best score so far below.
+- `/arena/new` chooses the task, the setups and the runs for each: one, unless you ask for more. The choices are in the address, with the version of each setup. "Compare a variation" beside a chosen setup changes one skill, the extra instructions or the model, saves that as a setup of its own and chooses both. The original stays as it is, and a setup that is already the same is used again. Above the estimate is the only difference between two chosen setups. Start sends the estimate's `estimate_hash`; what stands in the way of it is beside it.
 - `/arena/:id` shows one match: a column for each setup and a cell for each run. Broken runs are apart, with what to do about them. It asks for new data while the match runs, and after a cancel until the last run has ended. A running match can be cancelled and an ended one deleted.
 - `/arena/:id/runs/:runId` shows one run: its code, test cases, steps and numbers. All of what an agent wrote is plain text.
-- `/arena/tasks` lists the tasks. A task's page shows its instructions, how it is checked and its results. `/arena/tasks/new` makes a task from a commit of a project, checked by a command or compared by the owner.
-- `/arena/setups` lists the setups and whether each can run a short task now; `/arena/new` asks for the chosen task. A setup has a model, an effort, extra instructions, skills and, for Claude, helpers. Saving a change makes a new version.
+- `/arena/tasks` lists the tasks, your own first. A task's page shows its instructions, how it is checked and its last matches. `/arena/tasks/new` makes a task from a commit of a project, compared by you or checked by a command.
+- `/arena/setups` lists the setups. A setup has a model, an effort, extra instructions, skills and, for Claude, helpers. Saving a change makes a new version. Whether a setup can run the chosen task is said on `/arena/new`.

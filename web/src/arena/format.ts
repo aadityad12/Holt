@@ -80,6 +80,13 @@ export const KINDS: Readonly<Record<ArenaTaskKind, string>> = {
   "code-review": "Review code",
 };
 
+/** The owner's own tasks first, then the small ones. */
+export const inOrder = (tasks: readonly ArenaTaskSummaryDto[]): ArenaTaskSummaryDto[] => {
+  const place = ({ source, tier }: ArenaTaskSummaryDto) =>
+    Object.keys(TIERS).indexOf(tier) + (source === "own" ? 0 : 3);
+  return [...tasks].sort((a, b) => place(a) - place(b));
+};
+
 export const DELETED_TASK = "Deleted task";
 
 export const taskTitle = (id: string, tasks: Catalog["tasks"]): string =>
@@ -117,6 +124,10 @@ export function setupNames(
   );
 }
 
+/** A model as people call it, or its id where Holt has no name for it. */
+export const modelLabel = (model: string, providers: Catalog["providers"]): string =>
+  formatModelLabel(model, providers) ?? model;
+
 /** "Opus 5.5, high effort": what a setup is called when the owner gives it no name. */
 export function autoSetupName(model: string, effort: ChatEffort | null | undefined): string {
   return effort === null || effort === undefined
@@ -131,23 +142,43 @@ export const skillNames = ({
   ...new Set(files.map(({ path }) => path.split("/")[0]!)),
 ];
 
-/** What a setup is made of beside its name: "Opus 5.5", "High effort", "1 skill", "2 helpers". */
+/** What a setup is made of beside its name: "Opus 5.5", "High effort", "review skill", "2 helpers". */
 export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string[] {
-  const model = formatModelLabel(recipe.model, providers) ?? recipe.model;
+  const model = modelLabel(recipe.model, providers);
   const effort = formatEffortLabel(recipe.effort);
-  const skills = skillNames(recipe).length;
+  const [skill, ...others] = skillNames(recipe);
+  const auto = autoSetupName(model, recipe.effort);
+  // "Opus 5.5, high effort" says it, and "Opus 5.5, high effort + review" too.
+  const isNamed =
+    recipe.name.startsWith(auto) &&
+    /^($| \+ | without |, other )/.test(recipe.name.slice(auto.length));
   return [
-    ...(recipe.name === autoSetupName(model, recipe.effort)
+    ...(isNamed
       ? []
       : [
           model,
           recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
         ]),
     ...(recipe.prompt === undefined ? [] : ["Extra instructions"]),
-    ...(skills > 0 ? [plural(skills, "skill")] : []),
+    ...(skill === undefined
+      ? []
+      : [
+          others.length === 0
+            ? `${skill} skill`
+            : `${skill} and ${plural(others.length, "more skill")}`,
+        ]),
     ...(recipe.helper_agents.length > 0 ? [plural(recipe.helper_agents.length, "helper")] : []),
   ].filter((part) => part !== recipe.name);
 }
+
+/** A new match with this setup, and the form for one that differs from it. */
+export const variationPath = ({ id, version }: ArenaRecipeDto): string =>
+  `/arena/new?${new URLSearchParams({ setup: `${id}@${version}`, vary: `${id}@${version}` }).toString()}`;
+
+/** The setups with one just saved, in the order Holt lists them. */
+export const withSetup = (recipes: Catalog["recipes"], saved: ArenaRecipeDto): Catalog["recipes"] =>
+  recipes &&
+  [...recipes.filter(({ id }) => id !== saved.id), saved].sort((a, b) => (a.id < b.id ? -1 : 1));
 
 const lookup = (table: Readonly<Record<string, string>>, code: string): string | undefined =>
   Object.hasOwn(table, code) ? table[code] : undefined;

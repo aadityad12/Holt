@@ -24,7 +24,7 @@ export interface AuthProps {
 /** How often a page asks again while a match runs. */
 export const ARENA_POLL_MS = 4000;
 
-export const DOLLARS_NOTE = "Dollars are what the tokens would cost through the API, not a bill.";
+export const DOLLARS_NOTE = "API cost is an estimate of equivalent API usage.";
 
 /** What went wrong, for the owner: the known refusals in plain words, else the server's message. */
 export function refusalText(failure: unknown, fallback: string): string {

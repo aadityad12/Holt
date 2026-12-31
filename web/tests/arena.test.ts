@@ -1,5 +1,5 @@
 /** Arena's rules without a page: what results may claim, how things read, where points go. */
-import type { ArenaMatchDetailDto, ArenaRunDto } from "@holt/shared";
+import type { ArenaMatchDetailDto, ArenaRecipeDto, ArenaRunDto } from "@holt/shared";
 import { describe, expect, it } from "vitest";
 import {
   answerOf,
@@ -10,6 +10,14 @@ import {
   rowsOfGroup,
   rowsOfRanking,
 } from "../src/arena/answer.js";
+import {
+  changesBetween,
+  differenceOf,
+  freeName,
+  idOf,
+  skillsOf,
+  variationName,
+} from "../src/arena/difference.js";
 import { splitDiff } from "../src/arena/evidence.js";
 import {
   describeRecipe,
@@ -22,7 +30,6 @@ import { linesOf } from "../src/arena/NewMatch.js";
 import { splitCommand } from "../src/arena/NewTask.js";
 import { isBeaten, placePoints, ticksTo, type PlotPoint } from "../src/arena/plot.js";
 import { runSentence } from "../src/arena/RunPage.js";
-import { changesBetween, idOf, skillsOf } from "../src/arena/SetupEditor.js";
 import {
   DIFF,
   estimate,
@@ -319,8 +326,15 @@ describe("setups in words", () => {
       "Sonnet 5.6",
       "Medium effort",
       "Extra instructions",
-      "1 skill",
+      "review skill",
       "1 helper",
+    ]);
+    const auto = { ...RECIPES[0]!, name: "Opus 5.6, high effort + review" };
+    expect(describeRecipe(auto, MODELS.providers)).toEqual([]);
+    // The name stayed when the effort was changed.
+    expect(describeRecipe({ ...auto, effort: null }, MODELS.providers)).toEqual([
+      "Opus 5.6",
+      "Default effort",
     ]);
   });
 
@@ -368,6 +382,53 @@ describe("setups in words", () => {
       "Skill “s” changed",
       "Helper “reviewer” added",
     ]);
+  });
+
+  it("says what two setups differ in, and calls it the only thing only when it is", () => {
+    const one = recipe("a", "One", {
+      prompt: "x",
+      skill_files: [{ path: "review/SKILL.md", content: "1" }],
+      helper_agents: [{ name: "coder", model: "haiku" }],
+    });
+    const but = (over: Partial<ArenaRecipeDto>) => differenceOf(one, { ...one, ...over });
+    // Names say nothing about a run, and a field left out is the same as an empty one.
+    expect(but({ id: "b", version: 4, name: "Two", prompt: " x\n" })).toBeNull();
+    expect(but({ helper_agents: [{ model: "haiku", effort: null, name: "coder" }] })).toBeNull();
+    expect(but({ skill_files: [] })).toBe("Only difference: review skill.");
+    expect(but({ skill_files: [{ path: "review/SKILL.md", content: "2" }] })).toBe(
+      "Only difference: contents of the review skill.",
+    );
+    expect(but({ prompt: undefined })).toBe("Only difference: extra instructions.");
+    expect(but({ provider_account: "claude-work", helper_agents: [] })).toBe(
+      "Differences: account and coder helper.",
+    );
+    expect(
+      but({ tool: "codex", provider_account: "codex", model: "gpt-6.3-astra", effort: null }),
+    ).toMatch(/^Differences: model, effort/);
+  });
+
+  it("names a variation by what was changed, and never as another setup", () => {
+    const auto = recipe("opus-5-6-high-effort", "Opus 5.6, high effort");
+    const name = (source: ArenaRecipeDto, over: Partial<ArenaRecipeDto>) =>
+      variationName(source, { ...source, ...over }, MODELS.providers);
+    const review = [{ path: "review/SKILL.md", content: "1" }];
+    const added = recipe("b", "Opus 5.6, high effort + review", { skill_files: review });
+    expect(name(auto, { skill_files: review })).toBe(added.name);
+    expect(name(added, { skill_files: [] })).toBe(auto.name);
+    expect(name(added, { model: "sonnet", effort: "low" })).toBe("Sonnet 5.6, low effort + review");
+    const own = recipe("c", "My usual", { prompt: "x" });
+    expect(name(own, { prompt: "y" })).toBe("My usual, other instructions");
+    expect(name(own, { model: "sonnet" })).toBe("My usual, on Sonnet 5.6");
+    expect(name(own, { effort: null })).toBe("My usual, default effort");
+
+    expect(freeName(auto.name, [auto])).toEqual({
+      name: "Opus 5.6, high effort 2",
+      id: "opus-5-6-high-effort-2",
+    });
+    const long = "x".repeat(120);
+    const free = freeName(long, [recipe("x".repeat(64), long)]);
+    expect(free.name).toHaveLength(120);
+    expect(free.id).toBe(`${"x".repeat(62)}-2`);
   });
 
   it("makes an id the server takes from any name", () => {

@@ -3,7 +3,7 @@ import { chatEffortSchema, isSafeModelName } from "./events.js";
 
 z.config({ jitless: true });
 
-export const ARENA_DEFAULT_REPEATS = 3;
+export const ARENA_DEFAULT_REPEATS = 1;
 export const ARENA_MAX_REPEATS = 50;
 export const ARENA_MAX_SETUPS_PER_MATCH = 16;
 /** The matches that may wait for left over quota at a time. */

@@ -34,8 +34,8 @@ import "../styles/arena.css";
 export interface PageProps extends AuthProps {
   catalog: Catalog;
   matches: Loaded<ArenaMatchesResponse>;
-  /** After something was made, changed or deleted. */
-  reloadCatalog: () => void;
+  /** After a task or setup was made, changed or deleted. */
+  updateCatalog: (change: Partial<Catalog>) => void;
 }
 
 async function loadCatalog(options: {
@@ -66,7 +66,7 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
     (signal: AbortSignal) => loadCatalog({ signal, onUnauthorized }),
     [onUnauthorized],
   );
-  const { data: catalog, failure, reload: reloadCatalog } = useLoad(load);
+  const { data: catalog, failure, reload: reloadCatalog, setData: setCatalog } = useLoad(load);
   const loadMatches = useCallback(
     (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
     [onUnauthorized],
@@ -101,20 +101,26 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
       </section>
     );
   }
-  const props: PageProps = { catalog, matches, reloadCatalog, onUnauthorized };
+  const props: PageProps = {
+    catalog,
+    matches,
+    updateCatalog: (change) => setCatalog({ ...catalog, ...change }),
+    onUnauthorized,
+  };
+  const isResults = /^\/arena\/?$/.test(pathname);
   return (
     <div className="arena-page">
       {isTab ? (
         <>
           <div className="arena-head">
             <h1 className="page-title">Arena</h1>
-            {running === undefined ? (
+            {running === undefined || isResults ? null : (
+              <ArenaLink to={`/arena/${running.id}`}>Watch the running match</ArenaLink>
+            )}
+            {/* Before the first match, the page below has it. */}
+            {isResults && matches.data?.matches.length === 0 ? null : (
               <ArenaLink to="/arena/new" className="btn-primary">
                 New match
-              </ArenaLink>
-            ) : (
-              <ArenaLink to={`/arena/${running.id}`} className="btn-primary">
-                Watch the match
               </ArenaLink>
             )}
           </div>

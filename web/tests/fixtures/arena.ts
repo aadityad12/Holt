@@ -577,8 +577,9 @@ export function estimate(
   reasons: Record<string, string> = {},
 ): ArenaEstimateResponse {
   const rows = setups.map(({ recipe_id, recipe_version = 1 }) => {
-    const made = RECIPES.find(({ id }) => id === recipe_id)!;
-    const typical = TYPICAL[recipe_id]!;
+    // One that a test made is like the first.
+    const made = RECIPES.find(({ id }) => id === recipe_id) ?? RECIPES[0]!;
+    const typical = TYPICAL[made.id]!;
     const isKnown = recipe_id !== "gemini";
     const per = (value: number) => (isKnown ? value : null);
     return {
