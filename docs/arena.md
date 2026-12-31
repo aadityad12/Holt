@@ -355,10 +355,10 @@ All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and ag
 
 ## Web pages (`web/src/arena/`)
 
-- `/arena` shows what the results say about a kind of task or one task, a chart of result against usage, and every match, the running one first. It says "better" only where the server's comparison names a `better_setup` on the score or the pass rate. Otherwise it says that there are too few runs to compare, or no clear winner, with the best score so far below.
+- `/arena` shows what the results say about a kind of task or one task, a chart of result against usage, and every match, the running one first. It says "better" only where the server's comparison names a `better_setup` on the score, which is the number shown. Where the pass rate names another setup, it says both and no winner. Otherwise it says that there are too few runs to compare, or no clear winner, with the best score so far below.
 - `/arena/new` chooses the task, the setups and the runs for each. The estimate is beside the choices, and Start sends its `estimate_hash`. The choices are in the address, with the version of each setup.
-- `/arena/:id` shows one match: a column for each setup and a cell for each run. Broken runs are apart, with what to do about them. It asks for new data while the match runs. A running match can be cancelled and an ended one deleted.
+- `/arena/:id` shows one match: a column for each setup and a cell for each run. Broken runs are apart, with what to do about them. It asks for new data while the match runs, and after a cancel until the last run has ended. A running match can be cancelled and an ended one deleted.
 - `/arena/:id/runs/:runId` shows one run: its code, test cases, steps and numbers. All of what an agent wrote is plain text.
-- `/arena/:id/vote` shows two results side by side with the task's instructions. It does not ask the server for the match, and nothing on it says who made which, until the vote is in.
+- `/arena/:id/vote` shows two results side by side with the task's instructions. It does not ask the server for the match, and nothing on it says who made which, until the answer to a vote names them. A letter key moves to a vote and Enter casts it.
 - `/arena/tasks` lists the tasks. A task's page shows its instructions, how it is checked and its results. `/arena/tasks/new` makes a task from a commit of a project, checked by a command or by votes only.
-- `/arena/setups` lists the setups and whether each can run now. A setup has a model, an effort, extra instructions, skills and, for Claude, helpers. Saving a change makes a new version.
+- `/arena/setups` lists the setups and whether each can run a short task now; `/arena/new` asks for the chosen task. A setup has a model, an effort, extra instructions, skills and, for Claude, helpers. Saving a change makes a new version.

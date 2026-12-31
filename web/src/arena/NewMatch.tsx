@@ -16,7 +16,7 @@ import {
   type ArenaTaskSummaryDto,
 } from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import {
   arenaRefusal,
   estimateArenaMatch,
@@ -333,33 +333,53 @@ function TaskChoice({
 
 export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { key: visit, state } = useLocation();
+  const how = useNavigationType();
   const [params, setParams] = useSearchParams();
+  // The choices, as the address has them. The router takes over a new address later than a click,
+  // so a change starts from here: from the address, the second of two quick ones would undo the first.
+  const [choices, setChoices] = useState(() => params.toString());
+  const [seen, setSeen] = useState(visit);
+  if (seen !== visit) {
+    setSeen(visit);
+    // Another visit to this page, and not the address written below.
+    if (how !== "REPLACE") setChoices(params.toString());
+  }
+  useEffect(() => {
+    if (choices !== params.toString()) setParams(choices, { replace: true, state });
+  }, [choices, params, setParams, state]);
   const tasks = [...(catalog.tasks ?? [])].sort(
     (a, b) => Object.keys(TIERS).indexOf(a.tier) - Object.keys(TIERS).indexOf(b.tier),
   );
   const recipes = catalog.recipes ?? [];
-  const taskId = tasks.find(({ id }) => id === params.get("task"))?.id ?? tasks[0]?.id ?? "";
-  const task = tasks.find(({ id }) => id === taskId);
-  const asked = Number(params.get("repeats") ?? ARENA_DEFAULT_REPEATS);
-  const repeats =
-    Number.isInteger(asked) && asked >= 1 && asked <= ARENA_MAX_REPEATS
-      ? asked
-      : ARENA_DEFAULT_REPEATS;
   const latest = recipes.map(({ id, version, name }) => ({
     recipe_id: id,
     recipe_version: version,
     recipe_name: name,
   }));
-  const chosen = new Map(
-    params.getAll("setup").flatMap((text) => {
-      const setup = parseSetup(text);
-      const now = latest.find(({ recipe_id }) => recipe_id === setup?.recipe_id);
-      if (setup === undefined || now === undefined) return [];
-      const entry = { ...now, recipe_version: setup.recipe_version ?? now.recipe_version };
-      return [[setupKey(entry), entry] as const];
-    }),
-  );
+  /** What an address chooses, without what Holt does not know. */
+  const read = (text: string) => {
+    const from = new URLSearchParams(text);
+    const asked = Number(from.get("repeats") ?? ARENA_DEFAULT_REPEATS);
+    return {
+      taskId: tasks.find(({ id }) => id === from.get("task"))?.id ?? tasks[0]?.id ?? "",
+      repeats:
+        Number.isInteger(asked) && asked >= 1 && asked <= ARENA_MAX_REPEATS
+          ? asked
+          : ARENA_DEFAULT_REPEATS,
+      chosen: new Map(
+        from.getAll("setup").flatMap((part) => {
+          const setup = parseSetup(part);
+          const now = latest.find(({ recipe_id }) => recipe_id === setup?.recipe_id);
+          if (setup === undefined || now === undefined) return [];
+          const entry = { ...now, recipe_version: setup.recipe_version ?? now.recipe_version };
+          return [[setupKey(entry), entry] as const];
+        }),
+      ),
+    };
+  };
+  const { taskId, repeats, chosen } = read(choices);
+  const task = tasks.find(({ id }) => id === taskId);
   // A link to a match keeps the versions it ran, which may not be the latest.
   const rows = latest.flatMap((now) => [
     now,
@@ -369,15 +389,16 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
   ]);
   const names = setupNames(rows, recipes);
 
-  const choose = (next: { task?: string; setups?: string[]; repeats?: number }) =>
-    setParams(
-      [
-        ["task", next.task ?? taskId],
-        ...(next.setups ?? [...chosen.keys()]).map((key) => ["setup", key] as [string, string]),
-        ["repeats", String(next.repeats ?? repeats)],
-      ],
-      { replace: true, state },
-    );
+  const choose = (next: { task?: string; repeats?: number; add?: string; remove?: string }) =>
+    setChoices((text) => {
+      const now = read(text);
+      const setups = [...now.chosen.keys()].filter((key) => key !== next.remove);
+      return new URLSearchParams([
+        ["task", next.task ?? now.taskId],
+        ...[...setups, ...(next.add === undefined ? [] : [next.add])].map((key) => ["setup", key]),
+        ["repeats", String(next.repeats ?? now.repeats)],
+      ]).toString();
+    });
 
   const { reasonOf, learn } = useReadiness(
     catalog.recipes,
@@ -472,11 +493,7 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
                           type="checkbox"
                           checked={chosen.has(key)}
                           onChange={(event) =>
-                            choose({
-                              setups: event.target.checked
-                                ? [...chosen.keys(), key]
-                                : [...chosen.keys()].filter((other) => other !== key),
-                            })
+                            choose(event.target.checked ? { add: key } : { remove: key })
                           }
                         />
                         <span>

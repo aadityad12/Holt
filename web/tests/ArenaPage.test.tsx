@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { ArenaMatchDetailDto } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ArenaPage } from "../src/arena/ArenaPage.js";
 import { ARENA_POLL_MS } from "../src/arena/common.js";
@@ -68,7 +68,9 @@ function serve(over: Record<string, Answer> = {}, matches: ArenaMatchDetailDto[]
 }
 
 let place = "";
+let go: ReturnType<typeof useNavigate>;
 function Place() {
+  go = useNavigate();
   const { pathname, search } = useLocation();
   place = pathname + search;
   return null;
@@ -455,6 +457,40 @@ describe("a new Arena match", () => {
     expect(button("Start 6 runs").disabled).toBe(true);
     expect(button("Start when quota is left over").disabled).toBe(true);
     expect(screen.getByRole("checkbox", { name: /^Opus 5\.6.*Cannot run now/ })).toBeTruthy();
+  });
+
+  it("keeps every one of some quick changes, and goes back to earlier ones", async () => {
+    const server = serve();
+    open("/arena/new");
+    const box = (name: RegExp) => screen.getByRole<HTMLInputElement>("checkbox", { name });
+    await screen.findByRole("checkbox", { name: /^Opus/ });
+    // The router takes over an address later than a click, so nothing is drawn between these.
+    act(() => {
+      fireEvent.click(box(/^Opus/));
+      fireEvent.click(box(/^Sonnet/));
+      fireEvent.click(box(/^GPT/));
+      fireEvent.click(screen.getByRole("radio", { name: /^Key-value/ }));
+      fireEvent.click(screen.getByRole("radio", { name: /steadier/ }));
+      fireEvent.click(box(/^Sonnet/));
+    });
+    expect([/^Opus/, /^Sonnet/, /^GPT/].map((name) => box(name).checked)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    await waitFor(() =>
+      expect(place).toBe("/arena/new?task=m-mini-kv&setup=opus-high%401&setup=codex%401&repeats=5"),
+    );
+    await ready("Start 10 runs");
+    expect(server.bodies(ESTIMATE).at(-1)).toMatchObject({ task_id: "m-mini-kv", repeats: 5 });
+
+    // An address that did not come from this page is taken over.
+    act(() => void go("/arena/new?setup=gemini"));
+    await waitFor(() => expect(box(/^Gemini/).checked).toBe(true));
+    expect(box(/^Opus/).checked).toBe(false);
+    act(() => void go(-1));
+    await waitFor(() => expect(box(/^Opus/).checked).toBe(true));
+    expect(place).toContain("setup=opus-high%401&setup=codex%401&repeats=5");
   });
 
   it("asks for the chosen task, and about each setup once", async () => {
