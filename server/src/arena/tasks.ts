@@ -521,11 +521,14 @@ export async function loadArenaTask(taskDir: string): Promise<LoadedArenaTask> {
     throw new ArenaTaskError([`${manifest.hidden_tests}: hidden tests directory is empty`]);
   }
 
-  const spSet = new Set(startingPointFiles);
   for (const hiddenFile of hiddenTestFiles) {
-    if (spSet.has(hiddenFile)) {
+    // A file and a folder of one name cannot both be there when the hidden files are copied in.
+    if (
+      dirs.has(`${manifest.starting_point}/${hiddenFile}`) ||
+      startingPointFiles.some((file) => pathsOverlap(file, hiddenFile))
+    ) {
       throw new ArenaTaskError([
-        `${manifest.hidden_tests}: file "${hiddenFile}" collides with a file in ${manifest.starting_point}`,
+        `${manifest.hidden_tests}: "${hiddenFile}" collides with a path in ${manifest.starting_point}`,
       ]);
     }
   }

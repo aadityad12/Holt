@@ -4,11 +4,11 @@
  * to an end count (`arenaRunVerdict`); the others are shown as left out. How many runs it takes
  * to compare is decided in `../eval/stats.ts`.
  */
-import { createHash } from "node:crypto";
 import {
   ARENA_COMPARISON_LABELS,
   ARENA_TASK_KINDS,
   ARENA_TASK_TIERS,
+  arenaRunVerdict,
   type ArenaComparisonStatus,
   type ArenaExcludedCountsDto,
   type ArenaIntervalDto,
@@ -31,11 +31,12 @@ import {
   MIN_COMPARISON_SAMPLES,
   MIN_DIFFERENCE_SAMPLES,
   MIN_MEDIAN_SAMPLES,
-  bootstrapMeanDifference,
-  bootstrapMedianDifference,
   comparisonVerdict,
+  differenceInterval,
   mean,
+  meanEstimate,
   median,
+  medianEstimate,
   newcombeInterval,
   quantile,
   wilsonInterval,
@@ -63,8 +64,14 @@ export function medianOf(values: Values): number | null {
   return known.length === 0 ? null : median(known);
 }
 
+/** All or nothing for a run whose cases are not known. */
+function scoreOf(run: ArenaRunDto): number | null {
+  const verdict = arenaRunVerdict(run);
+  return caseShare(run) ?? (verdict === "ungraded" ? null : Number(verdict === "passed"));
+}
+
 const METRICS = {
-  score: (run) => caseShare(run) ?? (run.check_passed === null ? null : Number(run.check_passed)),
+  score: scoreOf,
   tokens: (run) => run.usage.total_tokens,
   cost_usd: (run) => run.usage.cost_usd,
   limit_5h_percent: (run) => run.limit_5h.delta_percent,
@@ -161,25 +168,6 @@ function votesOf(runs: readonly ArenaRunDto[], ballots: readonly BallotRow[]): A
 
 // --- one setup against another --------------------------------------------------
 
-/** Working one out takes thousands of draws, and the same runs always give the same interval. */
-const intervals = new Map<string, ArenaIntervalDto | null>();
-const MAX_INTERVALS = 5_000;
-
-function bootstrap(metric: Metric, left: number[], right: number[]): ArenaIntervalDto | null {
-  const digest = createHash("sha256")
-    .update(JSON.stringify([metric, left, right]))
-    .digest();
-  const key = digest.toString("base64");
-  let interval = intervals.get(key);
-  if (interval === undefined) {
-    const difference = metric === "score" ? bootstrapMeanDifference : bootstrapMedianDifference;
-    interval = difference(left, right, digest.readUInt32BE(0));
-    if (intervals.size >= MAX_INTERVALS) intervals.clear();
-    intervals.set(key, interval);
-  }
-  return interval;
-}
-
 function comparePair(left: SetupRuns, right: SetupRuns): ArenaPairComparisonDto {
   const compare = (
     metric: ArenaMetricComparisonDto["metric"],
@@ -218,7 +206,10 @@ function comparePair(left: SetupRuns, right: SetupRuns): ArenaPairComparisonDto 
     compare("pass_rate", a.n, b.n, () => newcombeInterval(a.passed, a.n, b.passed, b.n)),
     ...(Object.keys(METRICS) as Metric[]).map((metric) => {
       const [ours, theirs] = [knownOf(valuesOf(left, metric)), knownOf(valuesOf(right, metric))];
-      return compare(metric, ours.length, theirs.length, () => bootstrap(metric, ours, theirs));
+      const estimate = metric === "score" ? meanEstimate : medianEstimate;
+      return compare(metric, ours.length, theirs.length, () =>
+        differenceInterval(estimate(ours)!, estimate(theirs)!),
+      );
     }),
   ];
   const min_runs = Math.min(left.measured.length, right.measured.length);

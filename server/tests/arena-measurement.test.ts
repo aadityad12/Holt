@@ -617,6 +617,41 @@ describe("percent of plan", () => {
     expect(blank.runs[0]!.limit_5h.blank_reason).toBe("other_account_usage");
   });
 
+  it("takes a run between its two readings for other use, unless a third shows it used nothing", async () => {
+    const t = limitHarness("codex-main");
+    t.read(10, base - 1_000);
+    const { id } = await play(t.h, ["setup-a"], 2);
+    t.read(15);
+    const reasons = () => t.h.service.getMatch(id)!.runs.map((run) => run.limit_5h.blank_reason);
+    expect(reasons()).toEqual(["other_account_usage", "other_account_usage"]);
+
+    // A reading in the second run says that the first moved nothing.
+    const idle = limitHarness("codex-main", undefined, (index) => {
+      if (index === 0) return;
+      idle.read(10, idle.now() - 30_000);
+      idle.read(13);
+    });
+    idle.read(10, base - 1_000);
+    const { runs } = await play(idle.h, ["setup-a"], 2);
+    expect(runs.map((run) => run.limit_5h.delta_percent)).toEqual([null, 3]);
+  });
+
+  it("counts an earlier run that a reading from its last use already has", async () => {
+    // Each run ends a moment after its last use, and no reading comes between that and the next.
+    for (const [age, first] of [
+      [1_000, 10],
+      [20 * MINUTE, null],
+    ] as const) {
+      const t = limitHarness("codex-main", undefined, (index) =>
+        t.read(20 + index, t.now() - 1_000),
+      );
+      t.read(10, base - age);
+      const { runs } = await play(t.h, ["setup-a"], 2);
+      expect(runs.map((run) => run.limit_5h.delta_percent)).toEqual([first, 1]);
+      if (first === null) expect(runs[0]!.limit_5h.blank_reason).toBe("stale_before_reading");
+    }
+  });
+
   it("resolves an account by its provider, whatever its name", async () => {
     const read = () => t.read(12);
     const kindOf = (name: string) => (name === "work" ? ("codex" as const) : undefined);
@@ -702,6 +737,66 @@ describe("blind votes", () => {
     const votes = new Map(groups[0]!.setups.map((setup) => [setup.recipe_id, setup.votes]));
     expect(votes.get(left.recipe_id)).toEqual({ won: 1, lost: 0, tied: 1 });
     expect(votes.get(right.recipe_id)).toEqual({ won: 0, lost: 1, tied: 1 });
+  });
+
+  it("name nobody while one of the two is in a pair still to be voted on", async () => {
+    const h = harness({
+      runner: runnerOf(({ sessionId }) =>
+        finished({ check: null, evidence: evidence({ diff: `+${sessionId}\n` }) }),
+      ),
+    });
+    h.service.createRecipe("setup-c", makeRecipe({ name: "Name of setup-c" }), ACTOR);
+    const match = await play(h, ["setup-a", "setup-b", "setup-c"]);
+    const vote = () => {
+      const { ballot } = h.service.ballot(match.id)!;
+      const outcome = h.service.vote(ballot!.id, "left", ACTOR);
+      if (!outcome.ok) throw new Error(outcome.message);
+      return outcome.result;
+    };
+    const unnamed = { left_run_id: null, right_run_id: null };
+    expect(vote()).toMatchObject({ ...unnamed, remaining: 2 });
+    expect(vote()).toMatchObject({ ...unnamed, remaining: 1 });
+    const ids = match.runs.map(({ id }) => id);
+    const { left_run_id, right_run_id, remaining } = vote();
+    expect(ids).toContain(left_run_id);
+    expect(ids).toContain(right_run_id);
+    expect(remaining).toBe(0);
+  });
+
+  it.each([
+    ["is still at work", null],
+    ["was cancelled", "cancelled"],
+  ] as const)("name the two by whether a third run %s", async (_name, status) => {
+    let release = () => {};
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    const h = harness({
+      runner: runnerOf(async ({ recipe }) => {
+        if (recipe.id === "setup-c") await blocked;
+        return finished({ check: null, evidence: evidence() });
+      }),
+    });
+    h.service.createRecipe(
+      "setup-c",
+      makeRecipe({ name: "Name of setup-c", provider_account: "codex-other" }),
+      ACTOR,
+    );
+    const id = await start(h, ["setup-a", "setup-b", "setup-c"]);
+    await vi.waitFor(() => expect(h.service.getMatch(id)!.votes_open).toBe(1));
+    const { ballot } = h.service.ballot(id)!;
+    if (status !== null) {
+      const cancelled = h.service.cancelMatch(id, ACTOR);
+      release();
+      await cancelled;
+      await h.service.waitForIdle();
+    }
+    const outcome = h.service.vote(ballot!.id, "tie", ACTOR);
+    release();
+    if (!outcome.ok) throw new Error(outcome.message);
+    const { left_run_id, right_run_id, remaining } = outcome.result;
+    expect(remaining).toBe(0);
+    expect([left_run_id, right_run_id].map((run) => run === null)).toEqual(
+      status === null ? [true, true] : [false, false],
+    );
   });
 
   it("put each setup on both sides over many pairs", async () => {
