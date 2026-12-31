@@ -245,8 +245,6 @@ const inboxFile = z.strictObject({
 });
 
 const arenaFile = z.strictObject({
-  task: z.string(),
-  started: when,
   setup: z.array(
     z.strictObject({
       id: z.string(),
@@ -255,10 +253,23 @@ const arenaFile = z.strictObject({
       model: z.string(),
       effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
       provider_account: z.string(),
+      limit_5h: z.number().positive().optional(),
     }),
   ),
-  run: z.array(
-    z.strictObject({ setup: z.string(), passed: z.boolean(), minutes: z.number().positive() }),
+  match: z.array(
+    z.strictObject({
+      task: z.string(),
+      started: when,
+      runs: z.array(
+        z.strictObject({
+          setup: z.string(),
+          minutes: z.number().positive().optional(),
+          end: z
+            .enum(["passed", "failed", "running", "queued"])
+            .or(z.strictObject({ broken: z.string() })),
+        }),
+      ),
+    }),
   ),
 });
 

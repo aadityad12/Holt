@@ -2,7 +2,7 @@
 import type { ArenaTaskKind, ArenaTaskSummaryDto } from "@holt/shared";
 import { useCallback, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { deleteArenaTask, fetchArenaResults, fetchArenaTask } from "../api.js";
+import { deleteArenaTask, fetchArenaTask } from "../api.js";
 import { SafeMarkdown } from "../components/SafeMarkdown.js";
 import { answerOfGroup, groupKey, rowsOfGroup } from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
@@ -14,6 +14,7 @@ import {
   Loading,
   Unloaded,
   useLoad,
+  useResults,
 } from "./common.js";
 import { formatDuration, formatRate, KINDS, plural, TIERS } from "./format.js";
 import { AnswerBlock } from "./ResultsPage.js";
@@ -21,14 +22,6 @@ import { ResultTable } from "./ResultTable.js";
 
 /** More tasks than a screen shows at once. */
 const MANY = 10;
-
-const useResults = (onUnauthorized: () => void) =>
-  useLoad(
-    useCallback(
-      (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
-      [onUnauthorized],
-    ),
-  );
 
 export function TasksPage({ catalog, onUnauthorized }: PageProps) {
   const [kind, setKind] = useState<ArenaTaskKind | "">("");

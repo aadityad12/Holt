@@ -1,9 +1,5 @@
-# Arena: two setups, made through Holt's own POST /api/arena/recipes, and one
-# match between them that finished earlier in the week, on a task from the
-# repository's arena/tasks. Runs are listed in the order they ran.
-
-task = "s-log-rollup"
-started = "2d 5h"
+# Arena: four setups on three providers, made through Holt's own POST
+# /api/arena/recipes, and matches between them on the repository's arena/tasks.
 
 [[setup]]
 id = "opus-high"
@@ -12,6 +8,17 @@ tool = "claude"
 model = "claude-opus-5-5"
 effort = "high"
 provider_account = "claude"
+# What one run takes of the plan's 5-hour limit, in percent. Left out: not known.
+limit_5h = 3.1
+
+[[setup]]
+id = "sonnet-medium"
+name = "Sonnet 5.5, medium effort"
+tool = "claude"
+model = "claude-sonnet-5-5"
+effort = "medium"
+provider_account = "claude"
+limit_5h = 1.2
 
 [[setup]]
 id = "astra-medium"
@@ -20,34 +27,86 @@ tool = "codex"
 model = "gpt-6.3-astra"
 effort = "medium"
 provider_account = "codex"
+limit_5h = 4.4
 
-# passed: the hidden tests passed. minutes: how long the run took.
-[[run]]
-setup = "opus-high"
-passed = true
-minutes = 6.5
+[[setup]]
+id = "carbon"
+name = "Gemini 4 Carbon"
+tool = "gemini"
+model = "gemini-4-carbon"
+provider_account = "gemini"
 
-[[run]]
-setup = "astra-medium"
-passed = true
-minutes = 4.2
+# Runs are listed in the order they ran. minutes: how long one took. end: "passed" or
+# "failed" by the task's tests, "running", "queued", or { broken = "why" } when it never
+# did its work. A match with a running or queued run is still going on.
 
-[[run]]
-setup = "opus-high"
-passed = true
-minutes = 7.1
+[[match]]
+task = "s-log-rollup"
+started = "6d 4h"
+runs = [
+  { setup = "opus-high", minutes = 3.9, end = "passed" },
+  { setup = "astra-medium", minutes = 2.2, end = "passed" },
+  { setup = "sonnet-medium", minutes = 2.6, end = "passed" },
+  { setup = "astra-medium", minutes = 2.5, end = "failed" },
+  { setup = "opus-high", minutes = 4.2, end = "passed" },
+  { setup = "sonnet-medium", minutes = 3.1, end = "failed" },
+  { setup = "sonnet-medium", minutes = 2.4, end = "passed" },
+  { setup = "opus-high", minutes = 3.6, end = "passed" },
+  { setup = "astra-medium", minutes = 1.9, end = "passed" },
+  { setup = "opus-high", minutes = 4.4, end = "passed" },
+  { setup = "astra-medium", minutes = 2.4, end = "passed" },
+  { setup = "sonnet-medium", minutes = 2.8, end = "passed" },
+  { setup = "astra-medium", minutes = 2.1, end = "passed" },
+  { setup = "sonnet-medium", minutes = 2.5, end = "passed" },
+  { setup = "opus-high", minutes = 4.0, end = "passed" },
+]
 
-[[run]]
-setup = "astra-medium"
-passed = false
-minutes = 5.0
+[[match]]
+task = "s-semver-range"
+started = "4d 7h"
+runs = [
+  { setup = "opus-high", minutes = 4.1, end = "passed" },
+  { setup = "carbon", minutes = 1.8, end = "failed" },
+  { setup = "astra-medium", minutes = 2.7, end = "passed" },
+  { setup = "carbon", minutes = 2.0, end = "passed" },
+  { setup = "astra-medium", minutes = 2.4, end = "passed" },
+  { setup = "opus-high", minutes = 3.7, end = "passed" },
+  { setup = "astra-medium", minutes = 2.9, end = "failed" },
+  { setup = "opus-high", minutes = 4.5, end = "passed" },
+  { setup = "carbon", minutes = 1.7, end = "failed" },
+]
 
-[[run]]
-setup = "opus-high"
-passed = true
-minutes = 5.8
+# Gemini's sign-in had ended, so its runs never began.
+[[match]]
+task = "s-env-template"
+started = "2d 5h"
+runs = [
+  { setup = "sonnet-medium", minutes = 2.3, end = "passed" },
+  { setup = "carbon", minutes = 0.1, end = { broken = "login_unavailable" } },
+  { setup = "sonnet-medium", minutes = 2.7, end = "passed" },
+  { setup = "carbon", minutes = 0.1, end = { broken = "login_unavailable" } },
+  { setup = "sonnet-medium", minutes = 2.2, end = "failed" },
+  { setup = "carbon", minutes = 0.1, end = { broken = "login_unavailable" } },
+]
 
-[[run]]
-setup = "astra-medium"
-passed = true
-minutes = 4.6
+[[match]]
+task = "m-task-dag"
+started = "1d 3h"
+runs = [
+  { setup = "opus-high", minutes = 11.4, end = "passed" },
+  { setup = "sonnet-medium", minutes = 8.2, end = "failed" },
+  { setup = "sonnet-medium", minutes = 9.1, end = "passed" },
+  { setup = "opus-high", minutes = 12.6, end = "passed" },
+  { setup = "opus-high", minutes = 10.8, end = "failed" },
+  { setup = "sonnet-medium", minutes = 7.7, end = "failed" },
+]
+
+[[match]]
+task = "m-mini-kv"
+started = "14m"
+runs = [
+  { setup = "astra-medium", minutes = 6.3, end = "passed" },
+  { setup = "opus-high", end = "running" },
+  { setup = "opus-high", end = "queued" },
+  { setup = "astra-medium", end = "queued" },
+]

@@ -7,12 +7,20 @@ import {
 } from "@holt/shared";
 import { useCallback, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { ApiResponseError, fetchArenaRunEvidence, fetchArenaMatch } from "../api.js";
+import { ApiResponseError, fetchArenaRunEvidence } from "../api.js";
 import { CheckIcon, CrossIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";
 import { contendersOf } from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
-import { BackLink, DOLLARS_NOTE, Loading, refusalText, Unloaded, useLoad } from "./common.js";
+import {
+  BackLink,
+  DOLLARS_NOTE,
+  Loading,
+  refusalText,
+  Unloaded,
+  useLoad,
+  useMatch,
+} from "./common.js";
 import { CodeView, PlainText } from "./evidence.js";
 import {
   blankReason,
@@ -261,12 +269,7 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
   const { id = "", runId = "" } = useParams<{ id: string; runId: string }>();
   const { state } = useLocation();
   const [params, setParams] = useSearchParams();
-  const loadMatch = useCallback(
-    (signal: AbortSignal) =>
-      fetchArenaMatch(id, { signal, onUnauthorized }).then((answer) => answer.match),
-    [id, onUnauthorized],
-  );
-  const loaded = useLoad(loadMatch, isRunning);
+  const loaded = useMatch(id, onUnauthorized);
   const loadEvidence = useCallback(
     (signal: AbortSignal) =>
       fetchArenaRunEvidence(runId, { signal, onUnauthorized }).catch((failure: unknown) => {
@@ -397,5 +400,3 @@ export function RunPage({ catalog, onUnauthorized }: PageProps) {
     </section>
   );
 }
-
-const isRunning = ({ status }: { status: string }) => status === "running";

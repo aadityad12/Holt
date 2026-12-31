@@ -7,7 +7,13 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ApiResponseError, arenaRefusal, UnauthorizedError } from "../api.js";
+import {
+  ApiResponseError,
+  arenaRefusal,
+  fetchArenaMatch,
+  fetchArenaResults,
+  UnauthorizedError,
+} from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 
 export interface AuthProps {
@@ -92,6 +98,26 @@ export function useLoad<T>(
 }
 
 const never = () => false;
+
+export const isRunning = (match: { status: string }) => match.status === "running";
+
+/** One match, kept current while it runs. */
+export function useMatch(id: string, onUnauthorized: () => void) {
+  const load = useCallback(
+    (signal: AbortSignal) =>
+      fetchArenaMatch(id, { signal, onUnauthorized }).then((answer) => answer.match),
+    [id, onUnauthorized],
+  );
+  return useLoad(load, isRunning);
+}
+
+export function useResults(onUnauthorized: () => void) {
+  const load = useCallback(
+    (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
+    [onUnauthorized],
+  );
+  return useLoad(load);
+}
 
 /** Runs one request at a time: whether it goes on, and what went wrong with the last one. */
 export function useAction() {

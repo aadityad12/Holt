@@ -1,14 +1,13 @@
 /** `/arena`: which setup to use and what it costs, then every match. */
 import type {
-  ArenaMatchDetailDto,
   ArenaMatchesResponse,
   ArenaMatchSummaryDto,
   ArenaResultsResponse,
   ArenaWaitingMatchDto,
 } from "@holt/shared";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { fetchArenaMatch, fetchArenaResults, removeWaitingArenaMatch } from "../api.js";
+import { removeWaitingArenaMatch } from "../api.js";
 import { CheckIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";
 import { relativeTime } from "../relative-time.js";
@@ -26,11 +25,13 @@ import {
   ArenaLink,
   DOLLARS_NOTE,
   ErrorText,
+  isRunning,
   Loading,
   refusalText,
   StaleNotice,
   useAction,
-  useLoad,
+  useMatch,
+  useResults,
   type AuthProps,
 } from "./common.js";
 import {
@@ -57,12 +58,7 @@ function RunningMatch({
   onUnauthorized,
 }: AuthProps & { match: ArenaMatchSummaryDto; catalog: Catalog }) {
   const { id } = match;
-  const load = useCallback(
-    (signal: AbortSignal) =>
-      fetchArenaMatch(id, { signal, onUnauthorized }).then((answer) => answer.match),
-    [id, onUnauthorized],
-  );
-  const { data } = useLoad(load, isRunning);
+  const { data } = useMatch(id, onUnauthorized);
   const names = setupNames(match.contenders, catalog.recipes);
   const now = (data?.runs ?? [])
     .filter((run) => run.status === "running")
@@ -85,8 +81,6 @@ function RunningMatch({
     </div>
   );
 }
-
-const isRunning = (match: ArenaMatchDetailDto) => match.status === "running";
 
 const WHY_WAITING: Record<NonNullable<ArenaWaitingMatchDto["reason"]>, string> = {
   no_reading: "Holt has no recent reading of a limit it uses",
@@ -448,11 +442,7 @@ export function ResultsPage({ catalog, matches: list, onUnauthorized }: PageProp
   const matches = list.data?.matches;
   // Results change only when another run has ended.
   const ended = matches?.reduce((sum, match) => sum + match.completed_runs, 0);
-  const load = useCallback(
-    (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
-    [onUnauthorized],
-  );
-  const results = useLoad(load);
+  const results = useResults(onUnauthorized);
   const { reload } = results;
   const [seen, setSeen] = useState(ended);
   if (seen !== ended) {
@@ -471,7 +461,7 @@ export function ResultsPage({ catalog, matches: list, onUnauthorized }: PageProp
     );
   }
   const waiting = list.data?.waiting ?? [];
-  const running = matches.find((match) => match.status === "running");
+  const running = matches.find(isRunning);
   return (
     <div className="arena-stack">
       <StaleNotice failure={list.failure} />

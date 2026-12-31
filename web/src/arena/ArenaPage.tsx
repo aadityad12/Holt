@@ -10,7 +10,15 @@ import {
   fetchChatModels,
 } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
-import { ArenaLink, Loading, refusalText, useLoad, type AuthProps, type Loaded } from "./common.js";
+import {
+  ArenaLink,
+  isRunning,
+  Loading,
+  refusalText,
+  useLoad,
+  type AuthProps,
+  type Loaded,
+} from "./common.js";
 import type { Catalog } from "./format.js";
 import { MatchPage } from "./MatchPage.js";
 import { NewMatch } from "./NewMatch.js";
@@ -51,7 +59,7 @@ async function loadCatalog(options: {
 
 /** A running match changes by itself, and a waiting one may start by itself. */
 const isChanging = ({ matches, waiting = [] }: ArenaMatchesResponse) =>
-  waiting.length > 0 || matches.some((match) => match.status === "running");
+  waiting.length > 0 || matches.some(isRunning);
 
 export function ArenaPage({ onUnauthorized }: AuthProps) {
   const { pathname } = useLocation();
@@ -72,7 +80,7 @@ export function ArenaPage({ onUnauthorized }: AuthProps) {
     lastPath.current = pathname;
   }, [pathname, reloadMatches]);
 
-  const running = matches.data?.matches.find((match) => match.status === "running");
+  const running = matches.data?.matches.find(isRunning);
   const isTab = /^\/arena(?:\/tasks|\/setups)?\/?$/.test(pathname);
   if (catalog === undefined) {
     const isAbsent = failure instanceof ApiResponseError && failure.status === 404;

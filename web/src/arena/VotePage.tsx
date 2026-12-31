@@ -48,7 +48,7 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
     answer: ArenaVoteResponse;
     match: ArenaMatchDetailDto;
   }>();
-  const { busy, error, run } = useAction();
+  const { busy, error, setError, run } = useAction();
   const ballot = data?.ballot ?? undefined;
   const reveal = told !== undefined && told.ballot === ballot?.id ? told : undefined;
   const isOpen = ballot !== undefined && reveal === undefined && !busy;
@@ -57,9 +57,12 @@ export function VotePage({ catalog, matches, onUnauthorized }: PageProps) {
     if (!isOpen) return;
     run(async () => {
       const answer = await voteArenaBallot(ballot.id, vote, { onUnauthorized });
-      const { match } = await fetchArenaMatch(id, { onUnauthorized });
-      setTold({ ballot: ballot.id, answer, match });
       matches.reload();
+      const names = await fetchArenaMatch(id, { onUnauthorized }).catch(() => undefined);
+      if (names === undefined) {
+        setError("Your vote is saved, but Holt could not load which setups these were.");
+        reload();
+      } else setTold({ ballot: ballot.id, answer, match: names.match });
     }, "Unable to save your vote.");
   };
   useEffect(() => {

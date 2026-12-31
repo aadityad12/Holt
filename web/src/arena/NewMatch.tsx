@@ -15,12 +15,11 @@ import {
   type ArenaSetupRef,
   type ArenaTaskSummaryDto,
 } from "@holt/shared";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   arenaRefusal,
   estimateArenaMatch,
-  fetchArenaResults,
   startArenaMatch,
   UnauthorizedError,
   waitArenaMatch,
@@ -32,10 +31,11 @@ import {
   BackLink,
   DOLLARS_NOTE,
   ErrorText,
+  isRunning,
   Loading,
   refusalText,
   useAction,
-  useLoad,
+  useResults,
   type AuthProps,
 } from "./common.js";
 import {
@@ -363,12 +363,7 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
     );
 
   const ready = useReadiness(catalog, onUnauthorized);
-  const { data: results } = useLoad(
-    useCallback(
-      (signal: AbortSignal) => fetchArenaResults({ signal, onUnauthorized }),
-      [onUnauthorized],
-    ),
-  );
+  const { data: results } = useResults(onUnauthorized);
   const isTooMany = chosen.size > ARENA_MAX_SETUPS_PER_MATCH;
   const request: ArenaEstimateRequest | undefined =
     taskId === "" || chosen.size === 0 || isTooMany
@@ -383,7 +378,7 @@ export function NewMatch({ catalog, matches, onUnauthorized }: PageProps) {
         };
   const { estimate, isCurrent, failure, retry, replace } = useEstimate(request, onUnauthorized);
   const { busy, error, setError, run } = useAction();
-  const running = matches.data?.matches.find((match) => match.status === "running");
+  const running = matches.data?.matches.find(isRunning);
   const blocked = isCurrent
     ? (estimate?.setups.filter((setup) => setup.unavailable_reason !== null) ?? [])
     : [];

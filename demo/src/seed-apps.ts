@@ -8,7 +8,7 @@ import type { Db } from "../../server/src/db.js";
 import { prepareUsageUpsert } from "../../server/src/usage/store.js";
 import { loadPriceCatalog } from "../../server/src/usage/prices.js";
 import type { Clock } from "./clock.js";
-import type { Seed } from "./seed.js";
+import type { Seed, SeedArena } from "./seed.js";
 
 export type Api = (
   method: "GET" | "POST" | "PUT" | "PATCH",
@@ -219,107 +219,119 @@ export async function seedUsage({ api, db, seed, clock, pushSession }: AppsConte
   }
 }
 
+/** Matches that ended earlier, and one that is going on: rows, for no agent runs here. */
 export async function seedArena({ api, db, seed, clock }: AppsContext): Promise<void> {
-  const { arena } = seed;
-  const recipes = new Map<string, number>();
-  for (const setup of arena.setup) {
-    const made = (await api("POST", "/api/arena/recipes", {
-      id: setup.id,
-      name: setup.name,
-      tool: setup.tool,
-      model: setup.model,
-      ...(setup.effort === undefined ? {} : { effort: setup.effort }),
-      provider_account: setup.provider_account,
-    })) as { recipe: { version: number } };
-    recipes.set(setup.id, made.recipe.version);
+  const setups = new Map<string, SeedArena["setup"][number] & { version: number }>();
+  for (const setup of seed.arena.setup) {
+    const made = (await api("POST", "/api/arena/recipes", { ...setup, limit_5h: undefined })) as {
+      recipe: { version: number };
+    };
+    setups.set(setup.id, { ...setup, version: made.recipe.version });
   }
   const { tasks } = (await api("GET", "/api/arena/tasks")) as {
     tasks: { id: string; version: string }[];
   };
-  const task = tasks.find((entry) => entry.id === arena.task);
-  if (task === undefined) throw new Error(`demo seed: there is no Arena task ${arena.task}`);
-  const matchId = `match-${randomBytes(8).toString("hex")}`;
-  const started = clock.ms(arena.started);
-  const repeats = Math.max(
-    ...arena.setup.map((setup) => arena.run.filter((run) => run.setup === setup.id).length),
+  const insertMatch = db.prepare(
+    `INSERT INTO arena_matches (id, task_id, task_version, repeats, status, estimate_hash,
+       created_at, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  let at = started;
   const insertRun = db.prepare(
     `INSERT INTO arena_runs (id, match_id, task_id, task_version, recipe_id, recipe_version,
-       provider_account, provider_accounts, repeat_number, schedule_order, status, session_id,
-       check_passed, check_exit_code, started_at, ended_at, duration_ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'finished', ?, ?, ?, ?, ?, ?)`,
+       provider_account, provider_accounts, repeat_number, schedule_order, status, failure,
+       session_id, check_passed, check_exit_code, started_at, ended_at, duration_ms,
+       limit_5h_delta, limit_5h_blank_reason, limit_7d_blank_reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const upsert = prepareUsageUpsert(db, loadPriceCatalog());
-  const seen = new Map<string, number>();
-  const rows: Parameters<typeof insertRun.run>[] = [];
-  for (const [order, run] of arena.run.entries()) {
-    const setup = arena.setup.find((entry) => entry.id === run.setup);
-    if (setup === undefined) throw new Error(`demo seed: arena run of unknown setup ${run.setup}`);
-    const repeat = (seen.get(setup.id) ?? 0) + 1;
-    seen.set(setup.id, repeat);
-    const duration = Math.round(run.minutes * 60_000);
-    const sessionId = `holt-${randomBytes(4).toString("hex")}`;
-    rows.push([
-      `run-${randomBytes(8).toString("hex")}`,
-      matchId,
-      task.id,
-      task.version,
-      setup.id,
-      recipes.get(setup.id)!,
-      setup.provider_account,
-      JSON.stringify([setup.provider_account]),
-      repeat,
-      order,
-      sessionId,
-      run.passed ? 1 : 0,
-      run.passed ? 0 : 1,
-      iso(at),
-      iso(at + duration),
-      duration,
-    ]);
-    const scale = wobble(sessionId);
-    upsert(
-      {
-        ts: at + duration,
-        provider: setup.tool === "codex" ? "codex" : setup.tool === "gemini" ? "gemini" : "claude",
-        model: setup.model,
-        native_session_id: randomUUID(),
-        dedupe_id: `demo:arena:${sessionId}`,
-        service_tier: "standard",
-        input_tokens: Math.round(60_000 * scale),
-        cache_read_tokens: Math.round(900_000 * scale),
-        cache_write_5m_tokens:
-          setup.tool === "codex" || setup.tool === "gemini" ? 0 : Math.round(80_000 * scale),
-        cache_write_1h_tokens: 0,
-        output_tokens: Math.round(22_000 * scale),
-        reasoning_tokens:
-          setup.tool === "codex" || setup.tool === "gemini" ? Math.round(9_000 * scale) : 0,
-        web_search_requests: 0,
-        cache_split_assumed: false,
-        parser_version: 1,
-      },
-      sessionId,
-      "arena",
-    );
-    at += duration + 30_000;
-  }
-  db.transaction(() => {
-    db.prepare(
-      `INSERT INTO arena_matches (id, task_id, task_version, repeats, status, estimate_hash,
-         created_at, started_at, ended_at) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
-    ).run(
+  for (const match of seed.arena.match) {
+    const task = tasks.find((entry) => entry.id === match.task);
+    if (task === undefined) throw new Error(`demo seed: there is no Arena task ${match.task}`);
+    const matchId = `match-${randomBytes(8).toString("hex")}`;
+    const started = clock.ms(match.started);
+    const runsOf = (id: string) => match.runs.filter((run) => run.setup === id);
+    const repeats = Math.max(...match.runs.map((run) => runsOf(run.setup).length));
+    const isOver = match.runs.every((run) => run.minutes !== undefined);
+    const length = match.runs.reduce((sum, run) => sum + (run.minutes ?? 0) * 60_000 + 30_000, 0);
+    insertMatch.run(
       matchId,
       task.id,
       task.version,
       repeats,
+      isOver ? "completed" : "running",
       "0".repeat(64),
       iso(started),
       iso(started),
-      iso(at),
+      isOver ? iso(started + length) : null,
     );
-    for (const row of rows) insertRun.run(...row);
-  })();
+    let at = started;
+    for (const [order, run] of match.runs.entries()) {
+      const setup = setups.get(run.setup);
+      if (setup === undefined)
+        throw new Error(`demo seed: arena run of unknown setup ${run.setup}`);
+      const { end } = run;
+      const isGraded = end === "passed" || end === "failed";
+      const duration = run.minutes === undefined ? null : Math.round(run.minutes * 60_000);
+      const sessionId = `holt-${randomBytes(4).toString("hex")}`;
+      // The same at every start, unlike the ids.
+      const scale = wobble(match.task, order);
+      const share = isGraded && setup.limit_5h !== undefined ? setup.limit_5h * scale : null;
+      const unread =
+        setup.limit_5h === undefined
+          ? "unsupported_provider"
+          : isGraded
+            ? "missing_before_reading"
+            : "run_not_finished";
+      insertRun.run(
+        `run-${randomBytes(8).toString("hex")}`,
+        matchId,
+        task.id,
+        task.version,
+        setup.id,
+        setup.version,
+        setup.provider_account,
+        JSON.stringify([setup.provider_account]),
+        runsOf(setup.id).indexOf(run) + 1,
+        order,
+        isGraded ? "finished" : typeof end === "string" ? end : "failed",
+        typeof end === "string" ? null : end.broken,
+        sessionId,
+        isGraded ? Number(end === "passed") : null,
+        isGraded ? Number(end === "failed") : null,
+        end === "queued" ? null : iso(at),
+        duration === null ? null : iso(at + duration),
+        duration,
+        share === null ? null : Math.round(share * 10) / 10,
+        share === null ? unread : null,
+        unread,
+      );
+      if (duration === null) continue;
+      at += duration + 30_000;
+      if (!isGraded) continue;
+      const isClaude = setup.tool === "claude";
+      const tokens = (perMinute: number) => Math.round(perMinute * run.minutes! * scale);
+      upsert(
+        {
+          ts: at - 30_000,
+          provider: setup.tool as "claude" | "codex" | "gemini",
+          model: setup.model,
+          native_session_id: randomUUID(),
+          dedupe_id: `demo:arena:${sessionId}`,
+          service_tier: "standard",
+          input_tokens: tokens(12_000),
+          cache_read_tokens: tokens(180_000),
+          cache_write_5m_tokens: isClaude ? tokens(16_000) : 0,
+          cache_write_1h_tokens: 0,
+          output_tokens: tokens(4_400),
+          reasoning_tokens: isClaude ? 0 : tokens(1_800),
+          web_search_requests: 0,
+          cache_split_assumed: false,
+          parser_version: 1,
+        },
+        sessionId,
+        "arena",
+      );
+    }
+  }
 }
 
 export function seedHistory({ db, seed, clock }: AppsContext): void {

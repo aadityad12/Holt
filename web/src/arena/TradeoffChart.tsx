@@ -12,47 +12,25 @@ import {
 } from "./format.js";
 import { placePoints, RADIUS, ticksTo } from "./plot.js";
 
+const USES = "uses less";
 const AXES = [
-  {
-    id: "cost",
-    label: "Cost",
-    title: "Cost of a run",
-    less: "cheaper",
-    unit: 1,
-    format: formatDollars,
-  },
-  {
-    id: "tokens",
-    label: "Tokens",
-    title: "Tokens of a run",
-    less: "uses less",
-    unit: 1,
-    format: formatTokens,
-  },
+  { id: "cost", label: "Cost", title: "Cost of a run", less: "is cheaper", format: formatDollars },
+  { id: "tokens", label: "Tokens", title: "Tokens of a run", less: USES, format: formatTokens },
   {
     id: "limit5h",
     label: "5-hour limit",
     title: "Share of the 5-hour limit a run uses",
-    less: "uses less",
-    unit: 1,
+    less: USES,
     format: formatPlan,
   },
   {
     id: "limit7d",
     label: "Weekly limit",
     title: "Share of the weekly limit a run uses",
-    less: "uses less",
-    unit: 1,
+    less: USES,
     format: formatPlan,
   },
-  {
-    id: "time",
-    label: "Time",
-    title: "Time of a run",
-    less: "faster",
-    unit: 60_000,
-    format: formatDuration,
-  },
+  { id: "time", label: "Time", title: "Time of a run", less: "is faster", format: formatDuration },
 ] as const;
 
 /** The width the chart has, kept current. */
@@ -88,8 +66,10 @@ export function TradeoffChart({
   const unknown = rows.filter((row) => row.score !== null && row[picked] === null);
   const height = phone ? 280 : 320;
   const area = { left: 46, right: width - 18, top: 16, bottom: height - 30 };
-  const ticks = ticksTo(Math.max(0, ...known.map((row) => row[picked]!)) / axis.unit).map(
-    (tick) => tick * axis.unit,
+  // Round minutes, not round milliseconds.
+  const unit = picked === "time" ? 60_000 : 1;
+  const ticks = ticksTo(Math.max(0, ...known.map((row) => row[picked]!)) / unit).map(
+    (tick) => tick * unit,
   );
   const max = ticks.at(-1)!;
   const points = placePoints(
@@ -210,8 +190,7 @@ export function TradeoffChart({
             >
               <circle className="arena-point-dot" cx="7" cy="7" r="5" />
             </svg>
-            Another setup does at least as well and{" "}
-            {axis.less === "uses less" ? axis.less : `is ${axis.less}`}
+            Another setup does at least as well and {axis.less}
           </p>
         ) : null}
         {unknown.length === 0 || points.length === 0 ? null : (

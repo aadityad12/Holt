@@ -798,6 +798,17 @@ describe("a blind vote", () => {
     expect(document.body.innerHTML).not.toMatch(names);
   });
 
+  it("says that a vote is saved when it cannot say who was who", async () => {
+    const server = serve({ [`${MATCHES}/${VOTED.id}`]: refuse(500, {}) });
+    open(path);
+    fireEvent.click(await screen.findByRole("button", { name: /Left is better/ }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Your vote is saved, but Holt could not load which setups these were.",
+    );
+    // The next pair is asked for, not the same one again.
+    await waitFor(() => expect(server.count(`${MATCHES}/${VOTED.id}/ballot`)).toBe(2));
+  });
+
   it("stays blind when the vote could not be saved", async () => {
     serve({ [VOTE]: refuse(500, {}) });
     open(path);

@@ -52,7 +52,7 @@ folder, with all migrations. The data is put in through Holt's own routes and
 services wherever they exist: projects, chats and pick sessions, Applier roles
 and their Prepare runs, Inbox items and their summaries, usage pushes, limits,
 plans and Arena setups. What happened earlier in the week is then dated back.
-The rest (chats that ended, History, the finished Arena match, usage counts) is
+The rest (chats that ended, History, the Arena matches, usage counts) is
 written as rows of the same tables.
 
 What would leave the computer or start a process is replaced, in
@@ -105,7 +105,7 @@ Everything shown is in `demo/seed`, as TOML files to read and edit:
 | `documents.toml` | What the scripted model answers to the Applier and the Inbox     |
 | `inbox.toml`     | Inbox items                                                      |
 | `usage.toml`     | Four weeks of token counts, two subscriptions and their limits   |
-| `arena.toml`     | Two setups and one finished match                                |
+| `arena.toml`     | Four setups and their matches, one with broken runs, one running |
 | `history.toml`   | Sessions that were cleaned up                                    |
 
 Times are relative to when the demo starts (`"2d 3h"` is two days and three

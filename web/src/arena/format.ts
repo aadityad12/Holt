@@ -167,10 +167,13 @@ const FAILURES: Readonly<Record<string, string>> = {
   task_permissions: "The task’s files on this machine are not safe to use. Update Holt.",
   hidden_tests: "The hidden tests could not be added. Repeat the run.",
   check_failed: "The tests could not be started. Repeat the run.",
+  usage_limit:
+    "This account reached the limit of its plan. Repeat the run when the limit has been reset.",
   agent_failed: "The tool stopped with an error of its own. Repeat the run.",
   start_failed: "The tool could not be started. Repeat the run.",
   unavailable: "This setup cannot run on this Holt. Change the setup.",
   cleanup_failed: "The run’s files could not be cleared away. Repeat the run.",
+  overdue: "The run did not end in time, so Holt ended it. Repeat the run.",
   runner_error: "Holt hit an error of its own. Repeat the run.",
 };
 

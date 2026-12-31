@@ -1,8 +1,8 @@
 /** `/arena/:id`: one match, a column for each setup and a cell for each run. */
 import { arenaRunVerdict, type ArenaMatchDetailDto, type ArenaRunDto } from "@holt/shared";
-import { useCallback, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { cancelArenaMatch, deleteArenaMatch, fetchArenaMatch } from "../api.js";
+import { cancelArenaMatch, deleteArenaMatch } from "../api.js";
 import { CheckIcon, CrossIcon } from "../components/icons.js";
 import { relativeTime } from "../relative-time.js";
 import { answerOf, contendersOf, type Contender } from "./answer.js";
@@ -12,9 +12,10 @@ import {
   BackLink,
   ConfirmAction,
   DOLLARS_NOTE,
+  isRunning,
   StaleNotice,
   Unloaded,
-  useLoad,
+  useMatch,
 } from "./common.js";
 import {
   failureText,
@@ -206,17 +207,10 @@ function headlineOf(
   return answer;
 }
 
-const isRunning = (match: ArenaMatchDetailDto) => match.status === "running";
-
 export function MatchPage({ catalog, matches, onUnauthorized }: PageProps): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const load = useCallback(
-    (signal: AbortSignal) =>
-      fetchArenaMatch(id, { signal, onUnauthorized }).then((answer) => answer.match),
-    [id, onUnauthorized],
-  );
-  const loaded = useLoad(load, isRunning);
+  const loaded = useMatch(id, onUnauthorized);
   const { data: match, failure, setData } = loaded;
   const back = { to: "/arena", label: "Results" };
   if (match === undefined) return <Unloaded what="match" back={back} loaded={loaded} />;
