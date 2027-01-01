@@ -47,6 +47,7 @@ import {
 import { ChatConnection, socketUrl } from "../chat/connection.js";
 import { useFitInput } from "../chat/fit-input.js";
 import { isSendKey } from "../chat/send-key.js";
+import { toFile, type TextFile } from "../pulls/handoff.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 import {
@@ -82,7 +83,7 @@ export interface ChatLiveState {
 export interface InsertedDraft {
   id: number;
   text: string;
-  file?: File | undefined;
+  file?: TextFile | undefined;
   /** What the chat has to be allowed for it. */
   level?: "read" | "full" | undefined;
 }
@@ -153,6 +154,28 @@ function writeChatDraft(sessionId: string, value: string): void {
     else sessionStorage.setItem(draftStorageKey(sessionId), value);
   } catch {
     // Ignore storage quota or private browsing errors.
+  }
+}
+
+/** What was put in with a level or a file: both hold for the message that is sent with it. */
+type Task = Pick<InsertedDraft, "file" | "level">;
+const taskStorageKey = (sessionId: string): string => `holt:chat-task:${sessionId}`;
+
+/** Kept as long as the draft: without it, a message that only asks to read goes out at any level. */
+function readTask(sessionId: string): Task | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(taskStorageKey(sessionId)) ?? "null") as Task | null;
+  } catch {
+    return null;
+  }
+}
+
+function keepTask(sessionId: string, task: Task | null): void {
+  try {
+    if (task === null) sessionStorage.removeItem(taskStorageKey(sessionId));
+    else sessionStorage.setItem(taskStorageKey(sessionId), JSON.stringify(task));
+  } catch {
+    // As with the draft.
   }
 }
 
@@ -683,12 +706,14 @@ export function ChatView({
   }>({ text: "" });
   const setProblem = useCallback((text: string) => setProblemState({ text }), []);
   const [away, setAway] = useState(false);
-  /** What was put in with a level or a file: the level holds for what is sent with it. */
-  const [task, setTask] = useState<InsertedDraft | null>(null);
+  const [task, setTask] = useState<Task | null>(() => readTask(sessionId));
   const setDraft = useCallback(
     (value: string) => {
       setDraftState(value);
-      if (value.trim() === "") setTask(null);
+      if (value.trim() === "") {
+        setTask(null);
+        keepTask(sessionId, null);
+      }
       writeChatDraft(sessionId, value);
     },
     [sessionId],
@@ -720,8 +745,8 @@ export function ChatView({
     const file = task?.file;
     if (file === undefined || !canAttach) return;
     for (const { localId, name } of attached) if (name === file.name) remove(localId);
-    addFiles([file]);
-    setTask({ ...task!, file: undefined });
+    addFiles([toFile(file)]);
+    setTask({ level: task?.level });
   }, [task, canAttach, attached, addFiles, remove]);
 
   useEffect(() => {
@@ -816,7 +841,7 @@ export function ChatView({
     setQueuedMessages([]);
     setQueueOpen(false);
     setDraftState(readChatDraft(sessionId));
-    setTask(null);
+    setTask(readTask(sessionId));
     setContinueChoice(null);
     setSwitchingTo(null);
     setProblem("");
@@ -857,7 +882,9 @@ export function ChatView({
     const replaced = isTask ? lastTask : "";
     if (isTask) {
       lastTask = insertDraft.text;
-      setTask(insertDraft);
+      const { file, level } = insertDraft;
+      setTask({ file, level });
+      keepTask(sessionId, { file, level });
     }
     setDraftState((current) => {
       const next =
@@ -1086,7 +1113,9 @@ export function ChatView({
   // What is shown changes when the server says so, over the socket.
   const selectPermission = (level: ChatPermission): void => {
     setProblem("");
-    setTask(null);
+    setTask((current) => current && { file: current.file });
+    const kept = readTask(sessionId);
+    if (kept !== null) keepTask(sessionId, { file: kept.file });
     putChatPermission(sessionId, level).catch((failure: unknown) => {
       if (failure instanceof UnauthorizedError) return unauthorized();
       setProblem(

@@ -42,10 +42,17 @@ export function handoffOf(value: unknown): Handoff | null {
   };
 }
 
-export const fileOf = ({ number, material }: Handoff): File | undefined =>
-  material === undefined
-    ? undefined
-    : new File([material], `pull-request-${number}.txt`, { type: "text/plain" });
+/** A file that goes along, in a form that can be kept with the draft. */
+export interface TextFile {
+  name: string;
+  text: string;
+}
+
+export const fileOf = ({ number, material }: Handoff): TextFile | undefined =>
+  material === undefined ? undefined : { name: `pull-request-${number}.txt`, text: material };
+
+export const toFile = ({ name, text }: TextFile): File =>
+  new File([text], name, { type: "text/plain" });
 
 /** Whether a message can be sent to a chat now. A helper works for its own chat only. */
 export function canGoOn(
@@ -70,9 +77,12 @@ export async function startHandoff(
   handoff: Handoff,
   navigate: NavigateFunction,
 ): Promise<void> {
+  const { pathname } = window.location;
   const project =
     (await fetchProjects()).find((known) => known.repo?.toLowerCase() === repo.toLowerCase()) ??
     (await postProject({ repo }));
+  // A clone takes minutes, and the owner may be somewhere else by now.
+  if (window.location.pathname !== pathname) return;
   navigate(`/new?project=${encodeURIComponent(project.id)}`, {
     state: { prefillMessage: handoff.message, pull: handoff },
   });

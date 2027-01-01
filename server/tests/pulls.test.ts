@@ -43,6 +43,9 @@ const comment = (id: number, login: string, day: number, body = "Please add a te
 });
 
 /** GitHub, as far as the reader asks it. `answers` is by path, without the query. */
+const COMMITS = "/repos/octo/widgets/pulls/12/commits";
+const committed = (date: string) => [{ commit: { committer: { date } }, author: { login: "me" } }];
+
 function github(over: Record<string, unknown> = {}, pull: Record<string, unknown> = {}) {
   const answers: Record<string, unknown> = {
     "/repos/octo/widgets/pulls/12": {
@@ -61,9 +64,7 @@ function github(over: Record<string, unknown> = {}, pull: Record<string, unknown
     "/repos/octo/widgets/issues/12/comments": [],
     "/repos/octo/widgets/pulls/12/reviews": [],
     "/repos/octo/widgets/pulls/12/comments": [],
-    "/repos/octo/widgets/pulls/12/commits": [
-      { commit: { committer: { date: "2026-12-10T10:00:00Z" } }, author: { login: "me" } },
-    ],
+    [COMMITS]: committed("2026-12-10T10:00:00Z"),
     [`/repos/octo/widgets/commits/${SHA}/check-runs`]: { check_runs: [] },
     [`/repos/octo/widgets/commits/${SHA}/status`]: { statuses: [] },
     "/repos/octo/widgets/pulls/12/files": [
@@ -536,6 +537,7 @@ describe("reading GitHub", () => {
         inCode(8, "ann", 16),
         inCode(9, "bo", 17, { in_reply_to_id: 7 }),
       ],
+      [COMMITS]: committed("2026-12-16T20:00:00Z"),
       // Above what fits into 32 bits, the numbers are words there.
       "/graphql": threads({ 6: "resolved", 7: "open", 8: "outdated" }),
     });
@@ -570,6 +572,7 @@ describe("reading GitHub", () => {
         inCode(7, "ann", 16, { line: null }),
         inCode(8, "me", 17, { line: null, subject_type: "file" }),
       ],
+      [COMMITS]: committed("2026-12-16T20:00:00Z"),
       "/graphql": limited,
     });
     const t = await followed(hub);
@@ -772,12 +775,14 @@ describe("reading GitHub", () => {
     expect(chat!.checks[1]).toMatchObject({ name: "cov", title: "Fix #12: cov" });
     expect(chat!.checks[1]!.message).toContain("number 2 of `failed_checks`");
 
-    // Without the notes the check can still be handed over.
+    // What GitHub does not give is left out, and the rest stays.
     hub.answers["/repos/octo/widgets/check-runs/77/annotations"] = new Response("", {
       status: 403,
     });
     const other = await followed(hub);
-    expect((await other.service.detail(KEY))!.chat!.material).toContain("2 tests failed");
+    expect(inside((await other.service.detail(KEY))!.chat!.material)[0]).toMatchObject({
+      failed_checks: [{ github_says: "2 tests failed\nFailed step: Run tests" }, { name: "cov" }],
+    });
   });
 });
 
