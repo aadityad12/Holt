@@ -2,6 +2,8 @@
 # /usr/local/lib/holt/codex/requirements.toml; holt-chat.service sees that directory as
 # /etc/codex (BindReadOnlyPaths), so they hold the Codex of chats and nothing else: the
 # owner's own Codex, and terminal sessions, read the machine's /etc/codex as before.
+# provision.sh makes the requirements of Arena runs from this file: they also allow the
+# external sandbox, and only holt-arena.service sees them.
 #
 # Codex will not let a config file, a repo or a flag undo any of these. The chat runner
 # (agent-runner/chat-codex.mjs) refuses to start a chat unless Codex reports them.

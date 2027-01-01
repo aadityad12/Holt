@@ -2,11 +2,11 @@
  * Permanent 52px vertical app strip on desktop: one calm anchor that never disappears or swaps
  * out when moving between Chat, Scout, Inbox, Applier, Arena, and System.
  */
-import { currentLogo } from "@holt/shared";
 import type { ComponentType } from "react";
 import { Link } from "react-router-dom";
 import type { SyncState } from "../App.js";
 import {
+  HoltMark,
   ApplierIcon,
   ArenaIcon,
   InboxIcon,
@@ -70,9 +70,7 @@ export function AppStrip({
   return (
     <nav className="app-strip" aria-label="Apps">
       <Link to="/new" className="app-strip-brand" aria-label="Holt" title="Holt">
-        <svg aria-hidden="true" width="24" height="24" viewBox="0 0 120 104" fillRule="evenodd">
-          <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
-        </svg>
+        <HoltMark />
       </Link>
 
       <div className="app-strip-group">

@@ -55,6 +55,7 @@ function createMinimalTask(
     schema_version: 1,
     id: "sample-task",
     title: "Sample task",
+    summary: "Add two numbers.",
     tier: "S",
     kind: "bulk-implementation",
     time_limit_seconds: 300,
@@ -187,15 +188,31 @@ describe("task folder loading and deterministic versioning", () => {
 
     // Invalid tier ("L" not yet in scope)
     const badTierDir = createMinimalTask(makeTempDir(), {
-      manifest: { tier: "L" },
+      manifest: { tier: "XL" },
     });
     await expect(loadArenaTask(badTierDir)).rejects.toThrowError(ArenaTaskError);
+  });
 
-    // Hidden test colliding with starting point file
-    const collideDir = createMinimalTask(makeTempDir(), {
-      extraHiddenFiles: { "src/index.mjs": { content: "// collision" } },
+  it.each([
+    ["file on file", "src/index.mjs", "src/index.mjs"],
+    ["folder on file", "check", "check/one.mjs"],
+    ["folder on file, further down", "check/a", "check/a/b/one.mjs"],
+    ["file on folder", "check/one.mjs", "check"],
+  ])("refuses hidden files that cannot be copied in: %s", async (_name, starting, hidden) => {
+    const dir = createMinimalTask(makeTempDir(), {
+      extraStartingFiles: { [starting]: { content: "// seen" } },
+      extraHiddenFiles: { [hidden]: { content: "// hidden" } },
     });
-    await expect(loadArenaTask(collideDir)).rejects.toThrowError(ArenaTaskError);
+    await expect(loadArenaTask(dir)).rejects.toThrowError(`"${hidden}" collides with a path`);
+  });
+
+  it("refuses a hidden file in the place of an empty folder, and takes a like name", async () => {
+    const dir = createMinimalTask(makeTempDir(), {
+      extraHiddenFiles: { "src-check/one.mjs": { content: "// beside src" } },
+    });
+    await expect(loadArenaTask(dir)).resolves.toMatchObject({ id: "sample-task" });
+    mkdirSync(join(dir, "starting-point", "src-check", "one.mjs"), { recursive: true });
+    await expect(loadArenaTask(dir)).rejects.toThrowError("collides with a path");
   });
 
   it("loadArenaTasks enforces folder-name matching and rejects symlinks", async () => {

@@ -230,7 +230,7 @@ export interface StartOptions {
    * held, because the real one clears its staging folder. Without it, Arena reads
    * work and match creation is refused. The entrypoint sets it in production only.
    */
-  createArenaRunner?: (providers: Providers) => ArenaRunner;
+  createArenaRunner?: (options: { providers: Providers }) => ArenaRunner;
   /** Where Arena task folders live. Defaults to the repo's `arena/tasks`. */
   arenaTasksDir?: string;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
@@ -638,13 +638,14 @@ export async function startServer(
       },
       () => chatModels.providers(),
     );
+    const kindOf = (name: string) => {
+      const provider = providers.get(name);
+      return provider === undefined ? undefined : chatKind(provider);
+    };
     const quota = QuotaSaver.open({
       db,
       audit,
-      kindOf: (name) => {
-        const provider = providers.get(name);
-        return provider === undefined ? undefined : chatKind(provider);
-      },
+      kindOf,
       logger,
     });
     const applier = Applier.open({
@@ -947,11 +948,13 @@ export async function startServer(
       audit,
       hasCapacity: () => sessions.hasCapacity(),
       quota,
+      kindOf,
+      projectDir: (id) => workspaces.projects.get(id)?.dir,
       collectUsage: (sessionId, provider) => usageCollector.pollSessionById(sessionId, provider),
       logger,
       ...(options.createArenaRunner === undefined
         ? {}
-        : { runner: options.createArenaRunner(providers) }),
+        : { runner: options.createArenaRunner({ providers }) }),
       ...(options.arenaTasksDir === undefined ? {} : { tasksDir: options.arenaTasksDir }),
     });
     // What was asked before this start cannot be answered: the runners and the hooks that

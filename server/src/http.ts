@@ -662,6 +662,10 @@ export function buildApp(deps: AppDependencies): HoltApp {
       ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
     });
     if (webStatic !== undefined) {
+      // Home-screen installers may fetch the pairing page's icons without browser cookies.
+      for (const [path, serveIcon] of webStatic.installIcons) {
+        pages.get(path, { config: { access: "pairing" } }, serveIcon);
+      }
       pages.get("/", async (request, reply) => {
         return webStatic.serveIndex(request, reply) ?? reply.code(404).send({ error: "not_found" });
       });

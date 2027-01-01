@@ -18,6 +18,7 @@ import { ScoutSync } from "../../server/src/scout/sync.js";
 import { DEMO_PACE, ScriptedChatLauncher, type PaceOptions } from "./chat-runner.js";
 import { createClock, type Clock } from "./clock.js";
 import {
+  demoArenaRunner,
   createDemoAgentctl,
   demoAvailability,
   demoChangesInspector,
@@ -151,6 +152,7 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
       ),
       agentctl: createDemoAgentctl(),
       sessionRunner: demoSessionRunner,
+      createArenaRunner: () => demoArenaRunner,
       chatLauncher,
       chatWork: chatWork.chatWork,
       latexCompiler: demoLatex,
@@ -200,6 +202,7 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
     try {
       await seedAfterStart({
         server: running,
+        dataDir: config.data_dir,
         seed,
         clock,
         origin: DEMO_PUBLIC_ORIGIN,

@@ -77,9 +77,18 @@ describe("Vite build output (CSP and PWA assets)", () => {
     expect(manifest.theme_color).toMatch(/^#[0-9a-f]{6}$/i);
     expect(manifest.background_color).toMatch(/^#[0-9a-f]{6}$/i);
 
-    const icon192 = readFileSync(join(outDir, "icons/icon-192.png"));
-    const icon512 = readFileSync(join(outDir, "icons/icon-512.png"));
-    const iconMaskable = readFileSync(join(outDir, "icons/icon-512-maskable.png"));
+    const html = readFileSync(join(outDir, "index.html"), "utf8");
+    expect(html).toContain('rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"');
+    const touch = readFileSync(join(outDir, "apple-touch-icon.png"));
+    expect(pngDimensions(touch)).toEqual({ width: 180, height: 180 });
+    expect(touch).toEqual(readFileSync(join(WEB_DIR, "../docs/brand/holt-touch.png")));
+    for (const { src, sizes } of manifest.icons) {
+      const { width, height } = pngDimensions(readFileSync(join(outDir, src)));
+      expect(sizes).toBe(`${width}x${height}`);
+    }
+    const icon192 = readFileSync(join(outDir, "icons/holt-192.png"));
+    const icon512 = readFileSync(join(outDir, "icons/holt-512.png"));
+    const iconMaskable = readFileSync(join(outDir, "icons/holt-512-maskable.png"));
     expect(pngDimensions(icon192)).toEqual({ width: 192, height: 192 });
     expect(pngDimensions(icon512)).toEqual({ width: 512, height: 512 });
     expect(pngDimensions(iconMaskable)).toEqual({ width: 512, height: 512 });

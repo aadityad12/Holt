@@ -11,8 +11,8 @@ import {
   type ReactNode,
 } from "react";
 import { useNavigate } from "react-router-dom";
-import { CloseIcon, SearchIcon } from "../components/icons.js";
-import { APP_LABELS, SYSTEM_PAGES, type HoltApp } from "./app-model.js";
+import { AppSymbol, CloseIcon, SearchIcon } from "../components/icons.js";
+import { appOf, APP_LABELS, SYSTEM_PAGES, type HoltApp } from "./app-model.js";
 
 export interface PaletteChat {
   id: string;
@@ -201,6 +201,7 @@ export function CommandPalette({
                   onMouseEnter={() => setSelected(idx)}
                   onClick={() => choose(item)}
                 >
+                  {item.group !== "Chats" && <AppSymbol name={appOf(item.to)} />}
                   <span className="palette-item-label">{item.label}</span>
                   {item.tag ? <span className="palette-item-tag">{item.tag}</span> : null}
                 </button>

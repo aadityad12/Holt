@@ -1,4 +1,6 @@
-/** The line icons of the app, inline so the strict CSP needs no exception. */
+/** Holt symbols and interface icons, inline so the strict CSP needs no exception. */
+import { currentLogo } from "@holt/shared";
+import { appSymbols } from "./app-symbols.js";
 import type { ReactNode } from "react";
 
 function Icon({ children, size = 18 }: { children: ReactNode; size?: number }) {
@@ -112,33 +114,7 @@ export const PlusIcon = () => (
     <path d="M12 5v14M5 12h14" />
   </Icon>
 );
-export const InboxIcon = () => (
-  <Icon size={20}>
-    <path d="M4 4h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
-    <path d="M4 12h4l2 3h4l2-3h4" />
-  </Icon>
-);
 
-export const WorkIcon = () => (
-  <Icon size={20}>
-    <path d="M21 12a8 8 0 0 1-8 8H4l2-3.5A8 8 0 1 1 21 12z" />
-  </Icon>
-);
-export const UsageIcon = () => (
-  <Icon size={20}>
-    <path d="M5 20v-7M12 20V4M19 20v-11" />
-  </Icon>
-);
-export const ApplierIcon = () => (
-  <Icon size={20}>
-    <path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6" />
-  </Icon>
-);
-export const ArenaIcon = () => (
-  <Icon size={20}>
-    <path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a4 4 0 0 0 4 4M16 6h4v1a4 4 0 0 1-4 4M12 13v4M8 20h8" />
-  </Icon>
-);
 export const HistoryIcon = () => (
   <Icon size={20}>
     <path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4M12 8v4l3 2" />
@@ -187,16 +163,44 @@ export const FolderIcon = () => (
     <path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" />
   </Icon>
 );
-export const ScoutIcon = () => (
-  <Icon size={20}>
-    <circle cx="12" cy="12" r="9" />
-    <polygon points="16 8 14 14 8 16 10 10 16 8" />
-  </Icon>
-);
-export const SystemIcon = () => (
-  <Icon size={20}>
-    <path d="M4 7h16M4 17h16" />
-    <circle cx="9" cy="7" r="2" fill="var(--bg)" />
-    <circle cx="15" cy="17" r="2" fill="var(--bg)" />
-  </Icon>
-);
+
+export function HoltMark({ labelled = false }: { labelled?: boolean }) {
+  return (
+    <svg
+      width="28"
+      height="28"
+      viewBox="0 0 120 108"
+      fillRule="evenodd"
+      aria-hidden={labelled ? undefined : true}
+      aria-label={labelled ? "Holt" : undefined}
+      role={labelled ? "img" : undefined}
+    >
+      <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
+    </svg>
+  );
+}
+
+export function AppSymbol({ name }: { name: keyof typeof appSymbols }) {
+  return (
+    <svg
+      className="icon app-symbol"
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      fillRule="evenodd"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={appSymbols[name]} />
+    </svg>
+  );
+}
+
+export const WorkIcon = () => <AppSymbol name="chat" />;
+export const ScoutIcon = () => <AppSymbol name="scout" />;
+export const InboxIcon = () => <AppSymbol name="inbox" />;
+export const ApplierIcon = () => <AppSymbol name="applier" />;
+export const ArenaIcon = () => <AppSymbol name="arena" />;
+export const SystemIcon = () => <AppSymbol name="system" />;
+export const UsageIcon = () => <AppSymbol name="usage" />;

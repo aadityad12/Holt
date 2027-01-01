@@ -54,6 +54,8 @@ MANAGED_SETTINGS_FILE=$MANAGED_SETTINGS_DIR/50-holt-guard.json
 # What holds the Codex of chat sessions: its guard hook and managed requirements.
 # holt-chat.service sees this directory as /etc/codex.
 CODEX_CHAT_DIR=/usr/local/lib/holt/codex
+# Codex's requirements in Arena. Only root can enter the folder; holt-arena.service sees what is in it.
+ARENA_CODEX_DIR=/usr/local/lib/holt/arena/codex
 CODEX_SYSTEM_DIR=/etc/codex
 # What holds Gemini (Antigravity) chat sessions: its fail-closed guard wrapper.
 GEMINI_CHAT_DIR=/usr/local/lib/holt/gemini
@@ -961,6 +963,14 @@ step_codex_chat() {
   ensure_dir "$CODEX_CHAT_DIR" root root 755
   ensure_file "$FILES_DIR/holt-codex-guard" "$CODEX_CHAT_DIR/run-guard" root root 0755
   ensure_file "$FILES_DIR/codex-requirements.toml" "$CODEX_CHAT_DIR/requirements.toml" root root 0644
+  # The same file for Arena, whose own sandbox stands in for Codex's, which cannot start in it.
+  local arena_requirements
+  arena_requirements=$(mktemp -p "$TMP_DIR")
+  sed 's/^\(allowed_sandbox_modes = \[.*\)\]$/\1, "external-sandbox"]/' \
+    "$FILES_DIR/codex-requirements.toml" >"$arena_requirements"
+  ensure_dir "${ARENA_CODEX_DIR%/*}" root root 700
+  ensure_dir "$ARENA_CODEX_DIR" root root 755
+  ensure_file "$arena_requirements" "$ARENA_CODEX_DIR/requirements.toml" root root 0644
   refuse_symlink "$CODEX_SYSTEM_DIR"
   # Only made when missing: what an owner keeps there is left as it is.
   [[ -d $CODEX_SYSTEM_DIR ]] || ensure_dir "$CODEX_SYSTEM_DIR" root root 755
@@ -980,8 +990,10 @@ step_gemini_chat() {
   ensure_dir "$GEMINI_CHAT_DIR" root root 755
   ensure_file "$FILES_DIR/holt-gemini-guard" "$GEMINI_CHAT_DIR/run-guard" root root 0755
   ensure_file "$FILES_DIR/gemini-hooks.json" "$GEMINI_CHAT_DIR/hooks.json" root root 0644
-  # Prepare the mount target inside agent's home strictly as agent so root never
-  # creates paths under /home/agent; holt-chat.service bind-mounts hooks.json RO here.
+  # Prepare the mount targets inside agent's home strictly as agent so root never
+  # creates paths under /home/agent: holt-chat.service bind-mounts hooks.json RO here, and
+  # holt-arena.service the folders of the Claude and Codex sign-ins, which must be there
+  # when it starts.
   if [[ -d $AGENT_HOME ]]; then
     local created
     # shellcheck disable=SC2016
@@ -989,7 +1001,7 @@ step_gemini_chat() {
       home=$1
       [ ! -L "$home" ] && [ -d "$home" ] || exit 1
       made=0
-      for sub in .gemini .gemini/config; do
+      for sub in .claude .codex .gemini .gemini/config; do
         p="$home/$sub"
         if [ -L "$p" ] || { [ -e "$p" ] && [ ! -d "$p" ]; }; then
           exit 2
@@ -1007,7 +1019,7 @@ step_gemini_chat() {
         made=1
       fi
       printf "%s\n" "$made"
-    ' _ "$AGENT_HOME") || die "could not prepare $AGENT_HOME/.gemini/config/hooks.json as agent"
+    ' _ "$AGENT_HOME") || die "could not prepare .claude, .codex and .gemini/config/hooks.json in $AGENT_HOME as agent"
     if [[ $created == 1 ]]; then
       changed
     fi

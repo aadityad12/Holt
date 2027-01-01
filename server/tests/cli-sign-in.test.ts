@@ -14,7 +14,7 @@ import { runCli } from "../src/cli.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { buildApp, sessionConnectionsOf, type HoltApp } from "../src/http.js";
 import { createLogger } from "../src/logger.js";
-import { DEFAULT_MIGRATIONS_DIR, migrate } from "../src/migrate.js";
+import { DEFAULT_MIGRATIONS_DIR, loadMigrations, migrate } from "../src/migrate.js";
 import { closeServer, listenOnUnixSocket } from "../src/sockets.js";
 import { withDeadline } from "./child-helper.js";
 import { allowEveryone, createLogCapture, makeTempDir } from "./helpers.js";
@@ -291,6 +291,23 @@ describe("holt-admin pair", () => {
     db.close();
     const result = await run(["pair"], { HOLT_CONFIG: config });
     expect(result.code).toBe(1);
+    expect(result.stderr).toContain("holt-admin migrate");
+  });
+
+  it("refuses a database without the newest sign-in columns", async () => {
+    const root = makeTempDir();
+    const config = join(root, "config.toml");
+    writeFileSync(config, toml(root));
+    const old = join(root, "old-migrations");
+    mkdirSync(old);
+    for (const { name } of loadMigrations().filter(({ version }) => version < 40)) {
+      writeFileSync(join(old, name), readMigration(name));
+    }
+    const db = openDatabase(root);
+    migrate(db, old);
+    db.close();
+    const result = await run(["sessions"], { HOLT_CONFIG: config });
+    expect(result).toMatchObject({ code: 1, stdout: "" });
     expect(result.stderr).toContain("holt-admin migrate");
   });
 });

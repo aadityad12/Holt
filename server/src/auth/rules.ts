@@ -24,8 +24,8 @@ import {
  *      `Origin` that exactly matches the listener's origin. Otherwise 403.
  *      This runs before the session lookup, so a refusal cannot update last_seen_at.
  *   3. Session: a live `__Host-holt_session` cookie. Otherwise 401. Pairing
- *      routes (/pair, /pair.js, /api/pair) skip this step: they create the
- *      cookie.
+ *      routes (/pair, /pair.js, /api/pair) and the four fixed install PNGs
+ *      skip this step. Device identity and origin checks still apply.
  *   3b. Scope: the session's scope must be one the route lists in
  *      `config: { scopes }`. A route that lists none accepts `full` alone, so
  *      a `usage:push` session (a laptop that uploads usage counts, #36) is

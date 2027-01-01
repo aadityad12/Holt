@@ -1,5 +1,4 @@
 import {
-  currentLogo,
   isActiveSessionStatus,
   isSessionId,
   type ChatModelChoice,
@@ -53,7 +52,7 @@ import {
   type UsageFilterParams,
 } from "./api.js";
 import { LoadError } from "./components/LoadError.js";
-import { SearchIcon } from "./components/icons.js";
+import { HoltMark, SearchIcon } from "./components/icons.js";
 import type { NavSession } from "./components/PrimaryNav.js";
 import {
   activeSessionsFirstWaiting,
@@ -1185,9 +1184,7 @@ function AppShell({
       {phone && !isChatRoute && currentApp !== null ? (
         <header className="mobile-topbar">
           <Link to="/new" className="mobile-topbar-left">
-            <svg aria-hidden="true" width="24" height="24" viewBox="0 0 120 104" fillRule="evenodd">
-              <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
-            </svg>
+            <HoltMark />
             <span className="visually-hidden">Holt</span>
             <span>{APP_LABELS[currentApp]}</span>
           </Link>

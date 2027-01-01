@@ -24,7 +24,7 @@ import {
   HistoryIcon,
   InboxIcon,
   MoreIcon,
-  PicksIcon,
+  ScoutIcon,
   PlusIcon,
   SearchIcon,
   UsageIcon,
@@ -64,7 +64,7 @@ function navPages(apps: readonly string[], picks: boolean, phone: boolean): NavP
   return [
     { to: "/new", label: "New chat", Icon: PlusIcon, daily: true },
     ...(phone ? [] : [work, usage]),
-    { to: "/picks", label: "Picks", Icon: PicksIcon, daily: picks },
+    { to: "/picks", label: "Picks", Icon: ScoutIcon, daily: picks },
     { to: "/inbox", label: "Inbox", Icon: InboxIcon, daily: true },
     // Listed in /api/status only once Applier's migration has run.
     ...(apps.includes("applier")

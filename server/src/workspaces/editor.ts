@@ -32,7 +32,7 @@ export type CloneGone = z.infer<typeof gone>;
 /** Runs `agentctl` with these arguments, gives it `input`, and answers what it prints. */
 export type RunAgentctl = (args: readonly string[], input?: Buffer) => Promise<string>;
 
-const runAgentctl: RunAgentctl = (args, input) =>
+export const runAgentctl: RunAgentctl = (args, input) =>
   new Promise((resolve, reject) => {
     const child = spawn(SUDO_PATH, ["-n", "-u", "agent", AGENTCTL_PATH, ...args], {
       stdio: ["pipe", "pipe", "pipe"],

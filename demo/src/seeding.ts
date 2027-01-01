@@ -333,6 +333,7 @@ export function seedBeforeStart({ config, dir, seed, clock }: BeforeStart): Seed
 
 export interface AfterStart {
   server: RunningServer;
+  dataDir: string;
   seed: Seed;
   clock: Clock;
   /** `public_origin` of the config, which the seed's own requests send. */
@@ -348,6 +349,7 @@ export interface AfterStart {
 /** Starts what is going on now through Holt's own routes, then dates it back. */
 export async function seedAfterStart({
   server,
+  dataDir,
   seed,
   clock,
   origin,
@@ -465,6 +467,7 @@ export async function seedAfterStart({
   const apps: AppsContext = {
     api,
     db,
+    dataDir,
     seed,
     clock,
     pushSession: async (label) => (await pushSignIn(label)).split(";", 1)[0]!,

@@ -1,18 +1,15 @@
 /**
- * Arena results aggregation and pairwise setup comparison.
- *
- * Reuses statistical primitives from `../eval/stats.ts` without modifying them:
- * - Under 10 runs per setup: "too few to compare", no setup named as better.
- * - 10 to 29 runs per setup: "inconclusive", no setup named as better.
- * - 30 or more runs per setup: "difference found in this sample" only when the
- *   95% interval for the difference excludes zero.
- * - Results are grouped strictly by `(task_id, task_version)`; two task versions
- *   are never mixed. Interrupted and cancelled runs are excluded with visible counts.
+ * What the runs say about each setup: per task version, setup against setup, and over the tasks
+ * of a kind and tier. Two versions of a task are never mixed, and only runs that did their work
+ * to an end count (`arenaRunVerdict`); the others are shown as left out. How many runs it takes
+ * to compare is decided in `../eval/stats.ts`.
  */
-import { createHash } from "node:crypto";
 import {
   ARENA_COMPARISON_LABELS,
-  type ArenaComparisonMetricName,
+  ARENA_TASK_KINDS,
+  ARENA_TASK_TIERS,
+  arenaRunVerdict,
+  type ArenaComparisonStatus,
   type ArenaExcludedCountsDto,
   type ArenaIntervalDto,
   type ArenaLimitMetricSummaryDto,
@@ -20,574 +17,377 @@ import {
   type ArenaMetricSummaryDto,
   type ArenaPairComparisonDto,
   type ArenaPassRateDto,
+  type ArenaRankingDto,
+  type ArenaRankingRowDto,
   type ArenaResultsResponse,
+  type ArenaRunDto,
   type ArenaSetupKeyDto,
   type ArenaSetupResultDto,
-  type ArenaTaskVersionResultsDto,
+  type ArenaTaskSummaryDto,
 } from "@holt/shared";
 import type { Db } from "../db.js";
 import {
   MIN_COMPARISON_SAMPLES,
   MIN_DIFFERENCE_SAMPLES,
   MIN_MEDIAN_SAMPLES,
-  bootstrapMedianDifference,
+  comparisonVerdict,
+  differenceInterval,
+  mean,
+  meanEstimate,
+  median,
+  medianEstimate,
+  newcombeInterval,
   quantile,
   wilsonInterval,
 } from "../eval/stats.js";
 import type { PriceCatalog } from "../usage/prices.js";
-import type { RecipeStore } from "./recipes.js";
-import { ArenaStore, emptyRunUsage, queryRunsUsage, type ArenaRunRow } from "./store.js";
+import {
+  ArenaStore,
+  caseShare,
+  groupBy,
+  isMeasured,
+  queryRunsUsage,
+  runRowToDto,
+  verdictOf,
+  type ArenaRunRow,
+} from "./store.js";
 
-function deterministicSeed(...parts: string[]): number {
-  const digest = createHash("sha256").update(parts.join("\0"), "utf8").digest();
-  return digest.readUInt32BE(0);
+type Values = readonly (number | null)[];
+
+const knownOf = (values: Values): number[] => values.filter((value) => value !== null);
+
+/** The median of the known values; null when none is known. */
+export function medianOf(values: Values): number | null {
+  const known = knownOf(values);
+  return known.length === 0 ? null : median(known);
 }
 
-function summarizeNumbers(values: readonly (number | null)[]): ArenaMetricSummaryDto {
-  const known = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
+/** All or nothing for a run whose cases are not known. */
+function scoreOf(run: ArenaRunDto): number | null {
+  const verdict = arenaRunVerdict(run);
+  return caseShare(run) ?? (verdict === "ungraded" ? null : Number(verdict === "passed"));
+}
+
+const METRICS = {
+  score: scoreOf,
+  tokens: (run) => run.usage.total_tokens,
+  cost_usd: (run) => run.usage.cost_usd,
+  limit_5h_percent: (run) => run.limit_5h.delta_percent,
+  limit_7d_percent: (run) => run.limit_7d.delta_percent,
+  duration_ms: (run) => run.duration_ms,
+  questions: (run) => run.questions,
+  stops: (run) => run.stops,
+} satisfies Record<string, (run: ArenaRunDto) => number | null>;
+type Metric = keyof typeof METRICS;
+
+/** The runs of one setup on one version of a task. */
+interface SetupRuns {
+  key: ArenaSetupKeyDto;
+  account: string;
+  excluded: ArenaExcludedCountsDto;
+  measured: ArenaRunDto[];
+  passRate: ArenaPassRateDto;
+}
+
+const valuesOf = ({ measured }: SetupRuns, metric: Metric) => measured.map(METRICS[metric]);
+const isSame = (a: ArenaSetupKeyDto, b: ArenaSetupKeyDto) =>
+  a.recipe_id === b.recipe_id && a.recipe_version === b.recipe_version;
+const byKey = (a: ArenaSetupKeyDto, b: ArenaSetupKeyDto) =>
+  a.recipe_id.localeCompare(b.recipe_id) || a.recipe_version - b.recipe_version;
+
+function setupsOf(runs: readonly ArenaRunRow[], dtoOf: (run: ArenaRunRow) => ArenaRunDto) {
+  const groups = groupBy(runs, (run) => `${run.recipe_id}\0${run.recipe_version}`);
+  return [...groups.values()]
+    .map((own): SetupRuns => {
+      const [{ recipe_id, recipe_version, provider_account }] = own as [ArenaRunRow];
+      const having = (test: (run: ArenaRunRow) => boolean) => own.filter(test).length;
+      const passed = having((run) => verdictOf(run) === "passed");
+      const n = passed + having((run) => verdictOf(run) === "failed");
+      return {
+        key: { recipe_id, recipe_version },
+        account: provider_account,
+        excluded: {
+          interrupted: having((run) => run.status === "interrupted"),
+          cancelled: having((run) => run.status === "cancelled"),
+          in_progress: having((run) => verdictOf(run) === "active"),
+          broken: having((run) => verdictOf(run) === "broken"),
+        },
+        measured: own.filter(isMeasured).map(dtoOf),
+        passRate: {
+          n,
+          passed,
+          rate: n === 0 ? null : passed / n,
+          interval: n < MIN_COMPARISON_SAMPLES ? null : wilsonInterval(passed, n),
+        },
+      };
+    })
+    .sort((a, b) => byKey(a.key, b.key));
+}
+
+function summarize(values: Values): ArenaMetricSummaryDto {
+  const known = knownOf(values).sort((a, b) => a - b);
   const n = known.length;
-  const unknownCount = values.length - n;
-  if (n === 0) {
-    return { n: 0, mean: null, median: null, iqr: null, unknown_count: unknownCount };
-  }
-  const mean = known.reduce((sum, value) => sum + value, 0) / n;
-  const median = quantile(known, 0.5);
-  const iqr: ArenaIntervalDto | null =
-    n < MIN_MEDIAN_SAMPLES ? null : { lower: quantile(known, 0.25), upper: quantile(known, 0.75) };
-  return { n, mean, median, iqr, unknown_count: unknownCount };
-}
-
-function summarizeLimitNumbers(
-  entries: readonly { delta: number | null; reason: string | null }[],
-): ArenaLimitMetricSummaryDto {
-  const known: number[] = [];
-  const blankReasons: Record<string, number> = {};
-  let blankCount = 0;
-
-  for (const entry of entries) {
-    if (entry.delta !== null) {
-      known.push(entry.delta);
-    } else {
-      blankCount += 1;
-      const reason = entry.reason ?? "missing_reading";
-      blankReasons[reason] = (blankReasons[reason] ?? 0) + 1;
-    }
-  }
-  known.sort((a, b) => a - b);
-  const n = known.length;
-  if (n === 0) {
-    return {
-      n: 0,
-      mean: null,
-      median: null,
-      iqr: null,
-      blank_count: blankCount,
-      blank_reasons: blankReasons,
-    };
-  }
-  const mean = known.reduce((sum, value) => sum + value, 0) / n;
-  const median = quantile(known, 0.5);
-  const iqr: ArenaIntervalDto | null =
-    n < MIN_MEDIAN_SAMPLES ? null : { lower: quantile(known, 0.25), upper: quantile(known, 0.75) };
-  return { n, mean, median, iqr, blank_count: blankCount, blank_reasons: blankReasons };
-}
-
-function summarizePassRate(passedFlags: readonly boolean[]): ArenaPassRateDto {
-  const n = passedFlags.length;
-  const passed = passedFlags.filter(Boolean).length;
   return {
     n,
-    passed,
-    rate: n === 0 ? null : passed / n,
-    interval: n < MIN_COMPARISON_SAMPLES ? null : wilsonInterval(passed, n),
+    mean: n === 0 ? null : mean(known),
+    median: n === 0 ? null : quantile(known, 0.5),
+    iqr:
+      n < MIN_MEDIAN_SAMPLES
+        ? null
+        : { lower: quantile(known, 0.25), upper: quantile(known, 0.75) },
+    unknown_count: values.length - n,
   };
 }
 
-/**
- * Two-sided 95% Newcombe-Wilson interval for `p_right - p_left`, built directly
- * from `wilsonInterval` in `../eval/stats.ts`.
- */
-function wilsonRateDifference(
-  leftPassed: number,
-  leftTotal: number,
-  rightPassed: number,
-  rightTotal: number,
-): ArenaIntervalDto | null {
-  const leftCi = wilsonInterval(leftPassed, leftTotal);
-  const rightCi = wilsonInterval(rightPassed, rightTotal);
-  if (leftCi === null || rightCi === null) return null;
-  const pLeft = leftPassed / leftTotal;
-  const pRight = rightPassed / rightTotal;
-  const diff = pRight - pLeft;
-  const lowerDelta = Math.hypot(pRight - rightCi.lower, leftCi.upper - pLeft);
-  const upperDelta = Math.hypot(rightCi.upper - pRight, pLeft - leftCi.lower);
-  return {
-    lower: Math.max(-1, diff - lowerDelta),
-    upper: Math.min(1, diff + upperDelta),
-  };
-}
-
-interface SetupBucket {
-  key: ArenaSetupKeyDto;
-  recipeName: string;
-  providerAccount: string;
-  excluded: ArenaExcludedCountsDto;
-  passedFlags: boolean[];
-  tokens: (number | null)[];
-  costUsd: (number | null)[];
-  limit5h: { delta: number | null; reason: string | null }[];
-  limit7d: { delta: number | null; reason: string | null }[];
-  durationMs: (number | null)[];
-  questions: number[];
-  stops: number[];
-}
-
-function compareMetric(params: {
-  metric: ArenaComparisonMetricName;
-  left: ArenaSetupKeyDto;
-  right: ArenaSetupKeyDto;
-  leftN: number;
-  rightN: number;
-  higherIsBetter: boolean;
-  computeInterval: () => ArenaIntervalDto | null;
-}): ArenaMetricComparisonDto {
-  const minN = Math.min(params.leftN, params.rightN);
-  if (minN < MIN_COMPARISON_SAMPLES) {
-    return {
-      metric: params.metric,
-      left_n: params.leftN,
-      right_n: params.rightN,
-      status: "too_few_to_compare",
-      label: ARENA_COMPARISON_LABELS.too_few_to_compare,
-      interval: null,
-      better_setup: null,
-    };
+function summarizeLimit(
+  { measured }: SetupRuns,
+  window: "limit_5h" | "limit_7d",
+): ArenaLimitMetricSummaryDto {
+  const { unknown_count, ...summary } = summarize(measured.map((run) => run[window].delta_percent));
+  const blank_reasons: Record<string, number> = {};
+  for (const run of measured) {
+    if (run[window].delta_percent !== null) continue;
+    const reason = run[window].blank_reason ?? "missing_after_reading";
+    blank_reasons[reason] = (blank_reasons[reason] ?? 0) + 1;
   }
-  const interval = params.computeInterval();
-  if (minN < MIN_DIFFERENCE_SAMPLES || interval === null) {
+  return { ...summary, blank_count: unknown_count, blank_reasons };
+}
+
+// --- one setup against another --------------------------------------------------
+
+function comparePair(left: SetupRuns, right: SetupRuns): ArenaPairComparisonDto {
+  const compare = (
+    metric: ArenaMetricComparisonDto["metric"],
+    left_n: number,
+    right_n: number,
+    intervalOf: () => ArenaIntervalDto | null,
+  ): ArenaMetricComparisonDto => {
+    // Of right minus left.
+    const interval = Math.min(left_n, right_n) < MIN_COMPARISON_SAMPLES ? null : intervalOf();
+    const verdict = comparisonVerdict(left_n, right_n, interval);
+    const status: ArenaComparisonStatus =
+      verdict === "too_few"
+        ? "too_few_to_compare"
+        : verdict === "difference_found"
+          ? verdict
+          : "inconclusive";
+    const isHigherBetter = metric === "pass_rate" || metric === "score";
+    const isRightHigher = interval !== null && interval.lower > 0;
     return {
-      metric: params.metric,
-      left_n: params.leftN,
-      right_n: params.rightN,
-      status: "inconclusive",
-      label: ARENA_COMPARISON_LABELS.inconclusive,
+      metric,
+      left_n,
+      right_n,
+      status,
+      label: ARENA_COMPARISON_LABELS[status],
       interval,
-      better_setup: null,
+      better_setup:
+        status !== "difference_found"
+          ? null
+          : isRightHigher === isHigherBetter
+            ? right.key
+            : left.key,
     };
-  }
-  const excludesZero = interval.lower > 0 || interval.upper < 0;
-  if (!excludesZero) {
-    return {
-      metric: params.metric,
-      left_n: params.leftN,
-      right_n: params.rightN,
-      status: "inconclusive",
-      label: ARENA_COMPARISON_LABELS.inconclusive,
-      interval,
-      better_setup: null,
-    };
-  }
-  // Interval is for (right - left).
-  const rightIsHigher = interval.lower > 0;
-  const betterSetup = params.higherIsBetter
-    ? rightIsHigher
-      ? params.right
-      : params.left
-    : rightIsHigher
-      ? params.left
-      : params.right;
-  return {
-    metric: params.metric,
-    left_n: params.leftN,
-    right_n: params.rightN,
-    status: "difference_found",
-    label: ARENA_COMPARISON_LABELS.difference_found,
-    interval,
-    better_setup: betterSetup,
   };
-}
-
-function comparePair(
-  taskVersion: string,
-  left: SetupBucket,
-  right: SetupBucket,
-): ArenaPairComparisonDto {
-  const minRuns = Math.min(left.passedFlags.length, right.passedFlags.length);
-  const seedBase = `${taskVersion}:${left.key.recipe_id}@${left.key.recipe_version}:${right.key.recipe_id}@${right.key.recipe_version}`;
-
-  const leftKnown = (values: readonly (number | null)[]): number[] =>
-    values.filter((value): value is number => value !== null);
-  const leftLimits = (entries: readonly { delta: number | null }[]): number[] =>
-    entries.map((entry) => entry.delta).filter((value): value is number => value !== null);
-
-  const metrics: ArenaMetricComparisonDto[] = [
-    compareMetric({
-      metric: "pass_rate",
-      left: left.key,
-      right: right.key,
-      leftN: left.passedFlags.length,
-      rightN: right.passedFlags.length,
-      higherIsBetter: true,
-      computeInterval: () =>
-        wilsonRateDifference(
-          left.passedFlags.filter(Boolean).length,
-          left.passedFlags.length,
-          right.passedFlags.filter(Boolean).length,
-          right.passedFlags.length,
-        ),
-    }),
-    compareMetric({
-      metric: "tokens",
-      left: left.key,
-      right: right.key,
-      leftN: leftKnown(left.tokens).length,
-      rightN: leftKnown(right.tokens).length,
-      higherIsBetter: false,
-      computeInterval: () =>
-        bootstrapMedianDifference(
-          leftKnown(left.tokens),
-          leftKnown(right.tokens),
-          deterministicSeed(seedBase, "tokens"),
-        ),
-    }),
-    compareMetric({
-      metric: "cost_usd",
-      left: left.key,
-      right: right.key,
-      leftN: leftKnown(left.costUsd).length,
-      rightN: leftKnown(right.costUsd).length,
-      higherIsBetter: false,
-      computeInterval: () =>
-        bootstrapMedianDifference(
-          leftKnown(left.costUsd),
-          leftKnown(right.costUsd),
-          deterministicSeed(seedBase, "cost_usd"),
-        ),
-    }),
-    compareMetric({
-      metric: "limit_5h_percent",
-      left: left.key,
-      right: right.key,
-      leftN: leftLimits(left.limit5h).length,
-      rightN: leftLimits(right.limit5h).length,
-      higherIsBetter: false,
-      computeInterval: () =>
-        bootstrapMedianDifference(
-          leftLimits(left.limit5h),
-          leftLimits(right.limit5h),
-          deterministicSeed(seedBase, "limit_5h_percent"),
-        ),
-    }),
-    compareMetric({
-      metric: "limit_7d_percent",
-      left: left.key,
-      right: right.key,
-      leftN: leftLimits(left.limit7d).length,
-      rightN: leftLimits(right.limit7d).length,
-      higherIsBetter: false,
-      computeInterval: () =>
-        bootstrapMedianDifference(
-          leftLimits(left.limit7d),
-          leftLimits(right.limit7d),
-          deterministicSeed(seedBase, "limit_7d_percent"),
-        ),
-    }),
-    compareMetric({
-      metric: "duration_ms",
-      left: left.key,
-      right: right.key,
-      leftN: leftKnown(left.durationMs).length,
-      rightN: leftKnown(right.durationMs).length,
-      higherIsBetter: false,
-      computeInterval: () =>
-        bootstrapMedianDifference(
-          leftKnown(left.durationMs),
-          leftKnown(right.durationMs),
-          deterministicSeed(seedBase, "duration_ms"),
-        ),
-    }),
-    compareMetric({
-      metric: "questions",
-      left: left.key,
-      right: right.key,
-      leftN: left.questions.length,
-      rightN: right.questions.length,
-      higherIsBetter: false,
-      computeInterval: () =>
-        bootstrapMedianDifference(
-          left.questions,
-          right.questions,
-          deterministicSeed(seedBase, "questions"),
-        ),
-    }),
-    compareMetric({
-      metric: "stops",
-      left: left.key,
-      right: right.key,
-      leftN: left.stops.length,
-      rightN: right.stops.length,
-      higherIsBetter: false,
-      computeInterval: () =>
-        bootstrapMedianDifference(left.stops, right.stops, deterministicSeed(seedBase, "stops")),
+  const [a, b] = [left.passRate, right.passRate];
+  const metrics = [
+    compare("pass_rate", a.n, b.n, () => newcombeInterval(a.passed, a.n, b.passed, b.n)),
+    ...(Object.keys(METRICS) as Metric[]).map((metric) => {
+      const [ours, theirs] = [knownOf(valuesOf(left, metric)), knownOf(valuesOf(right, metric))];
+      const estimate = metric === "score" ? meanEstimate : medianEstimate;
+      return compare(metric, ours.length, theirs.length, () =>
+        differenceInterval(estimate(ours)!, estimate(theirs)!),
+      );
     }),
   ];
-
-  let status: ArenaPairComparisonDto["status"];
-  if (minRuns < MIN_COMPARISON_SAMPLES) {
-    status = "too_few_to_compare";
-  } else if (
-    minRuns >= MIN_DIFFERENCE_SAMPLES &&
-    metrics.some((metric) => metric.status === "difference_found")
-  ) {
-    status = "difference_found";
-  } else {
-    status = "inconclusive";
-  }
-
+  const min_runs = Math.min(left.measured.length, right.measured.length);
+  const status: ArenaComparisonStatus =
+    min_runs < MIN_COMPARISON_SAMPLES
+      ? "too_few_to_compare"
+      : metrics.some((metric) => metric.status === "difference_found")
+        ? "difference_found"
+        : "inconclusive";
   return {
     left: left.key,
     right: right.key,
-    min_runs: minRuns,
+    min_runs,
     status,
     label: ARENA_COMPARISON_LABELS[status],
     metrics,
   };
 }
 
-/** Failure codes caused by host/sandbox/harness issues rather than the agent's attempt. */
-const INFRA_FAILURES = new Set([
-  "start_failed",
-  "unavailable",
-  "task_permissions",
-  "login_unavailable",
-  "login_too_close_to_expiry",
-  "sandbox_unavailable",
-  "hidden_tests",
-  "cleanup_failed",
-  "aborted",
-  "runner_error",
-]);
+// --- setups over the tasks of a kind and tier -----------------------------------
 
-function isInfraFailure(run: ArenaRunRow): boolean {
-  return run.status === "failed" && run.failure !== null && INFRA_FAILURES.has(run.failure);
+interface RankedTask {
+  task: ArenaTaskSummaryDto;
+  /** Those with measured runs. */
+  setups: SetupRuns[];
 }
+
+/** Each task weighs the same. Null unless there is a value for every one of them. */
+function meanOverTasks(values: Values): number | null {
+  const known = knownOf(values);
+  return known.length === 0 || known.length < values.length ? null : mean(known);
+}
+
+const highestFirst = (a: number | null, b: number | null) => (b ?? -1) - (a ?? -1);
+
+function rank(
+  tasks: readonly RankedTask[],
+  nameOf: NameOf,
+): Pick<ArenaRankingDto, "task_ids" | "rows" | "missing"> | undefined {
+  const countRuns = ({ setups }: RankedTask) =>
+    setups.reduce((sum, setup) => sum + setup.measured.length, 0);
+  const kept = [...tasks].sort(
+    (a, b) =>
+      b.setups.length - a.setups.length ||
+      countRuns(b) - countRuns(a) ||
+      a.task.id.localeCompare(b.task.id),
+  );
+  const everySetup = tasks
+    .flatMap(({ setups }) => setups.map((setup) => setup.key))
+    .sort(byKey)
+    .filter((key, index, all) => index === 0 || !isSame(key, all[index - 1]!));
+  const ranEveryKept = (key: ArenaSetupKeyDto) =>
+    kept.every(({ setups }) => setups.some((setup) => isSame(setup.key, key)));
+  while (kept.length > 0 && everySetup.filter(ranEveryKept).length < 2) kept.pop();
+  if (kept.length === 0) return undefined;
+
+  const rows = everySetup.filter(ranEveryKept).map((key): ArenaRankingRowDto => {
+    const own = kept.map(({ task, setups }) => ({
+      hasCheck: task.has_check,
+      setup: setups.find((setup) => isSame(setup.key, key))!,
+    }));
+    const graded = own.filter((one) => one.hasCheck);
+    const runs = own.flatMap(({ setup }) => setup.measured);
+    const typical = (metric: Metric) =>
+      meanOverTasks(own.map(({ setup }) => medianOf(valuesOf(setup, metric))));
+    return {
+      ...key,
+      recipe_name: nameOf(key.recipe_id, key.recipe_version),
+      tasks: own.length,
+      runs: runs.length,
+      score: meanOverTasks(graded.map(({ setup }) => summarize(valuesOf(setup, "score")).mean)),
+      pass_rate: meanOverTasks(graded.map(({ setup }) => setup.passRate.rate)),
+      tokens: typical("tokens"),
+      cost_usd: typical("cost_usd"),
+      duration_ms: typical("duration_ms"),
+      limit_5h_percent: typical("limit_5h_percent"),
+      limit_7d_percent: typical("limit_7d_percent"),
+    };
+  });
+  return {
+    task_ids: kept.map(({ task }) => task.id),
+    rows: rows.sort(
+      (a, b) =>
+        highestFirst(a.score, b.score) || highestFirst(a.pass_rate, b.pass_rate) || byKey(a, b),
+    ),
+    missing: everySetup.filter((key) => !ranEveryKept(key)),
+  };
+}
+
+type NameOf = (recipeId: string, version: number) => string;
 
 export interface QueryArenaResultsOptions {
   db: Db;
   catalog: PriceCatalog;
-  recipes: RecipeStore;
-  taskTitles?: ReadonlyMap<string, string>;
+  /** The tasks as they are now. */
+  tasks: readonly ArenaTaskSummaryDto[];
+  nameOf: NameOf;
   taskId?: string;
   taskVersion?: string;
 }
 
-const ARENA_RESULTS_CACHE_MAX = 16;
-const arenaResultsCache = new WeakMap<
-  Db,
-  Map<string, { revisionKey: string; response: ArenaResultsResponse }>
->();
-
-function arenaResultsRevisionKey(options: QueryArenaResultsOptions): string {
-  const row = options.db
-    .prepare(
-      "SELECT " +
-        "COUNT(*) AS n, " +
-        "COALESCE(MAX(ended_at), '') AS max_end, " +
-        "COALESCE(SUM(CASE WHEN status IN ('finished','timed_out','failed','cancelled','interrupted') THEN 1 ELSE 0 END), 0) AS done, " +
-        "COALESCE(SUM(COALESCE(check_passed, -1)), 0) AS pass_sum, " +
-        "COALESCE(SUM(COALESCE(duration_ms, 0)), 0) AS dur_sum, " +
-        "COALESCE((SELECT SUM(revision) FROM usage_revisions), 0) AS usage_rev " +
-        "FROM arena_runs",
-    )
-    .get() as {
-    n: number;
-    max_end: string;
-    done: number;
-    pass_sum: number;
-    dur_sum: number;
-    usage_rev: number;
-  };
-  let recipeStamp = "";
-  try {
-    recipeStamp = options.recipes
-      .list()
-      .map((r) => `${r.id}@${r.version}:${r.name}`)
-      .join("|");
-  } catch {
-    // Recipe directory absent or unreadable.
-  }
-  const titleStamp =
-    options.taskTitles === undefined
-      ? ""
-      : [...options.taskTitles.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([k, v]) => `${k}=${v}`)
-          .join("|");
-  return `${options.catalog.hash}|${row.n}|${row.max_end}|${row.done}|${row.pass_sum}|${row.dur_sum}|${row.usage_rev}|${recipeStamp}|${titleStamp}`;
-}
-
+/** Rankings are over all tasks, so an answer about one task has none. */
 export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResultsResponse {
-  const cacheKey = `${options.taskId ?? ""}\0${options.taskVersion ?? ""}`;
-  const revisionKey = arenaResultsRevisionKey(options);
-  let dbCache = arenaResultsCache.get(options.db);
-  const cached = dbCache?.get(cacheKey);
-  if (cached !== undefined && cached.revisionKey === revisionKey) {
-    return cached.response;
-  }
-
-  const store = new ArenaStore(options.db);
-  const runs = store.listAllRuns({
-    ...(options.taskId === undefined ? {} : { taskId: options.taskId }),
-    ...(options.taskVersion === undefined ? {} : { taskVersion: options.taskVersion }),
+  const { db, catalog, tasks, nameOf, taskId, taskVersion } = options;
+  const store = new ArenaStore(db);
+  const runs = store.listRuns({
+    ...(taskId === undefined ? {} : { task_id: taskId }),
+    ...(taskVersion === undefined ? {} : { task_version: taskVersion }),
   });
-
-  const usageBySession = queryRunsUsage(
-    options.db,
-    options.catalog,
+  const usage = queryRunsUsage(
+    db,
+    catalog,
     runs.map((run) => run.session_id),
   );
+  const versions = [...groupBy(runs, (run) => `${run.task_id}\0${run.task_version}`).values()].map(
+    (own) => {
+      const [{ task_id, task_version }] = own as [ArenaRunRow];
+      const setups = setupsOf(own, (run) => runRowToDto(run, usage.get(run.session_id)!));
+      return { task_id, task_version, setups };
+    },
+  );
 
-  // Group strictly by (task_id, task_version); two versions are never mixed.
-  const versionGroups = new Map<
-    string,
-    { taskId: string; taskVersion: string; runs: ArenaRunRow[] }
-  >();
-  for (const run of runs) {
-    const groupKey = `${run.task_id}\0${run.task_version}`;
-    let group = versionGroups.get(groupKey);
-    if (group === undefined) {
-      group = { taskId: run.task_id, taskVersion: run.task_version, runs: [] };
-      versionGroups.set(groupKey, group);
-    }
-    group.runs.push(run);
-  }
-
-  const recipeNameCache = new Map<string, string>();
-  const resolveRecipeName = (recipeId: string, recipeVersion: number): string => {
-    const cacheKey = `${recipeId}\0${recipeVersion}`;
-    const cached = recipeNameCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-    try {
-      const stored = options.recipes.get(recipeId, recipeVersion);
-      const name = stored?.name ?? recipeId;
-      recipeNameCache.set(cacheKey, name);
-      return name;
-    } catch {
-      recipeNameCache.set(cacheKey, recipeId);
-      return recipeId;
-    }
-  };
-
-  const groups: ArenaTaskVersionResultsDto[] = [];
-  for (const group of [...versionGroups.values()].sort(
-    (a, b) => a.taskId.localeCompare(b.taskId) || a.taskVersion.localeCompare(b.taskVersion),
-  )) {
-    const groupExcluded: ArenaExcludedCountsDto = { interrupted: 0, cancelled: 0, in_progress: 0 };
-    const setupBuckets = new Map<string, SetupBucket>();
-
-    for (const run of group.runs) {
-      const setupKey = `${run.recipe_id}\0${String(run.recipe_version).padStart(10, "0")}`;
-      let bucket = setupBuckets.get(setupKey);
-      if (bucket === undefined) {
-        bucket = {
-          key: { recipe_id: run.recipe_id, recipe_version: run.recipe_version },
-          recipeName: resolveRecipeName(run.recipe_id, run.recipe_version),
-          providerAccount: run.provider_account,
-          excluded: { interrupted: 0, cancelled: 0, in_progress: 0 },
-          passedFlags: [],
-          tokens: [],
-          costUsd: [],
-          limit5h: [],
-          limit7d: [],
-          durationMs: [],
-          questions: [],
-          stops: [],
-        };
-        setupBuckets.set(setupKey, bucket);
-      }
-
-      if (run.status === "interrupted" || isInfraFailure(run)) {
-        groupExcluded.interrupted += 1;
-        bucket.excluded.interrupted += 1;
-        continue;
-      }
-      if (run.status === "cancelled") {
-        groupExcluded.cancelled += 1;
-        bucket.excluded.cancelled += 1;
-        continue;
-      }
-      if (run.status === "queued" || run.status === "running") {
-        groupExcluded.in_progress += 1;
-        bucket.excluded.in_progress += 1;
-        continue;
-      }
-
-      // Evaluable run: finished, timed_out, or failed.
-      const passed = run.status === "finished" && run.check_passed === 1;
-      bucket.passedFlags.push(passed);
-      const usage = usageBySession.get(run.session_id) ?? emptyRunUsage();
-      bucket.tokens.push(usage.total_tokens);
-      bucket.costUsd.push(usage.cost_usd);
-      bucket.limit5h.push({ delta: run.limit_5h_delta, reason: run.limit_5h_blank_reason });
-      bucket.limit7d.push({ delta: run.limit_7d_delta, reason: run.limit_7d_blank_reason });
-      bucket.durationMs.push(run.duration_ms);
-      bucket.questions.push(run.questions);
-      bucket.stops.push(run.stops);
-    }
-
-    const orderedBuckets = [...setupBuckets.values()].sort(
-      (a, b) =>
-        a.key.recipe_id.localeCompare(b.key.recipe_id) ||
-        a.key.recipe_version - b.key.recipe_version,
-    );
-
-    const setups: ArenaSetupResultDto[] = orderedBuckets.map((bucket) => ({
-      recipe_id: bucket.key.recipe_id,
-      recipe_version: bucket.key.recipe_version,
-      recipe_name: bucket.recipeName,
-      provider_account: bucket.providerAccount,
-      runs: bucket.passedFlags.length,
-      excluded: bucket.excluded,
-      pass_rate: summarizePassRate(bucket.passedFlags),
-      tokens: summarizeNumbers(bucket.tokens),
-      cost_usd: summarizeNumbers(bucket.costUsd),
-      limit_5h_percent: summarizeLimitNumbers(bucket.limit5h),
-      limit_7d_percent: summarizeLimitNumbers(bucket.limit7d),
-      duration_ms: summarizeNumbers(bucket.durationMs),
-      questions: summarizeNumbers(bucket.questions),
-      stops: summarizeNumbers(bucket.stops),
-    }));
-
-    const comparisons: ArenaPairComparisonDto[] = [];
-    for (let i = 0; i < orderedBuckets.length; i += 1) {
-      for (let j = i + 1; j < orderedBuckets.length; j += 1) {
-        comparisons.push(comparePair(group.taskVersion, orderedBuckets[i]!, orderedBuckets[j]!));
-      }
-    }
-
-    groups.push({
-      task_id: group.taskId,
-      task_version: group.taskVersion,
-      task_title: options.taskTitles?.get(group.taskId) ?? null,
-      excluded: groupExcluded,
-      setups,
-      comparisons,
+  const groups = versions
+    .sort(
+      (a, b) => a.task_id.localeCompare(b.task_id) || a.task_version.localeCompare(b.task_version),
+    )
+    .map(({ setups, ...version }) => {
+      const excluded = (reason: keyof ArenaExcludedCountsDto) =>
+        setups.reduce((sum, setup) => sum + setup.excluded[reason], 0);
+      return {
+        ...version,
+        task_title: tasks.find((task) => task.id === version.task_id)?.title ?? null,
+        excluded: {
+          interrupted: excluded("interrupted"),
+          cancelled: excluded("cancelled"),
+          in_progress: excluded("in_progress"),
+          broken: excluded("broken"),
+        },
+        setups: setups.map((setup): ArenaSetupResultDto => {
+          const summary = (metric: Metric) => summarize(valuesOf(setup, metric));
+          return {
+            ...setup.key,
+            recipe_name: nameOf(setup.key.recipe_id, setup.key.recipe_version),
+            provider_account: setup.account,
+            runs: setup.measured.length,
+            excluded: setup.excluded,
+            pass_rate: setup.passRate,
+            score: summary("score"),
+            lines_changed: summarize(
+              setup.measured.map(({ lines_added, lines_removed }) =>
+                lines_added === null || lines_removed === null ? null : lines_added + lines_removed,
+              ),
+            ),
+            tokens: summary("tokens"),
+            cost_usd: summary("cost_usd"),
+            limit_5h_percent: summarizeLimit(setup, "limit_5h"),
+            limit_7d_percent: summarizeLimit(setup, "limit_7d"),
+            duration_ms: summary("duration_ms"),
+            questions: summary("questions"),
+            stops: summary("stops"),
+          };
+        }),
+        comparisons: setups.flatMap((left, index) =>
+          setups.slice(index + 1).map((right) => comparePair(left, right)),
+        ),
+      };
     });
-  }
 
-  const response: ArenaResultsResponse = {
+  const current = tasks.flatMap((task): RankedTask[] => {
+    const version = versions.find(
+      (one) => one.task_id === task.id && one.task_version === task.version,
+    );
+    const setups = version?.setups.filter((setup) => setup.measured.length > 0) ?? [];
+    return setups.length === 0 ? [] : [{ task, setups }];
+  });
+  const rankings =
+    taskId !== undefined || taskVersion !== undefined
+      ? []
+      : ARENA_TASK_KINDS.flatMap((kind) =>
+          ARENA_TASK_TIERS.flatMap((tier) => {
+            const ranking = rank(
+              current.filter(({ task }) => task.kind === kind && task.tier === tier),
+              nameOf,
+            );
+            return ranking === undefined ? [] : [{ kind, tier, ...ranking }];
+          }),
+        );
+  return {
     min_comparison_samples: MIN_COMPARISON_SAMPLES,
     min_difference_samples: MIN_DIFFERENCE_SAMPLES,
     groups,
+    rankings,
   };
-  if (dbCache === undefined) {
-    dbCache = new Map();
-    arenaResultsCache.set(options.db, dbCache);
-  }
-  if (dbCache.size >= ARENA_RESULTS_CACHE_MAX && !dbCache.has(cacheKey)) {
-    const oldest = dbCache.keys().next();
-    if (!oldest.done) dbCache.delete(oldest.value);
-  }
-  dbCache.set(cacheKey, { revisionKey, response });
-  return response;
 }

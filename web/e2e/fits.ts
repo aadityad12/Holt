@@ -24,7 +24,7 @@ function tooSmall(page: Page): Promise<string[]> {
       )
         wrong.push(`${name}: ${Math.round(width)}x${Math.round(height)}`);
       if (
-        element.matches("input:not([type=checkbox]), select, textarea") &&
+        element.matches("input:not([type=checkbox], [type=radio]), select, textarea") &&
         parseFloat(style.fontSize) < 16
       )
         wrong.push(`${name}: ${style.fontSize}`);

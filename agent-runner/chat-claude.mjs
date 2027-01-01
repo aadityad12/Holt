@@ -509,7 +509,7 @@ export function createClaudeDriver(config, host, paths = {}) {
 
   /** Without the hook nothing proves that a Read only chat stays one, so it ends. */
   const checkHook = () => {
-    if (level !== "read" || hooked !== false || host.arena !== undefined) return;
+    if (level !== "read" || hooked !== false) return;
     const message = "Claude did not take Holt's Read only checks, so the chat was refused.";
     if (starting === undefined) return void host.gone({ message });
     starting.reject(new Error(message));
@@ -531,12 +531,12 @@ export function createClaudeDriver(config, host, paths = {}) {
     );
   };
 
-  /** Whether Full access has nothing to ask the owner about a request. */
-  const fullRuns = ({ tool_name: tool, input, blocked_path: held, tool_use_id: call }) =>
-    callReason(tool, input, process.cwd(), folders.get(call)) === undefined &&
+  /** Why Full access asks the owner about a request, or undefined when it does not. */
+  const whyAsked = ({ tool_name: tool, input, blocked_path: held, tool_use_id: call }) =>
+    callReason(tool, input, process.cwd(), folders.get(call)) ??
     // Claude may name the place it holds back on.
-    (typeof held !== "string" ||
-      callReason("Read", { file_path: held }, process.cwd()) === undefined);
+    (typeof held === "string" ? callReason("Read", { file_path: held }, process.cwd()) : undefined);
+  const fullRuns = (request) => whyAsked(request) === undefined;
 
   /** Whether the level in force lets a request through without the owner. */
   const runsUnasked = (request) => {
@@ -544,7 +544,6 @@ export function createClaudeDriver(config, host, paths = {}) {
     const { tool_name: tool, input, tool_use_id: call } = request;
     return (
       level === "edit" &&
-      host.arena === undefined &&
       tool === "Bash" &&
       fullRuns(request) &&
       editRuns(input?.command, process.cwd(), config.mode, folders.get(call))
@@ -555,8 +554,9 @@ export function createClaudeDriver(config, host, paths = {}) {
   const decide = async (out) => {
     const { request, request_id: id } = out;
     requests.set(id, request);
+    let guardSaid;
     if (runsUnasked(request)) {
-      const { ok } = await askGuard(paths.guard ?? GUARD, {
+      const { ok, why } = await askGuard(paths.guard ?? GUARD, {
         hook_event_name: "PreToolUse",
         tool_name: request.tool_name,
         tool_input: request.input,
@@ -564,6 +564,7 @@ export function createClaudeDriver(config, host, paths = {}) {
       });
       // Withdrawn, stopped or already refused while the guard looked.
       if (requests.get(id) !== request) return;
+      if (!ok) guardSaid = why;
       if (ok && runsUnasked(request)) {
         requests.delete(id);
         reply(id, { behavior: "allow", updatedInput: request.input });
@@ -578,7 +579,15 @@ export function createClaudeDriver(config, host, paths = {}) {
     const stops =
       level === "edit" && effectiveLevel("full", config) === "full" && fullRuns(request);
     mapLine(out, pending, cli)?.forEach((event) =>
-      emit(stops && event.type === "permission_request" ? { ...event, full_runs: true } : event),
+      emit(
+        event.type === "permission_request"
+          ? {
+              ...event,
+              ...(stops ? { full_runs: true } : {}),
+              ...(host.arena ? { why: guardSaid ?? whyAsked(request) } : {}),
+            }
+          : event,
+      ),
     );
   };
 
@@ -672,14 +681,12 @@ export function createClaudeDriver(config, host, paths = {}) {
     const tail = stderrTail(next.stderr);
     next.stdin.on("error", () => undefined);
     // Written first, so both are in force before the first message.
-    if (host.arena === undefined) {
-      hooked = undefined;
-      ask({ subtype: "initialize", hooks: HOOKS }, (ready) => {
-        hooked = ready.subtype === "success";
-        checkHook();
-        if (level !== "read" || hooked) releaseHeld();
-      });
-    }
+    hooked = undefined;
+    ask({ subtype: "initialize", hooks: HOOKS }, (ready) => {
+      hooked = ready.subtype === "success";
+      checkHook();
+      if (level !== "read" || hooked) releaseHeld();
+    });
     offering = tools.length > 0;
     if (offering) {
       // `alwaysLoad`: the agent sees them from the start, not only once it searches for tools.
@@ -868,9 +875,7 @@ export function createClaudeDriver(config, host, paths = {}) {
     // none before the CLI has them.
     if (
       msg?.type === "user_message" &&
-      (change !== undefined ||
-        offering ||
-        (level === "read" && hooked === undefined && !host.arena))
+      (change !== undefined || offering || (level === "read" && hooked === undefined))
     ) {
       held.push(msg);
       return;

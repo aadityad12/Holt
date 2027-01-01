@@ -224,6 +224,8 @@ export function renderPairPage(): string {
   return markup`<!doctype html>
 <html lang="en">
 <head>
+<link rel="icon" href="/icons/holt-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">

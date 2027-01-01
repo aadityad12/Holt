@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
 import { ChatModelRegistry } from "../src/chat/models.js";
@@ -91,6 +91,7 @@ interface Scenario {
   legacyModels?: { availableModels: Array<{ modelId: string; name: string }> };
   badProtocol?: boolean;
   turnUsage?: boolean;
+  asks?: object;
 }
 
 function fakeAgy(dir: string, scenario: Scenario = {}): string {
@@ -293,6 +294,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
           rawInput: { AbsolutePath: text.slice(5) },
         });
       }
+      if (text === "ask") {
+        return askPermission({ toolCallId: "tc-4", kind: "other", name: "ask_user", rawInput: scenario.asks });
+      }
       if (text === "late-tool") {
         notify({
           sessionUpdate: "tool_call",
@@ -348,6 +352,7 @@ async function startDriver(
     resume?: string;
     model?: string;
     effort?: string;
+    arena?: object;
   } = {},
 ) {
   const command = fakeAgy(dir, options.scenario);
@@ -365,6 +370,7 @@ async function startDriver(
       brokered: false,
       emit: (event: Line) => events.push(event),
       gone: () => undefined,
+      ...(options.arena ? { arena: options.arena } : {}),
     },
     { guard },
   );
@@ -396,6 +402,45 @@ describe("agent-runner/chat-gemini.mjs", () => {
     await expect(startDriver(dir, { guardOpts: { allowAll: true } })).rejects.toThrow(
       /guard is not working/,
     );
+  });
+
+  it.each([
+    ["a list of questions", { questions: [{ question: "Which?" }, { question: "How?" }] }, 2],
+    ["one question", { question: "Which?" }, 1],
+  ])("gives %s Arena's scripted answer, as the next prompt", async (_, asks, count) => {
+    const questions = vi.fn();
+    const { driver, events, logPath } = await startDriver(makeTempDir(), {
+      permission: "full",
+      scenario: { asks },
+      arena: { answer: "Use your best judgment.", questions, stopped: vi.fn() },
+    });
+    driver.handle({ type: "user_message", text: "ask" });
+    await waitFor(() => events.some((e) => e.type === "result"));
+    expect(questions).toHaveBeenCalledExactlyOnceWith(count);
+    expect(events.some((e) => e.type === "permission_request")).toBe(false);
+    expect(readFileSync(logPath, "utf8")).toContain('"text":"Use your best judgment."');
+  });
+
+  it("gives an Arena agent no further prompt after a refusal", async () => {
+    const { driver, events, logPath } = await startDriver(makeTempDir(), {
+      permission: "full",
+      arena: { answer: "", questions: vi.fn(), stopped: vi.fn() },
+    });
+    // Another prompt would make this agent ask again, and its run go on for ever.
+    const command = "cmd:sudo reboot";
+    const answered = new Set<unknown>();
+    driver.handle({ type: "user_message", text: command });
+    await waitFor(() => {
+      for (const { type, id } of events) {
+        if (type !== "permission_request" || answered.has(id)) continue;
+        answered.add(id);
+        driver.handle({ type: "permission_response", id, allow: false, message: command });
+      }
+      return events.some((e) => e.type === "result");
+    });
+    expect(answered.size).toBe(1);
+    const prompts = readFileSync(logPath, "utf8").match(/"session\/prompt"/g);
+    expect(prompts).toHaveLength(1);
   });
 
   it("reports a clear sign-in message on auth error", async () => {
@@ -656,6 +701,16 @@ describe("agent-runner/chat-gemini.mjs", () => {
     );
     expect(arrCall.kind).toBe("command");
     expect(arrCall.request.command).toBe("echo hi");
+    // Its list of steps does nothing. Only that exact call is one.
+    const kindOf = (name: string, rawInput: object) =>
+      gemini.classifyToolCall({ name, rawInput }, process.cwd()).kind;
+    const steps = [{ status: "pending", title: "Read the project" }];
+    expect(kindOf("update_steps", { steps })).toBe("plan");
+    expect(kindOf("update_steps", { steps, Path: "/etc/x" })).toBe("other");
+    expect(kindOf("update_steps", { steps, command: "ls" })).toBe("command");
+    expect(kindOf("new_tool", { steps })).toBe("other");
+    expect(kindOf("search_web", { query: "semver" })).toBe("web");
+    expect(kindOf("search_web", { query: "semver", Path: "/etc/x" })).toBe("other");
     const parsed = gemini.parseGeminiConfig(
       [{ id: "thought_level", category: "thought_level", currentValue: "HIGH", options: [] }],
       undefined,

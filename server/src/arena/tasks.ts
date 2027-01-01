@@ -16,16 +16,23 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, unlink, type FileHandle } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import type { ArenaTaskKind, ArenaTaskTier } from "@holt/shared";
 import { z } from "zod";
 
 const execFileAsync = promisify(execFile);
 
 export const TASK_SCHEMA_VERSION = 1 as const;
-export const TASK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-export const ARENA_TASK_TIERS = ["S", "M"] as const;
-export type ArenaTaskTier = (typeof ARENA_TASK_TIERS)[number];
-export const ARENA_TASK_KINDS = ["bulk-implementation"] as const;
-export type ArenaTaskKind = (typeof ARENA_TASK_KINDS)[number];
+
+// As in `@holt/shared`, whose code is not imported here: the broker loads this file by itself.
+const TASK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const TIERS = { S: "S", M: "M", L: "L" } as const satisfies { [T in ArenaTaskTier]: T };
+const KINDS = {
+  "bulk-implementation": "bulk-implementation",
+  debugging: "debugging",
+  refactor: "refactor",
+  "test-writing": "test-writing",
+  "code-review": "code-review",
+} as const satisfies { [K in ArenaTaskKind]: K };
 
 /** Fixed git commit identity and date so every starting-point commit hash is reproducible. */
 export const FIXED_GIT_IDENTITY = {
@@ -42,7 +49,7 @@ const MAX_CHECK_ARG_CHARS = 1024;
 
 // Matching control characters is the point of this pattern.
 // eslint-disable-next-line no-control-regex
-const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+export const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const BARE_PROGRAM_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Every problem found while validating, hashing, or copying an Arena task. */
@@ -56,7 +63,7 @@ export class ArenaTaskError extends Error {
   }
 }
 
-function str(): z.ZodString {
+export function str(): z.ZodString {
   return z.string({
     error: (issue) => (issue.input === undefined ? "is required" : "must be a string"),
   });
@@ -109,11 +116,22 @@ export const taskManifestSchema = z
       .refine((value) => !HAS_CONTROL.test(value), {
         error: "must not contain control characters",
       }),
-    tier: z.enum(ARENA_TASK_TIERS, {
-      error: `must be one of ${ARENA_TASK_TIERS.join(", ")}`,
+    /** One sentence on what the agent has to do. */
+    summary: str().trim().max(300, { error: "must be at most 300 characters" }),
+    /** How many tests the check reports; the score is out of them. */
+    cases: z.number().int().min(1).max(500).optional(),
+    /** For the owner's own task: the commit it starts from, and what of it was left out. */
+    source: z
+      .strictObject({
+        commit: str().regex(/^[0-9a-f]{40,64}$/),
+        skipped: z.number().int().nonnegative(),
+      })
+      .optional(),
+    tier: z.enum(TIERS, {
+      error: `must be one of ${Object.keys(TIERS).join(", ")}`,
     }),
-    kind: z.enum(ARENA_TASK_KINDS, {
-      error: `must be one of ${ARENA_TASK_KINDS.join(", ")}`,
+    kind: z.enum(KINDS, {
+      error: `must be one of ${Object.keys(KINDS).join(", ")}`,
     }),
     time_limit_seconds: z
       .number({ error: "must be a whole number of seconds from 30 to 7200" })
@@ -122,7 +140,8 @@ export const taskManifestSchema = z
       .max(7200, { error: "must be a whole number of seconds from 30 to 7200" }),
     starting_point: safeRelativePathSchema().default("starting-point"),
     instructions: safeRelativePathSchema().default("instructions.md"),
-    hidden_tests: safeRelativePathSchema().default("hidden-tests"),
+    /** Left out together with `check_command` when nothing grades the task. */
+    hidden_tests: safeRelativePathSchema().optional(),
     check_command: z
       .array(checkArgSchema(), { error: "must be a list of command arguments" })
       .min(1, { error: "must name the program to run" })
@@ -130,22 +149,32 @@ export const taskManifestSchema = z
       .refine((argv) => BARE_PROGRAM_RE.test(argv[0] ?? ""), {
         error:
           "the check program must be a bare program name (no path separators, not starting with -)",
-      }),
+      })
+      .optional(),
   })
   .superRefine((manifest, context) => {
-    if (pathsOverlap(manifest.starting_point, manifest.hidden_tests)) {
-      context.addIssue({
-        code: "custom",
-        path: ["hidden_tests"],
-        message: "must not overlap with starting_point",
-      });
+    if (manifest.check_command === undefined) {
+      for (const key of ["hidden_tests", "cases"] as const) {
+        if (manifest[key] !== undefined) {
+          context.addIssue({ code: "custom", path: [key], message: "needs a check command" });
+        }
+      }
     }
-    if (pathsOverlap(manifest.instructions, manifest.hidden_tests)) {
-      context.addIssue({
-        code: "custom",
-        path: ["instructions"],
-        message: "must not overlap with hidden_tests",
-      });
+    if (manifest.hidden_tests !== undefined) {
+      if (pathsOverlap(manifest.starting_point, manifest.hidden_tests)) {
+        context.addIssue({
+          code: "custom",
+          path: ["hidden_tests"],
+          message: "must not overlap with starting_point",
+        });
+      }
+      if (pathsOverlap(manifest.instructions, manifest.hidden_tests)) {
+        context.addIssue({
+          code: "custom",
+          path: ["instructions"],
+          message: "must not overlap with hidden_tests",
+        });
+      }
     }
     if (pathsOverlap(manifest.instructions, manifest.starting_point)) {
       context.addIssue({
@@ -166,7 +195,8 @@ export interface LoadedArenaTask {
   manifest: TaskManifest;
   instructions: string;
   startingPointDir: string;
-  hiddenTestsDir: string;
+  /** Null when the task has none. */
+  hiddenTestsDir: string | null;
   startingPointFiles: readonly string[];
   hiddenTestFiles: readonly string[];
 }
@@ -199,11 +229,12 @@ function pathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-function compareUtf8(a: string, b: string): number {
+export function compareUtf8(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
-function formatZodProblems(error: z.ZodError): string[] {
+/** `whole` names what is wrong as a whole, where no field is. */
+export function formatZodProblems(error: z.ZodError, whole = "task"): string[] {
   const problems: string[] = [];
   for (const issue of error.issues) {
     if (issue.code === "unrecognized_keys") {
@@ -211,7 +242,7 @@ function formatZodProblems(error: z.ZodError): string[] {
         problems.push(`${[...issue.path, key].join(".")}: unknown key`);
       }
     } else {
-      problems.push(`${issue.path.join(".") || "(task)"}: ${issue.message}`);
+      problems.push(`${issue.path.join(".") || `(${whole})`}: ${issue.message}`);
     }
   }
   return problems;
@@ -472,41 +503,33 @@ export async function loadArenaTask(taskDir: string): Promise<LoadedArenaTask> {
   if (!dirs.has(manifest.starting_point)) {
     throw new ArenaTaskError([`${manifest.starting_point}: missing starting point directory`]);
   }
-  if (!dirs.has(manifest.hidden_tests)) {
+  if (manifest.hidden_tests !== undefined && !dirs.has(manifest.hidden_tests)) {
     throw new ArenaTaskError([`${manifest.hidden_tests}: missing hidden tests directory`]);
   }
 
-  const spPrefix = `${manifest.starting_point}/`;
-  const htPrefix = `${manifest.hidden_tests}/`;
-
-  const startingPointFiles = entries
-    .filter(
-      (entry): entry is TreeFileEntry =>
-        entry.kind === "file" && entry.relPath.startsWith(spPrefix),
-    )
-    .map((entry) => entry.relPath.slice(spPrefix.length))
-    .sort(compareUtf8);
-
-  const hiddenTestFiles = entries
-    .filter(
-      (entry): entry is TreeFileEntry =>
-        entry.kind === "file" && entry.relPath.startsWith(htPrefix),
-    )
-    .map((entry) => entry.relPath.slice(htPrefix.length))
-    .sort(compareUtf8);
+  const filesIn = (folder: string) =>
+    [...filesByPath.keys()]
+      .filter((path) => path.startsWith(`${folder}/`))
+      .map((path) => path.slice(folder.length + 1))
+      .sort(compareUtf8);
+  const startingPointFiles = filesIn(manifest.starting_point);
+  const hiddenTestFiles = manifest.hidden_tests === undefined ? [] : filesIn(manifest.hidden_tests);
 
   if (startingPointFiles.length === 0) {
     throw new ArenaTaskError([`${manifest.starting_point}: starting point directory is empty`]);
   }
-  if (hiddenTestFiles.length === 0) {
+  if (manifest.hidden_tests !== undefined && hiddenTestFiles.length === 0) {
     throw new ArenaTaskError([`${manifest.hidden_tests}: hidden tests directory is empty`]);
   }
 
-  const spSet = new Set(startingPointFiles);
   for (const hiddenFile of hiddenTestFiles) {
-    if (spSet.has(hiddenFile)) {
+    // A file and a folder of one name cannot both be there when the hidden files are copied in.
+    if (
+      dirs.has(`${manifest.starting_point}/${hiddenFile}`) ||
+      startingPointFiles.some((file) => pathsOverlap(file, hiddenFile))
+    ) {
       throw new ArenaTaskError([
-        `${manifest.hidden_tests}: file "${hiddenFile}" collides with a file in ${manifest.starting_point}`,
+        `${manifest.hidden_tests}: "${hiddenFile}" collides with a path in ${manifest.starting_point}`,
       ]);
     }
   }
@@ -518,7 +541,10 @@ export async function loadArenaTask(taskDir: string): Promise<LoadedArenaTask> {
     manifest,
     instructions,
     startingPointDir: join(resolvedDir, ...manifest.starting_point.split("/")),
-    hiddenTestsDir: join(resolvedDir, ...manifest.hidden_tests.split("/")),
+    hiddenTestsDir:
+      manifest.hidden_tests === undefined
+        ? null
+        : join(resolvedDir, ...manifest.hidden_tests.split("/")),
     startingPointFiles,
     hiddenTestFiles,
   };
@@ -889,6 +915,7 @@ export async function copyHiddenTests(
   task: LoadedArenaTask,
   workspaceDir: string,
 ): Promise<CopiedHiddenTests> {
+  if (task.hiddenTestsDir === null) throw new ArenaTaskError(["the task has no hidden tests"]);
   const resolvedWorkspace = resolve(workspaceDir);
   const entries = await collectSafeTree(task.hiddenTestsDir, {
     label: `hidden tests (${basename(task.dir)})`,

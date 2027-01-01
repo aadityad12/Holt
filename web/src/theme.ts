@@ -53,6 +53,12 @@ export function applyTheme(resolved: ResolvedTheme, root?: HTMLElement): void {
   const target = root ?? (typeof document !== "undefined" ? document.documentElement : undefined);
   if (target !== undefined) {
     target.dataset["theme"] = resolved;
+    const meta = target.ownerDocument.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const background = target.ownerDocument.defaultView
+      ?.getComputedStyle(target)
+      .getPropertyValue("--bg")
+      .trim();
+    if (meta && background) meta.content = background;
   }
 }
 

@@ -4,11 +4,14 @@
  * services, with the scripted model of documents.ts), and dated back afterwards.
  */
 import { randomBytes, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { EvidenceStore } from "../../server/src/arena/evidence.js";
+import { OwnTasks } from "../../server/src/arena/own-tasks.js";
 import type { Db } from "../../server/src/db.js";
 import { prepareUsageUpsert } from "../../server/src/usage/store.js";
 import { loadPriceCatalog } from "../../server/src/usage/prices.js";
 import type { Clock } from "./clock.js";
-import type { Seed } from "./seed.js";
+import type { Seed, SeedArena } from "./seed.js";
 
 export type Api = (
   method: "GET" | "POST" | "PUT" | "PATCH",
@@ -20,6 +23,7 @@ export type Api = (
 export interface AppsContext {
   api: Api;
   db: Db;
+  dataDir: string;
   seed: Seed;
   clock: Clock;
   /** A cookie of a `usage:push` session with this device label, for its pushes. */
@@ -219,107 +223,195 @@ export async function seedUsage({ api, db, seed, clock, pushSession }: AppsConte
   }
 }
 
-export async function seedArena({ api, db, seed, clock }: AppsContext): Promise<void> {
-  const { arena } = seed;
-  const recipes = new Map<string, number>();
-  for (const setup of arena.setup) {
+/** Matches that ended earlier, and one that is going on: rows, for no agent runs here. */
+export async function seedArena({ api, db, dataDir, seed, clock }: AppsContext): Promise<void> {
+  const setups = new Map<string, SeedArena["setup"][number] & { version: number }>();
+  for (const setup of seed.arena.setup) {
     const made = (await api("POST", "/api/arena/recipes", {
-      id: setup.id,
-      name: setup.name,
-      tool: setup.tool,
-      model: setup.model,
-      ...(setup.effort === undefined ? {} : { effort: setup.effort }),
-      provider_account: setup.provider_account,
-    })) as { recipe: { version: number } };
-    recipes.set(setup.id, made.recipe.version);
+      ...setup,
+      tokens: undefined,
+      limit_5h: undefined,
+    })) as {
+      recipe: { version: number };
+    };
+    setups.set(setup.id, { ...setup, version: made.recipe.version });
+  }
+  // Its route reads a commit as the agent's user, which the demo has not.
+  const ownTasks = new OwnTasks(join(dataDir, "arena", "tasks"));
+  const taskIds = new Map<string, string>();
+  for (const { id, repo, minutes, ...task } of seed.arena.own_task) {
+    const files = seed.files
+      .filter((file) => file.repo === repo)
+      .map(({ path, text }) => ({ path, executable: false, content: Buffer.from(text) }));
+    const made = await ownTasks.create(
+      {
+        ...task,
+        time_limit_seconds: minutes * 60,
+        project_id: repo,
+        start_at: "HEAD",
+        check_command: null,
+        hidden_files: [],
+      },
+      { commit: "0".repeat(40), files, skipped: 0 },
+    );
+    taskIds.set(id, made.id);
   }
   const { tasks } = (await api("GET", "/api/arena/tasks")) as {
-    tasks: { id: string; version: string }[];
+    tasks: { id: string; version: string; cases: number | null }[];
   };
-  const task = tasks.find((entry) => entry.id === arena.task);
-  if (task === undefined) throw new Error(`demo seed: there is no Arena task ${arena.task}`);
-  const matchId = `match-${randomBytes(8).toString("hex")}`;
-  const started = clock.ms(arena.started);
-  const repeats = Math.max(
-    ...arena.setup.map((setup) => arena.run.filter((run) => run.setup === setup.id).length),
-  );
-  let at = started;
-  const insertRun = db.prepare(
-    `INSERT INTO arena_runs (id, match_id, task_id, task_version, recipe_id, recipe_version,
-       provider_account, provider_accounts, repeat_number, schedule_order, status, session_id,
-       check_passed, check_exit_code, started_at, ended_at, duration_ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'finished', ?, ?, ?, ?, ?, ?)`,
-  );
-  const upsert = prepareUsageUpsert(db, loadPriceCatalog());
-  const seen = new Map<string, number>();
-  const rows: Parameters<typeof insertRun.run>[] = [];
-  for (const [order, run] of arena.run.entries()) {
-    const setup = arena.setup.find((entry) => entry.id === run.setup);
-    if (setup === undefined) throw new Error(`demo seed: arena run of unknown setup ${run.setup}`);
-    const repeat = (seen.get(setup.id) ?? 0) + 1;
-    seen.set(setup.id, repeat);
-    const duration = Math.round(run.minutes * 60_000);
-    const sessionId = `holt-${randomBytes(4).toString("hex")}`;
-    rows.push([
-      `run-${randomBytes(8).toString("hex")}`,
-      matchId,
-      task.id,
-      task.version,
-      setup.id,
-      recipes.get(setup.id)!,
-      setup.provider_account,
-      JSON.stringify([setup.provider_account]),
-      repeat,
-      order,
-      sessionId,
-      run.passed ? 1 : 0,
-      run.passed ? 0 : 1,
-      iso(at),
-      iso(at + duration),
-      duration,
-    ]);
-    const scale = wobble(sessionId);
-    upsert(
-      {
-        ts: at + duration,
-        provider: setup.tool === "codex" ? "codex" : setup.tool === "gemini" ? "gemini" : "claude",
-        model: setup.model,
-        native_session_id: randomUUID(),
-        dedupe_id: `demo:arena:${sessionId}`,
-        service_tier: "standard",
-        input_tokens: Math.round(60_000 * scale),
-        cache_read_tokens: Math.round(900_000 * scale),
-        cache_write_5m_tokens:
-          setup.tool === "codex" || setup.tool === "gemini" ? 0 : Math.round(80_000 * scale),
-        cache_write_1h_tokens: 0,
-        output_tokens: Math.round(22_000 * scale),
-        reasoning_tokens:
-          setup.tool === "codex" || setup.tool === "gemini" ? Math.round(9_000 * scale) : 0,
-        web_search_requests: 0,
-        cache_split_assumed: false,
-        parser_version: 1,
-      },
-      sessionId,
-      "arena",
-    );
-    at += duration + 30_000;
-  }
-  db.transaction(() => {
+  const evidence = new EvidenceStore(dataDir);
+  const insert = (table: string, row: Record<string, string | number | null>) => {
+    const names = Object.keys(row);
     db.prepare(
-      `INSERT INTO arena_matches (id, task_id, task_version, repeats, status, estimate_hash,
-         created_at, started_at, ended_at) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
-    ).run(
-      matchId,
-      task.id,
-      task.version,
+      `INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map((name) => `@${name}`).join(", ")})`,
+    ).run(row);
+  };
+  const upsert = prepareUsageUpsert(db, loadPriceCatalog());
+  for (const match of seed.arena.match) {
+    const taskId = taskIds.get(match.task) ?? match.task;
+    const task = tasks.find((entry) => entry.id === taskId);
+    if (task === undefined) throw new Error(`demo seed: there is no Arena task ${match.task}`);
+    const matchId = `match-${randomBytes(8).toString("hex")}`;
+    const started = clock.ms(match.started);
+    const runsOf = (id: string) => match.runs.filter((run) => run.setup === id);
+    const repeats = Math.max(...match.runs.map((run) => runsOf(run.setup).length));
+    const isOver = match.runs.every((run) => run.minutes !== undefined);
+    const length = match.runs.reduce((sum, run) => sum + (run.minutes ?? 0) * 60_000 + 30_000, 0);
+    insert("arena_matches", {
+      id: matchId,
+      task_id: task.id,
+      task_version: task.version,
       repeats,
-      "0".repeat(64),
-      iso(started),
-      iso(started),
-      iso(at),
-    );
-    for (const row of rows) insertRun.run(...row);
-  })();
+      status: isOver ? "completed" : "running",
+      estimate_hash: "0".repeat(64),
+      created_at: iso(started),
+      started_at: iso(started),
+      ended_at: isOver ? iso(started + length) : null,
+    });
+    let at = started;
+    for (const [order, run] of match.runs.entries()) {
+      const setup = setups.get(run.setup);
+      if (setup === undefined)
+        throw new Error(`demo seed: arena run of unknown setup ${run.setup}`);
+      const { end } = run;
+      const isMeasured =
+        typeof end === "string" && ["passed", "failed", "timed_out", "finished"].includes(end);
+      const passed = isMeasured && end !== "finished" ? Number(end === "passed") : null;
+      const runId = `run-${randomBytes(8).toString("hex")}`;
+      const sessionId = `holt-${randomBytes(4).toString("hex")}`;
+      const duration = run.minutes === undefined ? null : Math.round(run.minutes * 60_000);
+      // The same at every start, unlike the ids.
+      const scale = wobble(match.task, order);
+      const share = isMeasured && setup.limit_5h !== undefined ? setup.limit_5h * scale : null;
+      const percent = (value: number) => Math.round(value * 10) / 10;
+      const unread =
+        share !== null
+          ? null
+          : setup.limit_5h === undefined
+            ? "unsupported_provider"
+            : "run_not_finished";
+      const left = seed.arenaEvidence.find(({ id }) => id === run.evidence);
+      if (run.evidence !== undefined && left === undefined)
+        throw new Error(`demo seed: there is no Arena evidence ${run.evidence}`);
+      const missed = end === "failed" || end === "timed_out" ? run.missed : 0;
+      if (
+        left !== undefined &&
+        (left.cases.length !== (task.cases ?? 0) || left.failed.length !== missed)
+      )
+        throw new Error(`demo seed: the test cases of ${left.id} are not those of its run`);
+      const lines = left?.diff.split("\n") ?? [];
+      const changed = (mark: "+" | "-", made: number) =>
+        !isMeasured
+          ? null
+          : left === undefined
+            ? Math.round(made * scale)
+            : lines.filter((line) => line.startsWith(mark) && !line.startsWith(mark.repeat(3)))
+                .length;
+      insert("arena_runs", {
+        id: runId,
+        match_id: matchId,
+        task_id: task.id,
+        task_version: task.version,
+        recipe_id: setup.id,
+        recipe_version: setup.version,
+        provider_account: setup.provider_account,
+        provider_accounts: JSON.stringify([setup.provider_account]),
+        repeat_number: runsOf(setup.id).indexOf(run) + 1,
+        schedule_order: order,
+        status:
+          typeof end !== "string"
+            ? "failed"
+            : end === "passed" || end === "failed"
+              ? "finished"
+              : end,
+        failure: typeof end === "string" ? null : end.broken,
+        session_id: sessionId,
+        check_passed: passed,
+        check_exit_code: passed === null ? null : 1 - passed,
+        started_at: end === "queued" ? null : iso(at),
+        ended_at: duration === null ? null : iso(at + duration),
+        duration_ms: duration,
+        limit_5h_delta: share === null ? null : percent(share),
+        limit_5h_blank_reason: unread,
+        limit_7d_delta: share === null ? null : percent(share / 6),
+        limit_7d_blank_reason: unread,
+        refusals: left?.steps.filter(({ kind }) => kind === "refused").length ?? 0,
+        cases_total: passed === null ? null : task.cases,
+        cases_passed: passed === null || task.cases === null ? null : task.cases - missed,
+        files_changed: !isMeasured
+          ? null
+          : left === undefined
+            ? 2
+            : lines.filter((line) => line.startsWith("diff --git ")).length,
+        lines_added: changed("+", (run.minutes ?? 0) * 55),
+        lines_removed: changed("-", 14),
+        has_evidence: left === undefined ? 0 : 1,
+      });
+      if (left !== undefined) {
+        const { diff, answer, steps, cases, failed } = left;
+        const results = cases.map((name) => ({ name, passed: !failed.includes(name) }));
+        evidence.save(runId, {
+          diff,
+          diff_cut: false,
+          answer,
+          steps,
+          steps_cut: false,
+          cases: results,
+          check_output: results
+            .map(({ name, passed: ok }, index) => `${ok ? "ok" : "not ok"} ${index + 1} - ${name}`)
+            .join("\n"),
+          check_output_cut: false,
+          error: null,
+        });
+      }
+      if (duration === null) continue;
+      at += duration + 30_000;
+      if (!isMeasured) continue;
+      const isClaude = setup.tool === "claude";
+      const tokens = (part: number) => Math.round(part * setup.tokens * run.minutes! * scale);
+      upsert(
+        {
+          ts: at - 30_000,
+          provider: setup.tool as "claude" | "codex" | "gemini",
+          model: setup.model,
+          native_session_id: randomUUID(),
+          dedupe_id: `demo:arena:${sessionId}`,
+          service_tier: "standard",
+          input_tokens: tokens(0.06),
+          cache_read_tokens: tokens(0.85),
+          cache_write_5m_tokens: isClaude ? tokens(0.07) : 0,
+          cache_write_1h_tokens: 0,
+          output_tokens: tokens(0.02),
+          reasoning_tokens: isClaude ? 0 : tokens(0.01),
+          web_search_requests: 0,
+          cache_split_assumed: false,
+          parser_version: 1,
+        },
+        sessionId,
+        "arena",
+      );
+    }
+  }
 }
 
 export function seedHistory({ db, seed, clock }: AppsContext): void {

@@ -163,9 +163,7 @@ export function entrypointStartOptions(env: NodeJS.ProcessEnv): StartOptions {
     env,
     requireCredentials: true,
     startBackground: production || env["HOLT_SCOUT_BACKGROUND"] !== "0",
-    ...(production
-      ? { createArenaRunner: (providers) => createArenaAgentRunner({ providers }) }
-      : {}),
+    ...(production ? { createArenaRunner: createArenaAgentRunner } : {}),
   };
 }
 

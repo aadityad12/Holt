@@ -23,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 import { askReason, callReason, editRuns } from "./chat-commands.mjs";
 import {
   askGuard,
@@ -40,6 +41,7 @@ import {
   safeImagePaths,
   stderrTail,
   validateChoice,
+  readableCommand,
 } from "./chat-common.mjs";
 
 /** The hook command of the managed requirements: any failure of the guard blocks. */
@@ -147,17 +149,6 @@ export function parseCodexModels(data) {
 }
 
 /**
- * `/bin/bash -c script` as the script, for the owner to read. Only when the quoting can be
- * undone exactly; anything else is shown as Codex has it.
- */
-export function readableCommand(command) {
-  const found = command.match(
-    /^(?:\/usr)?(?:\/bin\/)?(?:bash|sh) -l?c (?:'([^']*)'|([A-Za-z0-9_@%+=:,./-]+))$/s,
-  );
-  return found ? (found[1] ?? found[2] ?? command) : command;
-}
-
-/**
  * Why the files of `codexHome` would let Codex do more than a chat allows, or
  * undefined. Each of these is read by Codex itself, and none can be overridden.
  * @param {string} codexHome
@@ -207,7 +198,7 @@ export function requirementsProblem(requirements, hooks, hookCommand) {
 /**
  * One codex app server for a chat.
  * @param {any} config
- * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void } }} host
+ * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void; codexTurn: Record<string, any>; refusal: (why: string) => string } }} host
  * @param {{ guard?: string; hookCommand?: string }} [paths] Tests only.
  */
 export function createCodexDriver(config, host, paths = {}) {
@@ -238,6 +229,9 @@ export function createCodexDriver(config, host, paths = {}) {
   /** @type {{ id?: string; interrupt?: boolean; started: number; level: string } | undefined} */
   let turn;
   let level = effectiveLevel(config.permission, config);
+  /** Arena's own settings of a turn (arena-runner.mjs), and whether Codex said that it took them. */
+  const arena = host.arena?.codexTurn;
+  let arenaHeld = arena === undefined;
   /** A change Holt was told is for the next turn. */
   let queued = false;
   let catalog = [];
@@ -394,9 +388,9 @@ export function createCodexDriver(config, host, paths = {}) {
       threadId,
       input: buildInput(text, images),
       cwd,
-      approvalPolicy: approvalPolicyOf(config.mode, level),
+      approvalPolicy: arena?.approvalPolicy ?? approvalPolicyOf(config.mode, level),
       approvalsReviewer: "user",
-      sandboxPolicy: sandboxOf(level),
+      sandboxPolicy: arena?.sandboxPolicy ?? sandboxOf(level),
       summary: "auto",
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
@@ -517,7 +511,12 @@ export function createCodexDriver(config, host, paths = {}) {
     } else if (method === "item/started") itemStarted(params.item);
     else if (method === "item/completed") itemCompleted(params.item);
     else if (method === "hook/completed") hookCompleted(params.run);
-    else if (method === "turn/started") {
+    else if (method === "thread/settings/updated" && arena !== undefined) {
+      const held = params.threadSettings ?? {};
+      arenaHeld = Object.keys(arena).every((key) => isDeepStrictEqual(held[key], arena[key]));
+      if (!arenaHeld)
+        finishTurn("failed", { message: "Codex did not take Arena's sandbox and approvals." });
+    } else if (method === "turn/started") {
       if (turn !== undefined) turn.id = params.turn?.id;
     } else if (method === "turn/completed") {
       if (turn !== undefined && (turn.id === undefined || params.turn?.id === turn.id))
@@ -537,20 +536,21 @@ export function createCodexDriver(config, host, paths = {}) {
   const approval = async (rpcId, method, params) => {
     const active = turn;
     if (active === undefined || params?.threadId !== threadId) return decline(rpcId);
-    if (level === "read") return decline(rpcId);
+    if (level === "read" || !arenaHeld) return decline(rpcId);
     let events;
     let request;
-    /** Whether Can edit and Full access have nothing to ask the owner. */
+    /** Whether Can edit has nothing to ask the owner. */
     let edit = false;
-    let full;
+    /** Why Full access asks the owner, if it does. @type {string | undefined} */
+    let why;
     if (method === "item/commandExecution/requestApproval") {
       const command = params.command;
       // Writing to a running shell and network-only grants have nothing to show the owner.
       if (params.kind === "writeStdin" || typeof command !== "string" || command.trim() === "")
         return decline(rpcId);
       const at = typeof params.cwd === "string" && params.cwd !== "" ? params.cwd : cwd;
-      events = [{ tool_name: "Bash", tool_input: { command }, cwd: at }];
       const script = readableCommand(command);
+      events = [{ tool_name: "Bash", tool_input: { command: script }, cwd: at }];
       const text = at === cwd ? script : `cd ${at} && ${script}`;
       request = {
         tool: "Bash",
@@ -563,8 +563,8 @@ export function createCodexDriver(config, host, paths = {}) {
       const plainly =
         (params.networkApprovalContext ?? null) === null &&
         (params.additionalPermissions ?? null) === null;
-      full = plainly && askReason(command, cwd, at) === undefined;
-      edit = full && host.arena === undefined && editRuns(command, cwd, config.mode, at);
+      why = plainly ? askReason(command, cwd, at) : "it asks for more rights";
+      edit = why === undefined && editRuns(command, cwd, config.mode, at);
     } else {
       const item = items.get(params.itemId);
       const changes = Array.isArray(item?.changes) ? item.changes : [];
@@ -577,11 +577,12 @@ export function createCodexDriver(config, host, paths = {}) {
         tool_input: { file_path: join(isAbsolute(path) ? "/" : cwd, path) },
         cwd,
       }));
-      full =
-        (params.grantRoot ?? null) === null &&
-        events.every(
-          ({ tool_name: tool, tool_input: input }) => callReason(tool, input, cwd) === undefined,
-        );
+      why =
+        (params.grantRoot ?? null) === null
+          ? events
+              .map(({ tool_name: tool, tool_input: input }) => callReason(tool, input, cwd))
+              .find((reason) => reason !== undefined)
+          : "it asks for more rights";
       request = {
         tool: changes.every((c) => c?.kind?.type === "add") ? "Write" : "Edit",
         input_summary: cap(paths.map(shown).join("\n")),
@@ -589,6 +590,7 @@ export function createCodexDriver(config, host, paths = {}) {
         diff: diffOfChanges(changes),
       };
     }
+    const full = why === undefined;
     for (const event of events) {
       const verdict = await askGuard(guard, { hook_event_name: "PreToolUse", ...event });
       // The turn may have been stopped while the guard looked.
@@ -598,8 +600,10 @@ export function createCodexDriver(config, host, paths = {}) {
         const id = `guard-${randomUUID()}`;
         emit({ type: "tool_use", id, name: "Holt guard", input_summary: request.input_summary });
         emit({ type: "tool_result", id, ok: false, output_summary: verdict.why });
-        steer(`Holt's guard blocked that, so it was not run: ${verdict.why}`);
-        return;
+        return steer(
+          host.arena?.refusal(verdict.why) ??
+            `Holt's guard blocked that, so it was not run: ${verdict.why}`,
+        );
       }
     }
     if ((full && level === "full") || (edit && level === "edit"))
@@ -607,7 +611,13 @@ export function createCodexDriver(config, host, paths = {}) {
     const id = `codex-${randomUUID()}`;
     asked.set(id, { rpcId });
     const stops = full && level === "edit" && effectiveLevel("full", config) === "full";
-    emit({ type: "permission_request", id, ...request, ...(stops ? { full_runs: true } : {}) });
+    emit({
+      type: "permission_request",
+      id,
+      ...request,
+      ...(stops ? { full_runs: true } : {}),
+      ...(host.arena ? { why } : {}),
+    });
     emit({ type: "status", state: "waiting" });
   };
 
@@ -623,16 +633,11 @@ export function createCodexDriver(config, host, paths = {}) {
     } else if (method === "mcpServer/elicitation/request") {
       send({ id: rpcId, result: { action: "decline", content: null, _meta: null } });
     } else if (method === "item/tool/requestUserInput") {
-      const arena = host.arena;
-      const questions =
-        arena && Array.isArray(params?.questions) ? params.questions.slice(0, 20) : [];
-      const answers = Object.fromEntries(
-        questions
-          .filter((item) => typeof item?.id === "string")
-          .map((item) => [item.id, { answers: [arena?.answer] }]),
-      );
-      send({ id: rpcId, result: { answers } });
-      arena?.questions(Object.keys(answers).length);
+      const questions = host.arena ? [params?.questions].flat().slice(0, 20) : [];
+      const ids = questions.map((item) => item?.id).filter((id) => typeof id === "string");
+      const answer = { answers: [host.arena?.answer] };
+      send({ id: rpcId, result: { answers: Object.fromEntries(ids.map((id) => [id, answer])) } });
+      host.arena?.questions(new Set(ids).size);
     } else if (
       method === "item/tool/call" &&
       params?.threadId === threadId &&
@@ -748,7 +753,7 @@ export function createCodexDriver(config, host, paths = {}) {
     const sandbox = sandboxOf(level).type;
     const params = {
       cwd,
-      approvalPolicy: approvalPolicyOf(config.mode, level),
+      approvalPolicy: arena?.approvalPolicy ?? approvalPolicyOf(config.mode, level),
       approvalsReviewer: "user",
       sandbox: level === "read" ? "read-only" : "workspace-write",
       // The clone's own `.codex` (config, hooks, rules) is not read.
@@ -847,7 +852,7 @@ export function createCodexDriver(config, host, paths = {}) {
       throw new Error(
         `Codex chat refused: shell_environment_policy.set in ${join(codexHome, "config.toml")} changes what commands run with. Remove it.`,
       );
-    await probeSandbox();
+    if (arena === undefined) await probeSandbox();
     const listed = await rpc("model/list", {});
     catalog = Array.isArray(listed?.data) ? listed.data : [];
     choice = {

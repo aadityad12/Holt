@@ -1,6 +1,6 @@
 {
   "name": "@holt/server",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "bin": {
@@ -35,6 +35,6 @@
     "@vitest/coverage-v8": "^5.1.1",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   }
 }

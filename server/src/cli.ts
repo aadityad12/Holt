@@ -726,8 +726,8 @@ interface Requirement {
 }
 
 const SIGN_IN_TABLES: Requirement = {
-  // 39 added the session columns every sign-in command reads.
-  met: (db) => schemaVersion(db) >= 39 && hasSignInTables(db) && hasAuditTable(db),
+  // 40 added the session columns every sign-in command reads.
+  met: (db) => schemaVersion(db) >= 40 && hasSignInTables(db) && hasAuditTable(db),
   missing: "sign-in tables",
 };
 
