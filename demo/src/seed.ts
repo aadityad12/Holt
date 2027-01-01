@@ -358,6 +358,8 @@ const pullsFile = z.strictObject({
       key: z.string(),
       title: z.string(),
       branch: z.string(),
+      /** Who opened it, when that is not the owner. Scout does not follow it then. */
+      by: z.string().optional(),
       /** When it was opened, if not with its newest commit. */
       opened: when.optional(),
       committed: when,

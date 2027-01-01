@@ -7,6 +7,7 @@ import type {
   ChangeDetail,
   ChangeFile,
   ChangesScope,
+  IssueResponse,
   FileContent,
   SaveFileResponse,
   WorkspaceStatus,
@@ -143,7 +144,9 @@ export function cloneStatus(repo: string): WorkspaceStatus & { dirty_paths: stri
 }
 
 /** The clones and folders: every one is there and clean, and nothing is ever cloned. */
-export function createDemoAgentctl(): AgentctlRunner {
+export function createDemoAgentctl(
+  onReview: (copyId: string, key: string) => void,
+): AgentctlRunner {
   const copies = new Map<string, string>();
   return {
     deleteScratch: async () => "deleted",
@@ -151,8 +154,9 @@ export function createDemoAgentctl(): AgentctlRunner {
     putAttachment: async () => "stored",
     getAttachment: async () => undefined,
     clone: async () => "exists",
-    cloneCopy: async (repo, copyId) => {
+    cloneCopy: async (repo, copyId, pull) => {
       copies.set(copyId, repo);
+      if (pull !== undefined) onReview(copyId, `${repo}#${pull.number}`);
       return "exists";
     },
     createFolder: async () => undefined,
@@ -199,6 +203,20 @@ function counts(patch: string): { added: number; removed: number } {
   }
   return { added, removed };
 }
+
+/** What a pull request changes, for the chat that reviews it. Of each file only what it shows. */
+export const changesOfPull = ({ file }: SeedPull): SeedChange[] =>
+  file.map(({ path, patch }) => ({
+    path,
+    patch,
+    status: patch.trimStart().startsWith("@@ -0,0") ? "A" : "M",
+    text: patch
+      .trim()
+      .split("\n")
+      .filter((line) => !/^(?:@@|-)/.test(line))
+      .map((line) => line.slice(1))
+      .join("\n"),
+  }));
 
 /** `agentctl changes`, from the seed's diffs of each folder. */
 export function demoChangesInspector(changesOf: (dir: string) => readonly SeedChange[]) {
@@ -371,9 +389,25 @@ export const demoImageFetch: FetchLike = async (url) => {
 };
 
 /** What GitHub says of the followed pull requests, as the seed has them. */
+/** What GitHub answers when a pull request is asked for as an issue. */
+const pullAsIssue = (pull: SeedPull, clock: Clock): IssueResponse => ({
+  key: pull.key,
+  is_pull: true,
+  url: `https://github.com/${pull.key.replace("#", "/pull/")}`,
+  title: pull.title,
+  state: pull.merged === undefined ? "open" : "closed",
+  closed_as: null,
+  updated_at: clock.iso(pull.merged ?? pull.committed),
+  assignees: [],
+  labels: pull.labels,
+  messages: [],
+  messages_cut: false,
+  read_at: new Date().toISOString(),
+});
+
 export function demoPullReader(
   pulls: readonly SeedPull[],
-  author: string,
+  owner: string,
   clock: Clock,
   picks: readonly SeedPick[] = [],
 ): PullSource {
@@ -385,6 +419,7 @@ export function demoPullReader(
   return {
     read: async (key) => {
       const pull = found(key);
+      const author = pull.by ?? owner;
       const [repo, number] = pull.key.split("#") as [string, string];
       const url = `https://github.com/${repo}/pull/${number}`;
       const threads = new Map<string, string>();
@@ -406,7 +441,7 @@ export function demoPullReader(
             id: "description",
             kind: "comment",
             by: author,
-            who: "you",
+            who: author === owner ? "you" : "person",
             avatar: person(author).avatar,
             role: "contributor",
             reactions: pull.reactions,
@@ -486,11 +521,14 @@ export function demoPullReader(
       cut: false,
     }),
     issue: async (key) => {
+      const pull = pulls.find((entry) => entry.key.toLowerCase() === key.toLowerCase());
+      if (pull !== undefined) return pullAsIssue(pull, clock);
       const pick = picks.find((entry) => entry.key.toLowerCase() === key.toLowerCase());
       if (pick?.issue === undefined) throw new GithubProblem("missing", NOTHING_SENT);
       const url = `https://github.com/${key.replace("#", "/issues/")}`;
       return {
         key,
+        is_pull: false,
         url,
         title: pick.issue.title,
         state: "open",

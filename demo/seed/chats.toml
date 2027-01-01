@@ -794,6 +794,44 @@ Print it from your phone, or ask me to make a checklist version."""
 # --- Answers to what a visitor writes ----------------------------------------
 # The first answer whose words appear in the message, else the one with no words.
 
+# The review of a pull request (pulls.toml), in the form its message asks for.
+[[reply]]
+match = ["lumenfield/tilecraft#415"]
+
+[[reply.steps]]
+think = "The description says errors are handled as before. Check what happens when the stream fails after the headers were sent, and who else calls the store."
+
+[[reply.steps]]
+tool = "Read"
+input = "src/server/routes.ts"
+output = "71 lines"
+
+[[reply.steps]]
+tool = "Grep"
+input = "implements TileStore in src/ and tests/"
+output = """
+src/store/file-store.ts:18:export class FileStore implements TileStore {
+src/store/memory-store.ts:9:export class MemoryStore implements TileStore {"""
+
+[[reply.steps]]
+say = """
+**Verdict: not ready to merge.** A tile that fails while it is streamed stops the whole server.
+
+**Problems**
+
+1. `src/server/routes.ts:35`: the stream has no error handler. When a tile file is deleted between `sizeOf()` and `read()`, or the disk fails halfway, the `error` event is not caught and the process ends for everybody. The description says errors are handled as before, and for these tiles they are not. Use `await pipeline(store.read(key), response)` and let the route's error handler answer.
+2. `src/server/routes.ts:32`: a missing tile now gives a 500. `store.sizeOf()` throws `ENOENT` before `store.load()` is reached, and only `load()` turns that into a 404. Map the error in `sizeOf()` too.
+3. `src/server/routes.ts:35`: a streamed tile has no `ETag`. A browser that has the tile asks again and gets all 40 MB where it used to get a 304. Send the tag from `stat()`, or say that it is left out on purpose.
+
+Still open in the conversation: the note in the docs that hollis-wren asked for.
+
+**Checked and not checked**
+
+- Read: both changed files, `memory-store.ts`, and the error handler in `src/server/app.ts`.
+- Not run: the tests, as this chat is Read only. No test in the change covers a stream that fails.
+
+(This is the demo: the review above is scripted, and no model read the code.)"""
+
 [[reply]]
 match = ["test", "tests"]
 

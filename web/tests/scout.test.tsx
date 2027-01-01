@@ -139,7 +139,7 @@ describe("startOptions", () => {
     );
     expect(review).toMatchObject({
       kind: "pull",
-      label: "Review pull request acme/widget#42",
+      label: "Pull request acme/widget#42",
       hint: "New chat",
     });
     expect(others.map(({ id }) => id)).toEqual(["repo:project-00000001"]);

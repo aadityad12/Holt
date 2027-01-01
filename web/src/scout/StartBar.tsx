@@ -61,7 +61,7 @@ export function startOptions(
     options.push({
       kind,
       id: `${kind}:${key}`,
-      label: { issue: `Work on ${key}`, pull: `Review pull request ${key}`, unknown: key }[kind],
+      label: { issue: `Work on ${key}`, pull: `Pull request ${key}`, unknown: key }[kind],
       hint:
         kind === "unknown"
           ? "Issue or pull request"
