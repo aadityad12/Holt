@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatPage } from "../src/components/ChatPage.js";
 import { ChatView, type InsertedDraft } from "../src/components/ChatView.js";
-import { canGoOn, handoffOf } from "../src/pulls/handoff.js";
+import { canGoOn, handoffOf, startHandoff } from "../src/pulls/handoff.js";
 import { chatOfPull } from "../src/scout/repos.js";
 import type { SocketLike } from "../src/terminal/connection.js";
 
@@ -111,19 +111,19 @@ let serial = 0;
 const task = (over: Partial<InsertedDraft> = {}): InsertedDraft => ({
   id: (serial += 1),
   text: `Draft it (${serial}).`,
-  file: new File(["MATERIAL"], "pull-request-12.txt", { type: "text/plain" }),
+  file: { name: "pull-request-12.txt", text: "MATERIAL" },
   level: "read",
   ...over,
 });
 
-function chat(shown: SessionDto, first: InsertedDraft) {
+function chat(shown: SessionDto, first: InsertedDraft | null) {
   const sockets: Socket[] = [];
   const socketFactory = () => {
     const socket = new Socket();
     sockets.push(socket);
     return socket;
   };
-  const view = (insertDraft: InsertedDraft) => (
+  const view = (insertDraft: InsertedDraft | null) => (
     <MemoryRouter>
       <ChatView
         sessionId={ID}
@@ -182,6 +182,34 @@ describe("a task of a pull request in a chat that exists", () => {
     expect(field().value).toBe("Draft it.");
     expect(calls.map(({ call }) => call)).toEqual([`PUT /api/sessions/${ID}/permission`]);
     expect(sockets[0]!.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps its level and its file with the draft until it is sent", async () => {
+    const calls = server();
+    const first = chat(session({ permission: "full" }), task({ text: "Draft it." }));
+    act(() => first.sockets[0]!.replay("idle"));
+    await attached();
+    cleanup();
+    calls.length = 0;
+
+    const again = chat(session({ permission: "full" }), null);
+    act(() => again.sockets[0]!.replay("idle"));
+    await attached();
+    expect(field().value).toBe("Draft it.");
+    await waitFor(() => expect(sendButton().disabled).toBe(false));
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(field().value).toBe(""));
+    expect(calls.map(({ call }) => call)).toEqual([
+      "POST /api/chat/attachments",
+      `PUT /api/sessions/${ID}/permission`,
+      `POST /api/sessions/${ID}/messages`,
+    ]);
+    cleanup();
+
+    const later = chat(session({ permission: "full" }), null);
+    act(() => later.sockets[0]!.replay("idle"));
+    expect(screen.queryByText(/switches the chat/)).toBeNull();
+    expect(screen.queryByText("pull-request-12.txt")).toBeNull();
   });
 
   it("waits while the agent is at work, for that keeps what it was allowed", async () => {
@@ -290,6 +318,30 @@ it("is taken from the page that led here once", async () => {
   );
   await waitFor(() => expect(field().value).toBe("Draft it."));
   expect(state).toBeNull();
+});
+
+it("opens no chat for somebody who went elsewhere while the project was cloned", async () => {
+  let cloned: (answer: Response) => void = () => undefined;
+  vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => (cloned = resolve)));
+  const navigate = vi.fn();
+  const handoff = { key: "octo/widgets#12", number: 12, message: "Do it." };
+  const started = startHandoff({ repo: "octo/widgets" }, handoff, navigate);
+  window.history.pushState(null, "", "/usage");
+  cloned(
+    Response.json({
+      projects: [
+        {
+          id: "project-00000001",
+          name: "Widgets",
+          repo: "octo/widgets",
+          dir: "/srv/widgets",
+          created_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    }),
+  );
+  await started;
+  expect(navigate).not.toHaveBeenCalled();
 });
 
 it("accepts only a handoff of the right shape from the browser", () => {

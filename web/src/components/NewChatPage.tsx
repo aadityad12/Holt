@@ -34,7 +34,7 @@ import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft } from "../new-chat-draft.js";
 import { useMediaQuery } from "../use-media-query.js";
 import { useProjects } from "../use-projects.js";
-import { fileOf, handoffOf } from "../pulls/handoff.js";
+import { fileOf, handoffOf, toFile } from "../pulls/handoff.js";
 import { keepIssue } from "../scout/layout.js";
 import { LoadError } from "./LoadError.js";
 
@@ -223,7 +223,7 @@ export function NewChatPage({
   useEffect(() => {
     const file = pull === null ? undefined : fileOf(pull);
     if (file === undefined) return undefined;
-    const timer = setTimeout(() => addFiles([file]));
+    const timer = setTimeout(() => addFiles([toFile(file)]));
     return () => clearTimeout(timer);
     // Once: the owner may take the file off again.
   }, []);

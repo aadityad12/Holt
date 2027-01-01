@@ -638,25 +638,30 @@ export class PullReader {
 
   /**
    * What GitHub noted about a failed check: the step that failed, and the errors its tools
-   * reported. Its log needs a right that the token does not have.
+   * reported. Its log needs a right that the token does not have. One that GitHub does not give
+   * is left out; only its limit on requests is thrown.
    */
   async notesOn(key: string, check: FailedCheck): Promise<string> {
     if (check.run === null) return "";
     const { repo } = partsOf(key);
     const jobId = JOB.exec(check.url ?? "")?.[1];
-    const [noted, steps] = await Promise.all([
-      this.get(key, `/repos/${repo}/check-runs/${check.run}/annotations`, annotations, false),
-      jobId === undefined
-        ? []
-        : this.get(key, `/repos/${repo}/actions/jobs/${jobId}`, job, false).then(
-            ({ value }) => value.steps,
-          ),
+    const given = async <T>(path: string, schema: z.ZodType<T>): Promise<T | undefined> => {
+      try {
+        return (await this.get(key, `/repos/${repo}/${path}`, schema, false)).value;
+      } catch (error) {
+        if (error instanceof GithubProblem && error.until === null) return undefined;
+        throw error;
+      }
+    };
+    const [noted = [], { steps } = { steps: [] }] = await Promise.all([
+      given(`check-runs/${check.run}/annotations`, annotations),
+      jobId === undefined ? undefined : given(`actions/jobs/${jobId}`, job),
     ]);
     return saidOf([
       ...steps
         .filter(({ conclusion }) => conclusion !== null && FAILED.has(conclusion))
         .map((step) => `Failed step: ${step.name}`),
-      ...noted.value
+      ...noted
         .filter(({ annotation_level }) => annotation_level === "failure")
         .map(({ path, start_line, title, message }) =>
           [`${path}:${start_line}`, title, message].filter(Boolean).join(" "),

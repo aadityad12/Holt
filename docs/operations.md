@@ -574,7 +574,7 @@ until something shows that it was settled:
 
 | What was written            | It is settled when                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| A comment in the code       | GitHub marks the discussion as resolved or outdated, or you wrote last in that discussion                                |
+| A comment in the code       | GitHub marks the discussion as resolved, or as outdated by a commit newer than the comment, or you wrote last in it      |
 | The text of a review        | you wrote a comment afterwards, or asked that person for another review                                                  |
 | A comment on the discussion | you wrote a comment afterwards. One that names only other people with `@` answers those people only                      |
 | Any of them                 | the same person approved afterwards, the review it belongs to was dismissed, or you tapped "Needs no answer" on its page |

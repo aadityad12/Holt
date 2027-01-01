@@ -65,8 +65,12 @@ function isForOthers(body: string, by: string | null, people: readonly Message[]
 export function asksOf({
   messages,
   waiting,
+  committedAt,
   settledAt,
-}: Pick<TurnFacts, "messages" | "waiting" | "settledAt">): { open: Message[]; unsure: Message[] } {
+}: Pick<TurnFacts, "messages" | "waiting" | "committedAt" | "settledAt">): {
+  open: Message[];
+  unsure: Message[];
+} {
   // What bots say is never a question.
   const people = messages.filter(({ who }) => who === "person");
   const yours = messages.filter(({ who }) => who === "you");
@@ -80,7 +84,8 @@ export function asksOf({
     if (code !== null) {
       return (
         code.state !== "resolved" &&
-        code.state !== "outdated" &&
+        // What was written after the lines had changed is about the code as it is now.
+        !(code.state === "outdated" && ms(at) <= ms(committedAt)) &&
         !later.some((mine) => mine.code?.thread === code.thread) &&
         // The comments of a review have its time.
         !people.some(

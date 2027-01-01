@@ -214,11 +214,17 @@ describe("the course of a review", () => {
     ["marked as resolved", [inCode("person", 3, "t", "resolved")]],
     ["about lines that have changed", [inCode("person", 3, "t", "outdated")]],
   ])("is done with a review in the code once every discussion is %s", (_name, messages) => {
-    expect(turn({ messages: [changesInCode(3), ...messages] })).toMatchObject({
+    expect(turn({ messages: [changesInCode(3), ...messages], committedAt: at(4) })).toMatchObject({
       turn: "maintainer",
       reason: "It waits for @ann to look again.",
       asked: false,
     });
+  });
+
+  it("asks again when somebody writes on after the lines have changed", () => {
+    const again = inCode("person", 5, "t", "outdated");
+    const messages = [inCode("person", 3, "t", "outdated"), again];
+    expect(open({ messages, committedAt: at(4) })).toEqual([again.id]);
   });
 
   it("keeps what a review says besides its comments in the code", () => {
