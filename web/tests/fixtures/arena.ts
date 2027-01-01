@@ -320,6 +320,9 @@ export function match(
         score: mean(scores),
       };
     }),
+    active_runs: own
+      .filter((entry) => entry.status === "running")
+      .map(({ recipe_id, recipe_version, phase }) => ({ recipe_id, recipe_version, phase })),
     runs: own,
     ...over,
   };
@@ -413,6 +416,20 @@ function limitMetric(values: (number | null)[]): ArenaLimitMetricSummaryDto {
   };
 }
 
+function troubleOf(runs: readonly ArenaRunDto[]) {
+  const affected = runs.filter(
+    (entry) => entry.status === "timed_out" || entry.refusals > 0 || entry.files_changed === 0,
+  );
+  const latest = affected.at(-1);
+  return {
+    timed_out_runs: runs.filter((entry) => entry.status === "timed_out").length,
+    refusal_runs: runs.filter((entry) => entry.refusals > 0).length,
+    refusals: runs.reduce((sum, entry) => sum + entry.refusals, 0),
+    no_change_runs: runs.filter((entry) => entry.files_changed === 0).length,
+    sample_run: latest === undefined ? null : { match_id: latest.match_id, run_id: latest.id },
+  };
+}
+
 type Better = Partial<Record<ArenaComparisonMetricName, readonly (readonly [string, string])[]>>;
 
 /** Adds matches up. `better` says, per pair, which setup the server names on a metric. */
@@ -441,6 +458,7 @@ export function results(matches: ArenaMatchDetailDto[], better: Better = {}): Ar
         provider_account: own[0]!.provider_account,
         runs: counted.length,
         excluded: excluded(own),
+        trouble: troubleOf(counted),
         pass_rate: {
           n: graded.length,
           passed,
@@ -538,6 +556,13 @@ export const RESULTS: ArenaResultsResponse = {
           recipe_name: RECIPES.find((entry) => entry.id === id)!.name,
           tasks: 2,
           runs: 10,
+          trouble: {
+            timed_out_runs: 0,
+            refusal_runs: 0,
+            refusals: 0,
+            no_change_runs: 0,
+            sample_run: null,
+          },
           score,
           pass_rate,
           tokens: cost_usd * 409_000,

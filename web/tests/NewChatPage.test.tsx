@@ -56,7 +56,11 @@ const claude = {
   source: "default" as const,
 };
 
-function showCatalog(catalog: ChatModelsResponse, next: ChatModelsResponse = catalog) {
+function showCatalog(
+  catalog: ChatModelsResponse,
+  next: ChatModelsResponse = catalog,
+  initialState?: unknown,
+) {
   const onRefresh = vi.fn();
   const answer = (body: unknown) =>
     Promise.resolve(
@@ -72,7 +76,7 @@ function showCatalog(catalog: ChatModelsResponse, next: ChatModelsResponse = cat
     removeEventListener: () => {},
   }));
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[{ pathname: "/", state: initialState }]}>
       <NewChatPage
         catalog={catalog}
         onCatalogRefresh={onRefresh}
@@ -117,5 +121,52 @@ describe("new chat at Full access", () => {
     expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-describedby")).toBe(
       line.id,
     );
+  });
+});
+
+describe("new chat from Arena setup", () => {
+  it("picks the model and effort, puts extra instructions in the box, and names uncarried parts", async () => {
+    const providers = [
+      {
+        ...claude,
+        models: [
+          {
+            id: "opus",
+            display_name: "Opus 5.6",
+            supported_efforts: ["low", "medium", "high"] as const,
+          },
+          {
+            id: "sonnet",
+            display_name: "Sonnet 5.6",
+            supported_efforts: ["low", "medium", "high"] as const,
+          },
+        ],
+        default_model: "opus",
+      },
+    ];
+    showCatalog(
+      {
+        providers: providers.map((p) => ({
+          ...p,
+          models: p.models.map((m) => ({ ...m, supported_efforts: [...m.supported_efforts] })),
+        })),
+        last_choice: null,
+      },
+      undefined,
+      {
+        modelChoice: { provider: "claude", model: "sonnet", effort: "medium" },
+        prefillMessage: "Write tests before editing production code.",
+        prefillNote: "Not carried over to chat: the review skill and the reviewer helper.",
+      },
+    );
+    expect(screen.getByRole("button", { name: "Choose model: Sonnet 5.6" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Choose effort level: Medium" })).toBeTruthy();
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    expect(box.value).toBe("Write tests before editing production code.");
+    fireEvent.change(box, { target: { value: "Edited by owner." } });
+    expect(box.value).toBe("Edited by owner.");
+    expect(
+      screen.getByText("Not carried over to chat: the review skill and the reviewer helper."),
+    ).toBeTruthy();
   });
 });

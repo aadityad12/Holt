@@ -24,6 +24,7 @@ import {
   type ArenaSetupKeyDto,
   type ArenaSetupResultDto,
   type ArenaTaskSummaryDto,
+  type ArenaTroubleCountsDto,
 } from "@holt/shared";
 import type { Db } from "../db.js";
 import {
@@ -136,6 +137,41 @@ function summarize(values: Values): ArenaMetricSummaryDto {
         ? null
         : { lower: quantile(known, 0.25), upper: quantile(known, 0.75) },
     unknown_count: values.length - n,
+  };
+}
+
+function summarizeTrouble(runs: readonly ArenaRunDto[]): ArenaTroubleCountsDto {
+  let timed_out_runs = 0;
+  let refusal_runs = 0;
+  let refusals = 0;
+  let no_change_runs = 0;
+  let latest: ArenaRunDto | undefined;
+  const stamp = (run: ArenaRunDto) => run.ended_at ?? run.started_at ?? "";
+  for (const run of runs) {
+    const timedOut = run.status === "timed_out";
+    const refused = run.refusals > 0;
+    const unchanged = run.files_changed === 0;
+    if (timedOut) timed_out_runs += 1;
+    if (refused) {
+      refusal_runs += 1;
+      refusals += run.refusals;
+    }
+    if (unchanged) no_change_runs += 1;
+    if (
+      (timedOut || refused || unchanged) &&
+      (latest === undefined ||
+        stamp(run) > stamp(latest) ||
+        (stamp(run) === stamp(latest) && run.id > latest.id))
+    ) {
+      latest = run;
+    }
+  }
+  return {
+    timed_out_runs,
+    refusal_runs,
+    refusals,
+    no_change_runs,
+    sample_run: latest === undefined ? null : { match_id: latest.match_id, run_id: latest.id },
   };
 }
 
@@ -267,6 +303,7 @@ function rank(
       recipe_name: nameOf(key.recipe_id, key.recipe_version),
       tasks: own.length,
       runs: runs.length,
+      trouble: summarizeTrouble(runs),
       score: meanOverTasks(graded.map(({ setup }) => summarize(valuesOf(setup, "score")).mean)),
       pass_rate: meanOverTasks(graded.map(({ setup }) => setup.passRate.rate)),
       tokens: typical("tokens"),
@@ -282,7 +319,15 @@ function rank(
       (a, b) =>
         highestFirst(a.score, b.score) || highestFirst(a.pass_rate, b.pass_rate) || byKey(a, b),
     ),
-    missing: everySetup.filter((key) => !ranEveryKept(key)),
+    missing: everySetup
+      .filter((key) => !ranEveryKept(key))
+      .map((key) => ({
+        ...key,
+        recipe_name: nameOf(key.recipe_id, key.recipe_version),
+        missing_task_ids: kept
+          .filter(({ setups }) => !setups.some((setup) => isSame(setup.key, key)))
+          .map(({ task }) => task.id),
+      })),
   };
 }
 
@@ -343,6 +388,7 @@ export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResul
             provider_account: setup.account,
             runs: setup.measured.length,
             excluded: setup.excluded,
+            trouble: summarizeTrouble(setup.measured),
             pass_rate: setup.passRate,
             score: summary("score"),
             lines_changed: summarize(

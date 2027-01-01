@@ -69,11 +69,13 @@ function serve(over: Record<string, Answer> = {}, matches: ArenaMatchDetailDto[]
 }
 
 let place = "";
+let placeState: unknown = null;
 let go: ReturnType<typeof useNavigate>;
 function Place() {
   go = useNavigate();
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   place = pathname + search;
+  placeState = state;
   return null;
 }
 
@@ -82,6 +84,7 @@ function open(path: string): void {
     <MemoryRouter initialEntries={[path]}>
       <Place />
       <Routes>
+        <Route path="/" element={<p>New chat home</p>} />
         <Route path="/arena/*" element={<ArenaPage onUnauthorized={vi.fn()} />} />
       </Routes>
     </MemoryRouter>,
@@ -132,10 +135,10 @@ describe("Arena results", () => {
     expect(screen.queryByRole("figure")).toBeNull();
     expect(href("Watch")).toBe(`/arena/${RUNNING.id}`);
     expect(href("New match")).toBe("/arena/new");
-    // Only the match that runs is asked for by itself.
+    // Running match phase comes from GET /api/arena/matches without a second per-match request.
     expect(
       server.calls.filter(({ route }) => route.startsWith(`${MATCHES}/`)).map(({ route }) => route),
-    ).toEqual([`${MATCHES}/${RUNNING.id}`]);
+    ).toEqual([]);
     follow("Tasks");
     expect(href("Match running")).toBe(`/arena/${RUNNING.id}`);
     expect(screen.queryByRole("link", { name: "Watch" })).toBeNull();
@@ -800,13 +803,15 @@ describe("a new Arena match", () => {
     expect(await screen.findByText("From 1 earlier run each.")).toBeTruthy();
   });
 
-  it("keeps the versions of a link", async () => {
+  it("keeps the versions of a link with their historical name and description", async () => {
     const server = serve();
     open("/arena/new?task=s-env-template&setup=sonnet-team@1&repeats=999");
+    // Version 1 was named "Sonnet 5.6" (low effort), not version 2's "Sonnet 5.6 with a reviewer".
     const old = await screen.findByRole<HTMLInputElement>("checkbox", {
-      name: /^Sonnet 5\.6 with a reviewer \(version 1\)/,
+      name: /^Sonnet 5\.6Low effort$/,
     });
     expect(old.checked).toBe(true);
+    expect(screen.queryByText(/Sonnet 5\.6 with a reviewer \(version 1\)/)).toBeNull();
     await ready("Start 1 run");
     expect(server.bodies(ESTIMATE).at(-1)).toEqual({
       task_id: "s-env-template",
@@ -1868,5 +1873,165 @@ describe("Arena setups", () => {
       provider_account: "claude-work",
       model: "opus",
     });
+  });
+
+  it("varies the exact historical version on an old match and lets the owner pick on a tie", async () => {
+    const oldMatch = match("7", [
+      run("sonnet-team", 1, { recipe_version: 1 }),
+      run("codex", 1, missed(8)),
+    ]);
+    oldMatch.contenders[0]!.recipe_name = "Sonnet 5.6";
+    serve({}, [oldMatch]);
+    open(`/arena/${oldMatch.id}`);
+    await heading(/Sonnet 5\.6 passed all 16 tests at \$0\.47 a run/);
+    expect(href("Compare a variation")).toBe(
+      "/arena/new?task=s-env-template&setup=sonnet-team%401&vary=sonnet-team%401",
+    );
+    // Use in a chat from the old match carries version 1 (low effort, no v2 prompt/skill/helper).
+    fireEvent.click(await screen.findByRole("link", { name: "Use Sonnet 5.6 in a chat" }));
+    expect(await screen.findByText("New chat home")).toBeTruthy();
+    expect(placeState).toEqual({
+      modelChoice: { provider: "claude", model: "sonnet", effort: "low" },
+    });
+    cleanup();
+
+    open(`/arena/${oldMatch.id}`);
+    await heading(/Sonnet 5\.6 passed all 16 tests at \$0\.47 a run/);
+    follow("Compare a variation");
+    expect(await screen.findByRole("form", { name: "A variation of Sonnet 5.6" })).toBeTruthy();
+    expect(href("Edit a copy")).toBe("/arena/setups/new?copy=sonnet-team@1");
+    cleanup();
+
+    // Tie: both pass all 16 tests, so Compare a variation opens a choice of the tied setups.
+    const tied = match("8", [run("sonnet-team", 1, { recipe_version: 1 }), run("opus-high", 1)]);
+    tied.contenders[0]!.recipe_name = "Sonnet 5.6";
+    serve({}, [tied]);
+    open(`/arena/${tied.id}`);
+    await heading(/Sonnet 5\.6 passed all 16 tests/);
+    press("Compare a variation");
+    const menu = screen.getByRole("menu", { name: "Compare a variation" });
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((el) => [el.textContent, el.getAttribute("href")])).toEqual([
+      ["Sonnet 5.6", "/arena/new?task=s-env-template&setup=sonnet-team%401&vary=sonnet-team%401"],
+      ["Opus 5.6", "/arena/new?task=s-env-template&setup=opus-high%401&vary=opus-high%401"],
+    ]);
+  });
+
+  it("shows trouble beside 0% on Results linking to the run, and names missing ranking setups with gap links", async () => {
+    const troubled = match("9", [
+      run("opus-high", 1),
+      run("codex", 1, { refusals: 1, files_changed: 0, ...missed(0) }),
+      run("gemini", 1, { status: "timed_out", files_changed: 0, ...missed(0) }),
+    ]);
+    const rankingWithGap = {
+      ...RESULTS.rankings[0]!,
+      rows: RESULTS.rankings[0]!.rows.slice(0, 2),
+      missing: [
+        {
+          recipe_id: "codex",
+          recipe_version: 1,
+          recipe_name: "GPT-6.3 Astra",
+          missing_task_ids: ["s-log-rollup"],
+        },
+      ],
+    };
+    serve(
+      {
+        "GET /api/arena/results": {
+          ...results([troubled]),
+          rankings: [rankingWithGap],
+        },
+      },
+      [troubled],
+    );
+    open(`/arena?show=s-env-template@${hash("a")}`);
+    const table = await screen.findByRole("table", { name: /best result first/ });
+    const codexRow = within(table).getByRole("row", { name: /^GPT-6\.3 Astra/ });
+    expect(codexRow.textContent).toContain("0%");
+    const troubleLink = within(codexRow).getByRole("link", {
+      name: "1 command refused · changed no files",
+    });
+    expect(troubleLink.getAttribute("href")).toBe(
+      `/arena/${troubled.id}/runs/${troubled.runs[1]!.id}?tab=steps`,
+    );
+
+    // Ranking view shows one quiet line under the table with a prefilled gap link.
+    fireEvent.change(screen.getByLabelText("Results for"), {
+      target: { value: "bulk-implementation.S" },
+    });
+    const gapLink = await screen.findByRole("link", { name: "run Request log summary" });
+    expect(gapLink.closest("p")!.textContent).toBe(
+      "Not ranked: GPT-6.3 Astra (run Request log summary).",
+    );
+    expect(gapLink.getAttribute("href")).toBe("/arena/new?task=s-log-rollup&setup=codex%401");
+  });
+
+  it("opens New chat from a result or setup with model, effort, instructions and uncarried note, never task data", async () => {
+    const sonnetWins = match("9", [run("sonnet-team", 1), run("codex", 1, missed(4))]);
+    serve({ "GET /api/arena/results": results([sonnetWins]) }, [sonnetWins]);
+    open(`/arena?show=s-env-template@${hash("a")}`);
+    const useBtn = await screen.findByRole("link", {
+      name: "Use Sonnet 5.6 with a reviewer in a chat",
+    });
+    // One action in the answer block, not a button on every table row.
+    expect(
+      within(screen.getByRole("table", { name: /best result first/ })).queryByRole("link", {
+        name: /in a chat/i,
+      }),
+    ).toBeNull();
+    fireEvent.click(useBtn);
+    expect(await screen.findByText("New chat home")).toBeTruthy();
+    expect(place).toBe("/");
+    expect(placeState).toEqual({
+      modelChoice: { provider: "claude", model: "sonnet", effort: "medium" },
+      prefillMessage: "Ask the reviewer to read the code before you finish.",
+      prefillNote: "Not carried over to chat: the review skill and the reviewer helper.",
+    });
+    expect(JSON.stringify(placeState)).not.toContain("s-env-template");
+    cleanup();
+
+    // Also from a setup detail page.
+    serve();
+    open("/arena/setups/sonnet-team");
+    fireEvent.click(await screen.findByRole("link", { name: "Use in a chat" }));
+    expect(await screen.findByText("New chat home")).toBeTruthy();
+    expect(placeState).toEqual({
+      modelChoice: { provider: "claude", model: "sonnet", effort: "medium" },
+      prefillMessage: "Ask the reviewer to read the code before you finish.",
+      prefillNote: "Not carried over to chat: the review skill and the reviewer helper.",
+    });
+  });
+
+  it("polls only GET /api/arena/matches while a match runs on the results page", async () => {
+    vi.useFakeTimers();
+    const server = serve({}, [RUNNING, ...IDLE]);
+    open("/arena");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(screen.getByText("Opus 5.6 working and GPT-6.3 Astra testing the result")).toBeTruthy();
+    const before = server.count(MATCHES);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ARENA_POLL_MS * 2 + 100);
+    });
+    expect(server.count(MATCHES)).toBeGreaterThan(before);
+    expect(
+      server.calls.filter(({ route }) => route.startsWith(`${MATCHES}/`)).map(({ route }) => route),
+    ).toEqual([]);
+  });
+
+  it("does not repeat model id and default effort below an equivalent setup name", async () => {
+    const carbon = {
+      ...RECIPES[3]!,
+      id: "carbon",
+      name: "Gemini 4 Carbon, default effort",
+      model: "gemini-4-carbon",
+      effort: null,
+    };
+    serve({ "GET /api/arena/recipes": { recipes: [carbon] } });
+    open("/arena/setups");
+    const row = await screen.findByRole("row", { name: /Gemini 4 Carbon, default effort/ });
+    expect(row.textContent).not.toContain("gemini-4-carbon");
+    expect(row.textContent).not.toContain("Default effort");
   });
 });

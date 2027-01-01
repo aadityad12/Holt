@@ -186,6 +186,53 @@ describe("results per setup", () => {
     });
   });
 
+  it("carries trouble counts and newest affected run into setup results without changing scores", async () => {
+    const { h, add } = harness({ "s-one": {} });
+    const first = await add("s-one", {
+      a: [
+        {
+          ...share(0),
+          refusals: 2,
+          files_changed: 0,
+          ended_at: "2026-12-20T10:00:00.000Z",
+        },
+      ],
+      b: [share(4)],
+    });
+    const second = await add("s-one", {
+      a: [
+        {
+          status: "timed_out",
+          ...share(0),
+          files_changed: 0,
+          ended_at: "2026-12-21T10:00:00.000Z",
+        },
+      ],
+    });
+    const [setupA, setupB] = (await h.service.results()).groups[0]!.setups;
+    expect(setupA).toMatchObject({
+      recipe_id: "a",
+      score: { mean: 0 },
+      pass_rate: { n: 2, passed: 0, rate: 0 },
+      trouble: {
+        timed_out_runs: 1,
+        refusal_runs: 1,
+        refusals: 2,
+        no_change_runs: 2,
+        sample_run: { match_id: second[0]!.match_id, run_id: second[0]!.id },
+      },
+    });
+    expect(setupB!.trouble).toEqual({
+      timed_out_runs: 0,
+      refusal_runs: 0,
+      refusals: 0,
+      no_change_runs: 0,
+      sample_run: null,
+    });
+    // Unused variable guard
+    expect(first[0]!.match_id).not.toBe(second[0]!.match_id);
+  });
+
   it("compare the mean score by the same two thresholds, the same way each time", async () => {
     const { h, add } = harness({ "s-one": {} });
     // The medians are equal, so only the means tell them apart.
@@ -254,11 +301,20 @@ describe("rankings", () => {
     await add("s-one", { a: [{}], b: [{}], c: [{}] });
     await add("s-two", { a: [{}], b: [{}] });
     await add("s-three", { c: [{}] });
+    // Update c to v2 with a new name; missing entry must still report v1's name and exact gap.
+    h.service.updateRecipe("c", makeRecipe({ name: "c renamed" }), ACTOR);
     const [ranking] = (await h.service.results()).rankings;
     expect(ranking).toMatchObject({
       task_ids: ["s-one", "s-two"],
       rows: [{ recipe_id: "a" }, { recipe_id: "b" }],
-      missing: [{ recipe_id: "c", recipe_version: 1 }],
+      missing: [
+        {
+          recipe_id: "c",
+          recipe_version: 1,
+          recipe_name: "c",
+          missing_task_ids: ["s-two"],
+        },
+      ],
     });
   });
 

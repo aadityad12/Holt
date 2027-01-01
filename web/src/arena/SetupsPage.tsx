@@ -34,31 +34,32 @@ export function SetupsPage({ catalog }: PageProps) {
             </tr>
           </thead>
           <tbody>
-            {recipes.map((recipe) => (
-              <tr key={recipe.id} className="arena-row-link">
-                <th scope="row">
-                  <ArenaLink to={`/arena/setups/${recipe.id}`}>{recipe.name}</ArenaLink>
-                  <span className="arena-note">
-                    {[
-                      ...describeRecipe(recipe, providers),
-                      ...(recipe.version > 1 ? [`version ${recipe.version}`] : []),
-                    ].join(" · ")}
-                  </span>
-                  {isModelGone(recipe.provider_account, recipe.model, providers) ? (
-                    <span className="arena-broken">This model is not offered now</span>
-                  ) : null}
-                </th>
-                <td className="arena-row-actions">
-                  <ArenaLink
-                    to={variationPath(recipe)}
-                    className="btn-secondary"
-                    aria-label={`Compare a variation of ${recipe.name}`}
-                  >
-                    Compare a variation
-                  </ArenaLink>
-                </td>
-              </tr>
-            ))}
+            {recipes.map((recipe) => {
+              const detail = [
+                ...describeRecipe(recipe, providers),
+                ...(recipe.version > 1 ? [`version ${recipe.version}`] : []),
+              ].join(" · ");
+              return (
+                <tr key={recipe.id} className="arena-row-link">
+                  <th scope="row">
+                    <ArenaLink to={`/arena/setups/${recipe.id}`}>{recipe.name}</ArenaLink>
+                    {detail === "" ? null : <span className="arena-note">{detail}</span>}
+                    {isModelGone(recipe.provider_account, recipe.model, providers) ? (
+                      <span className="arena-broken">This model is not offered now</span>
+                    ) : null}
+                  </th>
+                  <td className="arena-row-actions">
+                    <ArenaLink
+                      to={variationPath(recipe)}
+                      className="btn-secondary"
+                      aria-label={`Compare a variation of ${recipe.name}`}
+                    >
+                      Compare a variation
+                    </ArenaLink>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

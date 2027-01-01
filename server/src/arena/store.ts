@@ -434,6 +434,7 @@ export function summarizeMatch(
   match: ArenaMatchRow,
   runs: readonly ArenaRunRow[],
   nameOf: (recipeId: string, version: number) => string,
+  phases?: ReadonlyMap<string, ArenaRunPhase>,
 ): ArenaMatchSummaryDto {
   const bySetup = groupBy(runs, (run) => `${run.recipe_id}\0${run.recipe_version}`);
   const contenders = [...bySetup.values()].map((own): ArenaMatchContenderSummaryDto => {
@@ -462,6 +463,13 @@ export function summarizeMatch(
     cancelled_runs: having("cancelled"),
     interrupted_runs: having("interrupted"),
     contenders,
+    active_runs: runs
+      .filter((run) => run.status === "running")
+      .map((run) => ({
+        recipe_id: run.recipe_id,
+        recipe_version: run.recipe_version,
+        phase: phases?.get(run.id) ?? null,
+      })),
   };
 }
 

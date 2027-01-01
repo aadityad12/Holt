@@ -12,7 +12,6 @@ import {
   type ArenaEstimateResponse,
   type ArenaRecipeDto,
   type ArenaSetupEstimateDto,
-  type ArenaSetupRef,
   type ArenaTaskSummaryDto,
 } from "@holt/shared";
 import { useEffect, useRef, useState } from "react";
@@ -37,6 +36,7 @@ import {
   Loading,
   refusalText,
   useAction,
+  useRecipeVersions,
   type AuthProps,
 } from "./common.js";
 import { differenceOf } from "./difference.js";
@@ -50,6 +50,7 @@ import {
   inOrder,
   KINDS,
   listOf,
+  parseSetup,
   plural,
   setupKey,
   setupNames,
@@ -60,14 +61,6 @@ import { AddModel, VariationForm, WithoutButtons } from "./Variation.js";
 
 export const ESTIMATE_DELAY_MS = 350;
 const REPEATS = [1, 3, 5, 10];
-
-/** "opus-high@2" or "opus-high", as a link names a setup. */
-function parseSetup(text: string): ArenaSetupRef | undefined {
-  const [, recipe_id = "", version] =
-    /^([a-z0-9][a-z0-9_-]{0,63})(?:@([1-9]\d{0,5}))?$/.exec(text) ?? [];
-  if (recipe_id === "") return undefined;
-  return version === undefined ? { recipe_id } : { recipe_id, recipe_version: Number(version) };
-}
 
 type Answered<T> = { of: string; data?: T; failure?: unknown };
 
@@ -313,14 +306,22 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
   const read = (text: string) => {
     const from = new URLSearchParams(text);
     const asked = Number(from.get("repeats") ?? ARENA_DEFAULT_REPEATS);
-    const chosen = new Map<string, (typeof latest)[number]>();
+    const chosen = new Map<
+      string,
+      { recipe_id: string; recipe_version: number; recipe_name?: string }
+    >();
     const gone: string[] = [];
     for (const part of from.getAll("setup")) {
       const setup = parseSetup(part);
       const now = latest.find(({ recipe_id }) => recipe_id === setup?.recipe_id);
       if (setup === undefined || now === undefined) gone.push(part);
       else {
-        const entry = { ...now, recipe_version: setup.recipe_version ?? now.recipe_version };
+        const version = setup.recipe_version ?? now.recipe_version;
+        // Only borrow the latest name when the version itself is the latest.
+        const entry =
+          version === now.recipe_version
+            ? now
+            : { recipe_id: now.recipe_id, recipe_version: version };
         chosen.set(setupKey(entry), entry);
       }
     }
@@ -336,18 +337,35 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
       vary: from.get("vary") ?? "",
     };
   };
-  const { taskId, repeats, chosen, gone, vary } = read(choices);
+  const { taskId, repeats, chosen, gone: unknownInUrl, vary } = read(choices);
+  const {
+    versions,
+    loading: versionsLoading,
+    isMissing,
+  } = useRecipeVersions([...chosen.values()], recipes, onUnauthorized);
+  const gone = [
+    ...unknownInUrl,
+    ...[...chosen.values()].filter(isMissing).map((entry) => setupKey(entry)),
+  ];
   const task = tasks.find(({ id }) => id === taskId);
   // A link to a match keeps the versions it ran, which may not be the latest.
   const rows = latest.flatMap((now) => [
     now,
-    ...[...chosen.values()].filter(
-      (entry) => entry.recipe_id === now.recipe_id && entry.recipe_version !== now.recipe_version,
-    ),
+    ...[...chosen.values()]
+      .filter(
+        (entry) =>
+          entry.recipe_id === now.recipe_id &&
+          entry.recipe_version !== now.recipe_version &&
+          !isMissing(entry),
+      )
+      .map((entry) => {
+        const historical = versions.get(setupKey(entry));
+        return historical === undefined ? entry : { ...entry, recipe_name: historical.name };
+      }),
   ]);
-  const names = setupNames(rows, recipes);
-  const recipeOf = (entry: (typeof rows)[number]) =>
-    recipes.find(({ id, version }) => id === entry.recipe_id && version === entry.recipe_version);
+  const names = setupNames(rows, [...versions.values()]);
+  const recipeOf = (entry: { recipe_id: string; recipe_version: number }) =>
+    versions.get(setupKey(entry));
 
   const choose = (next: {
     task?: string;
@@ -358,7 +376,11 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
   }) =>
     setChoices((text) => {
       const now = read(text);
-      const setups = [...now.chosen.keys()].filter((key) => key !== next.remove);
+      const setups = [...now.chosen.entries()]
+        .filter(
+          ([key, entry]) => key !== next.remove && !(next.add !== undefined && isMissing(entry)),
+        )
+        .map(([key]) => key);
       if (next.add !== undefined && !setups.includes(next.add)) setups.push(next.add);
       const open = next.vary ?? now.vary;
       return new URLSearchParams([
@@ -380,7 +402,7 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
 
   const isTooMany = chosen.size > ARENA_MAX_SETUPS_PER_MATCH;
   const request: ArenaEstimateRequest | undefined =
-    task === undefined || chosen.size === 0 || gone.length > 0 || isTooMany
+    task === undefined || chosen.size === 0 || gone.length > 0 || isTooMany || versionsLoading
       ? undefined
       : {
           task_id: task.id,
@@ -397,13 +419,14 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
     ? (estimate?.setups.filter((setup) => setup.unavailable_reason !== null) ?? [])
     : [];
   const varied = chosen.get(vary);
-  const isVarying = varied !== undefined && recipeOf(varied) !== undefined;
+  const isVarying = varied !== undefined && (recipeOf(varied) !== undefined || versionsLoading);
   const canStart =
     request !== undefined &&
     estimate !== undefined &&
     isCurrent &&
     blocked.length === 0 &&
     !isVarying &&
+    !versionsLoading &&
     !busy;
 
   /** Sends the match the owner has seen the estimate of, and opens the page it shows on. */
@@ -477,6 +500,12 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
                             choose({ vary: "" });
                           },
                         };
+                      const detail =
+                        recipe === undefined
+                          ? versionsLoading
+                            ? `Loading version ${entry.recipe_version}…`
+                            : `Version ${entry.recipe_version}, before the setup was changed`
+                          : describeRecipe(recipe, catalog.providers).join(" · ");
                       return (
                         <div key={key} className="arena-choice">
                           <label className="arena-option">
@@ -494,11 +523,7 @@ export function NewMatch({ catalog, matches, updateCatalog, onUnauthorized }: Pa
                             />
                             <span>
                               <strong>{names.get(key)}</strong>
-                              <span className="arena-note">
-                                {recipe === undefined
-                                  ? `Version ${entry.recipe_version}, before the setup was changed`
-                                  : describeRecipe(recipe, catalog.providers).join(" · ")}
-                              </span>
+                              {detail === "" ? null : <span className="arena-note">{detail}</span>}
                             </span>
                             {blocked.some((setup) => setupKey(setup) === key) ? (
                               <span className="arena-broken">Cannot run now</span>
