@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 /** The pull requests Scout follows: the lists, the page of one, and the chat begun from it. */
-import type { PullDetailResponse, PullDto, PullMessage } from "@holt/shared";
+import type { PullAbout, PullDetailResponse, PullDto, PullMessage, SessionDto } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, type AppProps } from "../src/App.js";
+import type { InsertedDraft } from "../src/components/ChatView.js";
 import { stubPhone } from "./fixtures/phone.js";
 
 vi.mock("../src/components/ChatView.js", () => ({
-  ChatView: () => <div data-testid="chat-view" />,
+  ChatView: ({ insertDraft }: { insertDraft: InsertedDraft | null }) => (
+    <div data-testid="chat-view">
+      {JSON.stringify({ ...insertDraft, id: undefined, file: insertDraft?.file?.name })}
+    </div>
+  ),
   isSendKey: () => false,
 }));
 
@@ -68,6 +73,7 @@ const onLine = (id: string, line: number | null, over: object = {}, body = `Abou
       side: "new",
       hunk: "@@ -1 +1,2 @@\n old hunk",
       thread: id,
+      state: "open",
       ...over,
     },
   });
@@ -88,9 +94,30 @@ const detail = (over: Partial<PullDetailResponse> = {}): PullDetailResponse => (
     { path: "logo.png", old_path: null, added: 0, removed: 0, patch: null },
   ],
   files_cut: false,
-  failing: [],
-  chat: { material: "MATERIAL", fix: "Fix it.", reply: "Draft it.", reply_note: "You send it." },
+  open: [],
+  chat: {
+    material: "MATERIAL",
+    fix: { title: "Fix #12: Fix the widget", message: "Fix it." },
+    reply: { title: "Reply #12: Fix the widget", message: "Draft it." },
+    reply_note: "You send it.",
+    checks: [],
+  },
   ...over,
+});
+
+const about = (checks: PullAbout["checks"]): PullAbout => ({
+  description: message({ id: "description", by: "me", who: "you", body: "" }),
+  updated_at: "2026-12-20T10:00:00.000Z",
+  draft: false,
+  base: "main",
+  head: "me:fix/widget",
+  labels: [],
+  reviewers: [],
+  checks,
+  commits: 1,
+  changed_files: 1,
+  added: 1,
+  removed: 1,
 });
 
 const PROJECT = {
@@ -175,6 +202,10 @@ const page = async () => {
   await screen.findByRole("heading", { level: 1 });
   return view;
 };
+const tab = (name: RegExp) =>
+  fireEvent.click(
+    within(screen.getByRole("group", { name: "Pull request" })).getByRole("button", { name }),
+  );
 const button = (name: string) => screen.getByRole("button", { name });
 
 afterEach(() => {
@@ -189,7 +220,7 @@ describe("Sent and Merged", () => {
       pulls: [
         other(1, { turn: "maintainer", since: null }),
         other(2, { turn: "unknown", reason: "GitHub could not be reached." }),
-        other(3, { turn: "checks", reason: "A check failed: lint." }),
+        other(3, { reason: "A check failed: lint." }),
         pull({ reason: "@bo wrote to you." }),
         other(4, { state: "merged", turn: null, finished_at: "2026-12-22T10:00:00.000Z" }),
       ],
@@ -198,12 +229,11 @@ describe("Sent and Merged", () => {
     expect(await screen.findByText("@bo wrote to you.")).toBeTruthy();
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
       "Your turn",
-      "Checks failed",
-      "Not checked",
-      "The maintainer's turn",
+      "Not known",
+      "Waiting for the maintainer",
     ]);
     expect(screen.queryByText("Gear 4")).toBeNull();
-    expect(screen.getByRole("link", { name: "Open 1 for you" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open 2 for you" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Fix the widget" }).getAttribute("href")).toBe(
       "/picks/pull/octo/widgets/12",
     );
@@ -245,14 +275,13 @@ describe("the count of pull requests that wait", () => {
   it("stands beside Scout on every page, and not under a new chat", async () => {
     serve({
       pulls: [
-        ...[1, 2, 3].map((number) => other(number)),
-        other(7, { turn: "checks" }),
+        ...[1, 2].map((number) => other(number)),
+        other(7, { reason: "A check failed: lint.", can_settle: false }),
         other(8, { turn: "maintainer" }),
       ],
     });
     open("/new");
     await waitFor(() => expect(badge()).toBe("3"));
-    expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByText("Gear 1")).toBeNull();
     cleanup();
     open("/history");
@@ -284,10 +313,11 @@ describe("the page of a pull request", () => {
           onLine("outdated", null),
           onLine("elsewhere", 4, { path: "gone.js" }),
         ],
-        failing: [`lint ${EVIL}`],
+        about: about([{ name: `lint ${EVIL}`, state: "failed", url: null }]),
       }),
     });
     const { container } = await page();
+    await screen.findByText("there");
     // As on GitHub an image, from this host and without what else was written in it.
     const [image, ...more] = container.querySelectorAll("img");
     expect(more).toEqual([]);
@@ -296,9 +326,11 @@ describe("the page of a pull request", () => {
     expect(screen.getByText("Your turn")).toBeTruthy();
     expect(screen.getByText("there").tagName).toBe("STRONG");
     expect(screen.getByText(/requested changes/)).toBeTruthy();
-    expect(screen.getByText(`lint ${EVIL}`)).toBeTruthy();
     expect(screen.getByText("Coverage fell.").closest("[data-who='bot']")).toBeTruthy();
 
+    tab(/^Checks/);
+    expect(screen.getByText(`lint ${EVIL}`)).toBeTruthy();
+    tab(/^Files changed/);
     const diff = screen.getByRole("region", { name: "Diff" });
     // Below the line they are about: the removed one, then the added one with its reply.
     const rows = [...diff.children].map((row) =>
@@ -325,7 +357,7 @@ describe("the page of a pull request", () => {
   it("adds the project first when there is none, and says when that fails", async () => {
     const server = serve();
     await page();
-    fireEvent.click(button("Work on it in a chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Work on it" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Not in this test.");
     expect(server.posts).toEqual([{ url: "/api/projects", body: { repo: "octo/widgets" } }]);
     expect(screen.queryByRole("heading", { name: "New chat" })).toBeNull();
@@ -335,14 +367,14 @@ describe("the page of a pull request", () => {
     const chat = { ...detail().chat!, reply: null, reply_note: "It accepts no posts by AI." };
     serve({ detail: detail({ chat }) });
     await page();
+    expect(await screen.findByText("It accepts no posts by AI.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /reply/ })).toBeNull();
-    expect(screen.getByText("It accepts no posts by AI.")).toBeTruthy();
   });
 
   it("settles with the time of what is shown, and only what can be settled", async () => {
     const server = serve();
     await page();
-    fireEvent.click(button("Needs no answer"));
+    fireEvent.click(await screen.findByRole("button", { name: "Needs no answer" }));
     await waitFor(() =>
       expect(server.posts).toEqual([
         {
@@ -365,7 +397,7 @@ describe("the page of a pull request", () => {
       }),
     });
     await page();
-    expect(screen.queryByRole("button", { name: /chat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Work on it|reply/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
     expect(button("Stop following")).toBeTruthy();
   });
@@ -386,9 +418,9 @@ describe("the page of a pull request", () => {
       }),
     });
     await page();
-    expect(screen.getByText("Not checked")).toBeTruthy();
+    await waitFor(() => expect(screen.getByText("Not known")).toBeTruthy());
     expect(screen.getAllByText("GitHub could not be reached.")).toHaveLength(1);
-    expect(screen.getByText("Holt has not read it yet.")).toBeTruthy();
+    expect(screen.getByText("Not checked yet")).toBeTruthy();
   });
 });
 
@@ -421,7 +453,7 @@ describe("a chat begun for a pull request", () => {
       return Promise.resolve(known());
     });
     await page();
-    fireEvent.click(button("Draft a reply in a chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Draft a reply" }));
     expect(await screen.findByRole("heading", { name: "New chat" })).toBeTruthy();
     // Nothing starts by itself: the owner reads the message and sends it.
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe(
@@ -438,6 +470,8 @@ describe("a chat begun for a pull request", () => {
         url: "/api/sessions",
         body: {
           message: "Draft it.",
+          title: "Reply #12: Fix the widget",
+          permission: "read",
           project_id: PROJECT.id,
           attachment_ids: ["att_0123456789abcdef01234567"],
         },
@@ -454,7 +488,7 @@ describe("a chat begun for a pull request", () => {
   ])("starts at %s for one %s", async (level, _where, rules) => {
     serve({ projects: [{ ...PROJECT, ...rules, default_permission: "read" }] });
     await page();
-    fireEvent.click(button("Work on it in a chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Work on it" }));
     expect(await screen.findByRole("button", { name: `Choose permission: ${level}` })).toBeTruthy();
     expect(screen.queryByText(/is not known to be your own repository/)).toBeNull();
   });
@@ -469,7 +503,7 @@ describe("a chat begun for a pull request", () => {
       })),
     });
     await page();
-    fireEvent.click(button("Work on it in a chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Work on it" }));
     await screen.findByRole("button", { name: "Choose permission: Full access" });
     fireEvent.change(screen.getByRole("combobox"), { target: { value: elsewhere.id } });
     expect(button("Choose permission: Read only")).toBeTruthy();
@@ -512,6 +546,95 @@ describe("a chat begun for a pull request", () => {
     open(`/work/${CHAT}/chat`, async () => ({ sessions: [], providers: [], max_sessions: 2 }));
     await screen.findByRole("link", { name: "widgets" });
   };
+
+  /** The page of the pull request, whose chat was begun for it. */
+  const withChat = async (over: object, checks: PullDetailResponse["chat"] = detail().chat) => {
+    const known = { ...session, title: "Widget work", ...over };
+    const linked = pull({ chats: [CHAT] });
+    const server = serve({
+      pulls: [linked],
+      projects: [PROJECT],
+      detail: detail({
+        pull: linked,
+        chat: checks,
+        about: about([{ name: "lint", state: "failed", url: null }]),
+      }),
+    });
+    const base = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url === `/api/sessions/${CHAT}`
+        ? Promise.resolve(answer(200, { session: known, owner_shell_enabled: false }))
+        : base(url, init),
+    );
+    open("/picks/pull/octo/widgets/12", async () => ({
+      sessions: [known as unknown as SessionDto],
+      providers: [],
+      max_sessions: 2,
+    }));
+    await screen.findByRole("button", { name: "Work on it" });
+    return server;
+  };
+  const inserted = () => JSON.parse(screen.getByTestId("chat-view").textContent!) as object;
+
+  it.each([
+    ["runs", { status: "running" }],
+    ["ended and can go on", { status: "ended", can_continue: true }],
+  ])("goes on in the chat it has when that %s", async (_name, over) => {
+    await withChat(over);
+    expect(await screen.findByRole("link", { name: "Widget work" })).toBeTruthy();
+    fireEvent.click(button("Draft a reply"));
+    await waitFor(() =>
+      expect(inserted()).toEqual({
+        text: "Draft it.",
+        file: "pull-request-12.txt",
+        level: "read",
+      }),
+    );
+  });
+
+  it("opens a new chat when the owner wants one, or the old one cannot go on", async () => {
+    await withChat({ status: "running" });
+    fireEvent.click(await screen.findByRole("button", { name: "Use a new chat" }));
+    expect(screen.getByText(/Opens a new chat/)).toBeTruthy();
+    fireEvent.click(button("Work on it"));
+    expect(await screen.findByRole("heading", { name: "New chat" })).toBeTruthy();
+    cleanup();
+    for (const over of [
+      { status: "ended", can_continue: false },
+      { status: "running", parent_id: "holt-00000001" },
+    ]) {
+      await withChat(over);
+      await screen.findByText(/Chats about it/);
+      expect(screen.queryByRole("button", { name: "Use a new chat" })).toBeNull();
+      fireEvent.click(button("Work on it"));
+      expect(await screen.findByRole("heading", { name: "New chat" })).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("hands over a failed check, and a comment to ask about, from its page too", async () => {
+    const check = { name: "lint", title: "Fix #12: lint", message: "Fix check 1." };
+    await withChat({ status: "running" }, { ...detail().chat!, checks: [check] });
+    await screen.findByRole("link", { name: "Widget work" });
+    tab(/^Checks/);
+    fireEvent.click(button("Fix this check"));
+    await waitFor(() =>
+      expect(inserted()).toEqual({
+        text: "Fix check 1.",
+        file: "pull-request-12.txt",
+        level: "full",
+      }),
+    );
+    cleanup();
+    await withChat({ status: "running" });
+    await screen.findByRole("link", { name: "Widget work" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Ask about this" }).at(-1)!);
+    await waitFor(() =>
+      expect(inserted()).toEqual({
+        text: "@ann wrote in octo/widgets#12:\n> Please add a test.\n",
+      }),
+    );
+  });
 
   it("leads back to it, and can publish while it is open", async () => {
     await chatPage([pull({ chats: [CHAT] })]);

@@ -10,6 +10,7 @@ import {
   RailIcon,
   SearchIcon,
 } from "../components/icons.js";
+import { waitsForOwner } from "../components/session-status.js";
 import { ChatMark, ChatTag } from "../shell/ChatRow.js";
 import { useKept } from "./layout.js";
 import { groupByRepo, parsePins, togglePin, type RepoGroup, type ScoutChat } from "./repos.js";
@@ -18,6 +19,7 @@ const PINS = "holt:scout:pins";
 /** Of the ended chats of one repository, before "Show more". */
 const ENDED_SHOWN = 4;
 
+/** The title has room for one word behind it: first that the chat waits, then that the pull request does. */
 function ChatRow({ chat }: { chat: ScoutChat }) {
   return (
     <li>
@@ -25,8 +27,16 @@ function ChatRow({ chat }: { chat: ScoutChat }) {
         <ChatMark {...chat} />
         {chat.number === null ? null : <span className="scout-chat-number">#{chat.number}</span>}
         <span className="shell-row-title">{chat.title}</span>
-        {chat.replied ? <span className="scout-tag">Reply</span> : null}
-        <ChatTag {...chat} />
+        {chat.replied && !waitsForOwner(chat) ? (
+          <>
+            <span className="visually-hidden">, {chat.label}, </span>
+            <span className="shell-tag" data-kind="warn">
+              Your turn
+            </span>
+          </>
+        ) : (
+          <ChatTag {...chat} />
+        )}
       </NavLink>
     </li>
   );

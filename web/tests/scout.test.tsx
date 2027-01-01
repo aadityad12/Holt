@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import type { InboxItem, ProjectDto, PullDto, SessionDto, SessionsResponse } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stubPhone } from "./fixtures/phone.js";
 import { App } from "../src/App.js";
 import { pathsOfBriefing } from "../src/scout/Bench.js";
-import { quoteOf } from "../src/scout/ContextPane.js";
+import { quoteOf } from "../src/github/quote.js";
 import { findFiles, foldersOf } from "../src/scout/FileTree.js";
 import { parseLayout, togglePane } from "../src/scout/layout.js";
 import { chatOfPull, groupByRepo, parsePins, togglePin } from "../src/scout/repos.js";
+import { ScoutChats } from "../src/scout/ScoutRail.js";
 import { targetOf } from "../src/scout/start.js";
 import { startOptions } from "../src/scout/StartBar.js";
 
@@ -197,6 +199,32 @@ describe("the chats by repository", () => {
     expect(found!.chats[0]).toMatchObject({ number: 42, title: "Loader crashes" });
   });
 
+  it("has one tag in a row: what waits in the chat, then the pull request, then the rest", () => {
+    const tagOf = (over: Partial<SessionDto>, turn: PullDto["turn"] = "you") => {
+      const { container, unmount } = render(
+        <MemoryRouter>
+          <ScoutChats
+            sessions={[session(over)]}
+            projects={[]}
+            pulls={{ available: true, pulls: [pull({ turn, chats: [session().id] })] }}
+            titles={new Map()}
+          />
+        </MemoryRouter>,
+      );
+      const tags = [...container.querySelectorAll(".shell-tag")];
+      const found = tags.map(({ textContent }) => textContent);
+      unmount();
+      return found;
+    };
+    expect(tagOf({ agent_state: "waiting" })).toEqual(["Needs approval"]);
+    expect(tagOf({ paused: { reason: "quota", at: AT } })).toEqual(["Paused"]);
+    expect(tagOf({ agent_state: "working" })).toEqual(["Your turn"]);
+    expect(tagOf({ agent_state: "idle" })).toEqual(["Your turn"]);
+    expect(tagOf({ status: "ended" })).toEqual(["Your turn"]);
+    expect(tagOf({ agent_state: "working" }, "maintainer")).toEqual(["Working"]);
+    expect(tagOf({ status: "ended" }, "maintainer")).toEqual([]);
+  });
+
   it("finds the chat of a pull request by its link, or by the pick both came from", () => {
     const linked = session({ id: "holt-0000000a", status: "ended" });
     const begun = session({ id: "holt-0000000b", key: "Acme/Widget#42" });
@@ -252,7 +280,14 @@ describe("the workbench's helpers", () => {
       cut: false,
       url: "https://github.com/acme/widget/pull/9",
       verdict: null,
-      code: { path: "src/a.ts", line: 4, side: "new" as const, hunk: "", thread: "1" },
+      code: {
+        path: "src/a.ts",
+        line: 4,
+        side: "new" as const,
+        hunk: "",
+        thread: "1",
+        state: "open" as const,
+      },
     };
     expect(quoteOf(message, "acme/widget#9")).toBe(
       "@ann wrote in acme/widget#9 on `src/a.ts`, line 4:\n> Why?\n> It is slow.\n",
@@ -337,7 +372,7 @@ describe("Scout on a wide screen", () => {
         about: null,
         messages: [message],
         messages_cut: false,
-        failing: [],
+        open: [message.id],
         files: [],
         files_cut: false,
         chat: null,

@@ -1294,8 +1294,8 @@ function AppShell({
               path="/picks/pull/:owner/:repo/:number"
               element={
                 <PullPage
+                  pulls={pulls}
                   sessions={sessions?.sessions ?? []}
-                  onChanged={refreshPulls}
                   onUnauthorized={handleUnauthorized}
                 />
               }

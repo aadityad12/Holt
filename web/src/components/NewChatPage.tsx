@@ -34,6 +34,7 @@ import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft } from "../new-chat-draft.js";
 import { useMediaQuery } from "../use-media-query.js";
 import { useProjects } from "../use-projects.js";
+import { fileOf, handoffOf } from "../pulls/handoff.js";
 import { keepIssue } from "../scout/layout.js";
 import { LoadError } from "./LoadError.js";
 
@@ -56,14 +57,6 @@ function rememberProject(id: string | null): void {
   } catch {
     // Private browsing: it is only a convenience.
   }
-}
-
-function pullOfState(value: unknown): { key: string; number: number; material: string } | null {
-  if (typeof value !== "object" || value === null) return null;
-  const { key, number, material } = value as Record<string, unknown>;
-  return typeof key === "string" && typeof number === "number" && typeof material === "string"
-    ? { key, number, material }
-    : null;
 }
 
 function choiceOfState(value: unknown): ChatModelChoice | null {
@@ -113,7 +106,7 @@ export function NewChatPage({
   /** What the chat is about, shown beside it. */
   const [issue] = useState(() => (typeof navState?.issue === "string" ? navState.issue : null));
   /** The pull request the chat is for, with what was written on it as a file. */
-  const [pull] = useState(() => pullOfState(navState?.pull));
+  const [pull] = useState(() => handoffOf(navState?.pull));
   const inboxItemId = useRef<string | undefined>(
     isInboxId(navState?.inboxItemId) ? navState.inboxItemId : undefined,
   );
@@ -215,7 +208,7 @@ export function NewChatPage({
     project === undefined
       ? "full"
       : forPull
-        ? limitPermission("full", { mode: project.chat_mode ?? "own" })
+        ? limitPermission(pull.level ?? "read", { mode: project.chat_mode ?? "own" })
         : (project.default_permission ?? "read");
   const permission =
     chosenLevel !== undefined && chosenLevel.in === project?.id ? chosenLevel.level : startsAt;
@@ -228,11 +221,9 @@ export function NewChatPage({
 
   const { addFiles } = attachments;
   useEffect(() => {
-    if (pull === null) return undefined;
-    const name = `pull-request-${pull.number}.txt`;
-    const timer = setTimeout(() =>
-      addFiles([new File([pull.material], name, { type: "text/plain" })]),
-    );
+    const file = pull === null ? undefined : fileOf(pull);
+    if (file === undefined) return undefined;
+    const timer = setTimeout(() => addFiles([file]));
     return () => clearTimeout(timer);
     // Once: the owner may take the file off again.
   }, []);
@@ -371,6 +362,7 @@ export function NewChatPage({
                 effort: choice.effort ?? null,
                 message,
                 permission,
+                ...(forPull && pull.title !== undefined ? { title: pull.title } : {}),
                 ...(uploaded.ids.length > 0 ? { attachment_ids: uploaded.ids } : {}),
                 ...(project === undefined ? {} : { project_id: project.id }),
               });

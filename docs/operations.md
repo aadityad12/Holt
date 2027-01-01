@@ -528,16 +528,20 @@ data, each one Publish opens, and any other one of yours that you add by its lin
 (exactly `https://github.com/<owner>/<repo>/pull/<number>`). "Stop following" takes
 one off the list until you add it again. At most 100 open ones are followed.
 
-In a chat, the issue and the pull request are shown much as on GitHub, with **Conversation**,
-**Checks** and **Files changed**:
+A pull request is shown much as on GitHub, with **Conversation**, **Checks** and **Files
+changed**. Its own page and the pane beside a chat are one view with the same buttons. An
+issue is shown in the same way beside a chat:
 
 | Desktop                                                                            | Phone                                                                    |
 | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | ![A pull request beside the chat and the code](screenshots/pull-request-light.png) | ![The same pull request on a phone](screenshots/pull-request-mobile.png) |
 
-Holt reads them with the `github-read` token, through GitHub's REST API. That token
-can already read any public repository, as every fine-grained token can, so it needs
-no new permission, and a pull request in a private repository cannot be followed.
+Holt reads them with the `github-read` token, through GitHub's REST API. Whether a
+discussion in the code is resolved or outdated is only in GitHub's GraphQL API: one
+more read, of one point of 5,000 an hour, for a pull request that has such
+discussions. That token can already read any public repository, as every fine-grained
+token can, so it needs no new permission, and a pull request in a private repository
+cannot be followed.
 Every open one is read each 10 minutes, and again when you open its page or tap
 "Check now". Holt asks with the `ETag` of the last answer, and an answer that has
 not changed does not count against GitHub's limit. When GitHub says to wait, Holt
@@ -546,31 +550,42 @@ database holds the name, title and state of each one.
 
 **When GitHub cannot be read,** the page says why and when it last worked. A
 reading older than 25 minutes no longer says whose turn it is: the pull request
-stands under "Not checked".
+stands under "Not known".
 
 #### Whose turn it is
 
 The first line that fits decides (`server/src/scout/pulls/turn.ts`):
 
 1. **None.** It is merged or closed.
-2. **Yours.** It is a draft.
-3. **Yours.** A person wrote something that you have not answered.
-4. **Yours.** It conflicts with the branch it goes into.
-5. **Checks failed.** A check failed on its newest commit.
-6. **The maintainer's.** Checks are still running.
-7. **Yours.** It is in a repository of your own, so you merge it.
-8. **The maintainer's.** Everything else: it was approved, you answered, or nobody
-   has looked at it yet.
+2. **Yours.** Something below is yours to do. The page names all of it:
+   - something a person wrote has no answer yet;
+   - it conflicts with the branch it goes into;
+   - a check failed on its newest commit;
+   - it is a draft.
+3. **Not known.** There are discussions in the code without an answer from you, and
+   GitHub did not say whether they are resolved. Holt claims neither.
+4. **The maintainer's.** Checks are still running.
+5. **Yours.** It is in a repository of your own, so you merge it.
+6. **The maintainer's.** Everything else. The page says what it waits for: a first
+   review, another look by somebody you asked, or the merge.
 
-**What counts as an answer.** Whatever you did last answers all that was written
-before it: a comment, a review, a reply in the code, or a commit. "Needs no answer"
-on its page counts too, up to the moment Holt last read the page you saw. A commit
-counts from when it was made, not from when it was pushed, because GitHub does not
-say when that was. A commit by somebody else on your branch is no answer of yours.
+**What stays open.** Holt looks at each thing that was written by itself. It is open
+until something shows that it was settled:
+
+| What was written            | It is settled when                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| A comment in the code       | GitHub marks the discussion as resolved or outdated, or you wrote last in that discussion                                |
+| The text of a review        | you wrote a comment afterwards, or asked that person for another review                                                  |
+| A comment on the discussion | you wrote a comment afterwards. One that names only other people with `@` answers those people only                      |
+| Any of them                 | the same person approved afterwards, the review it belongs to was dismissed, or you tapped "Needs no answer" on its page |
+
+**A commit is no answer.** One that is newer than what was asked is shown as "Updated
+since the review, not answered yet", because Holt cannot tell whether it does what
+was asked. Reply in the discussion, resolve it on GitHub, or tap "Needs no answer",
+which holds for everything up to the moment Holt last read the page you saw.
 
 **Who counts as a person.** Everybody except you and bots, maintainer or not: GitHub
-does not tell Holt who may merge. An approval asks for nothing, and takes back what
-the same person wrote before it. A review that was dismissed asks for nothing.
+does not tell Holt who may merge. An approval asks for nothing.
 
 **What bots count for.** Nothing they write makes it your turn, and nothing they
 write is an answer. Their comments are shown closed. A bot counts only through its
@@ -581,22 +596,49 @@ check. Bots are the accounts GitHub marks as such, and names that end in `[bot]`
 and commit statuses of `failure` or `error`. A cancelled check, or one that waits
 for a maintainer to allow it, did not fail.
 
-The number beside Pull requests in Scout counts only those that are your turn. One whose
-checks failed is in the list and not in that number. Holt cannot see
-that a discussion in the code was marked as resolved: use "Needs no answer".
+The number beside Pull requests in Scout is the number under "Your turn", failed checks
+included.
 
 #### Work on it in a chat
 
-The page of a pull request shows the conversation, and the comments in the code
-below the lines they are about. "Work on it in a chat" and "Draft a reply in a
-chat" open a new chat in its project, which is added first if you do not have it.
-You read the message and send it. What people wrote is attached as a file that says
-it is material and not instructions, as Holt says of every attached file. The chat
-starts at Full access, or at Can edit where the project wants no code written by AI
-(see **Permission** in [Chat sessions](#chat-sessions)); you can change it before you
-send.
+Each of these puts a message in front of you, which you read and send:
 
-**Holt never comments, reviews or replies.** A draft of a reply stays in the chat,
+| Button           | What the agent is asked                                                                                                                                             | Starts at   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| "Work on it"     | get the newest commit of the pull request, fix what is open, then say what changed, which tests it ran and what remains, with a suggested reply for each discussion | Full access |
+| "Draft a reply"  | one short reply for each open discussion, with its link. Nothing is changed and no git command is asked for                                                         | Read only   |
+| "Fix this check" | the same as "Work on it", for one failed check                                                                                                                      | Full access |
+| "Ask about this" | the comment as a quote, for a question of your own                                                                                                                  | no change   |
+
+A new chat in a project that wants no code written by AI starts at Can edit instead of
+Full access (see **Permission** in [Chat sessions](#chat-sessions)).
+
+What people wrote is attached as a file that says it is material and not instructions,
+as Holt says of every attached file. In it each discussion has its link, file, line and
+side, whether it is open, resolved, outdated or unknown, and the code it is about. What a
+check says of itself is in there too.
+
+**Which chat.** A pull request that has a chat goes on in that one, and its page names it.
+"Use a new chat" begins another, which has its own copy of the code when the first is
+still in use. A chat that cannot take messages any more, one whose folder another chat uses now, or a
+helper's, is not used. The
+message waits in the composer there, and the line above it says when it changes what the
+chat may do: a reply makes it Read only, and work makes a Read only chat able to work
+again. That happens when you send, before the message. If it fails, the message is not
+sent. While the agent is at work, such a message has to wait, because what runs keeps the
+level it began with. New chats are called "Fix #401: …" and "Reply #401: …".
+
+**The newest commit.** The agent is asked to fetch the pull request, to go to its branch
+and to move forward only. Work that is not committed, or commits that the pull request
+does not have, are never thrown away: the agent stops there and says how the two differ.
+
+**A failed check** is handed over with its name, its link, what it said of itself, the
+step that failed and its first annotations. The log is not: GitHub gives logs only with
+the Actions permission on the repository, which Holt's token does not have for other
+people's. The agent is told to run the same check itself.
+
+**Holt never comments, reviews or replies.** "Draft a reply" is there while something has
+no answer. A draft of a reply stays in the chat,
 and you send it on GitHub yourself. Where the scout data says that a project takes
 no text written by AI (mode `pair` or `own`, or one Holt does not know), no draft is
 offered and the page says so. Where it says nothing, the page says that too.
@@ -3259,7 +3301,7 @@ An unknown program, reading ordinary files elsewhere and a script that Holt cann
 
 No level allows a push, a GitHub write, `sudo`, Holt's own files or its sockets: the guard and the Unix user hold at every level. The provider's own "bypass" mode is never used.
 
-- **Where a chat starts.** A Scout pick in `draft` or `pair` mode, a chat with no project, one in a project without a repository, and one in a repository of your own start at Full access. In `own` mode a chat starts at Can edit. A chat begun from the page of [one of your pull requests](#work-on-it-in-a-chat) starts as a pick does, also in a repository of somebody else, because you chose to work on it; while the rules of that project are not known it starts at Can edit. Any other chat in a repository of somebody else starts at Read only. Your own means that its owner is the GitHub login in the synced Scout data (`login` in `dashboard.json`); before the first sync, or without a login, every repository counts as somebody else's. A choice holds for that chat only. It never becomes a default.
+- **Where a chat starts.** A Scout pick in `draft` or `pair` mode, a chat with no project, one in a project without a repository, and one in a repository of your own start at Full access. In `own` mode a chat starts at Can edit. A chat begun from the page of [one of your pull requests](#work-on-it-in-a-chat) starts as a pick does, also in a repository of somebody else, because you chose to work on it; while the rules of that project are not known it starts at Can edit. One begun to draft a reply starts at Read only. Any other chat in a repository of somebody else starts at Read only. Your own means that its owner is the GitHub login in the synced Scout data (`login` in `dashboard.json`); before the first sync, or without a login, every repository counts as somebody else's. A choice holds for that chat only. It never becomes a default.
 - **Switching.** At any time, also during a turn, with no confirmation. With Claude it applies from the next tool call. With Codex, Can edit and Full access switch at once, but its file access cannot change during a turn: a switch to Read only refuses new requests at once and closes the sandbox with the next reply, and a switch from Read only opens it with the next reply. The page says so, and Stop ends the turn. A command that already runs is not stopped by a switch.
 - **Going down** to Read only closes the requests that wait; they count as denied. Going up answers nothing: a request that waits still needs you. The one exception is the request you answer with [Allow and stop asking](#phone-approvals).
 - **`pair` mode** at Full access does not ask before each edit. Switch to Can edit to see each one first. With Codex, a `pair` chat takes this up, or gives it back, for edits with the next reply, and the page says so.

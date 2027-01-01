@@ -16,7 +16,7 @@ import type { AuditFn } from "../../audit.js";
 import type { Db } from "../../db.js";
 import { chatStartOf } from "./material.js";
 import { GithubProblem, type PullFiles, type PullReading, type PullSource } from "./reader.js";
-import { turnOf } from "./turn.js";
+import { asksOf, turnOf, type TurnFacts } from "./turn.js";
 
 const INTERVAL_MS = 10 * 60_000;
 /** After a round in which GitHub could not be reached. */
@@ -29,6 +29,8 @@ const ASKED_MAX_AGE_MS = 10_000;
 /** So many open ones are followed at once. */
 const MAX_OPEN = 100;
 const MAX_FINISHED_SHOWN = 100;
+/** Of so many failed checks GitHub is asked what it noted. */
+const MAX_NOTED = 5;
 
 interface Row {
   key: string;
@@ -93,6 +95,8 @@ export class PullFollower {
   private readonly issues = new Map<string, IssueResponse>();
   /** The code of the pull request that was opened last: it can be large. */
   private code: { key: string; version: string; files: PullFiles } | undefined;
+  /** What GitHub noted about the failed checks of the same one. */
+  private noted: { of: string; notes: ReadonlyMap<string, string> } | undefined;
   /** Serialized priority queue: interactive requests jump ahead of background refreshes. */
   private readonly interactiveQueue: (() => void)[] = [];
   private readonly backgroundQueue: (() => void)[] = [];
@@ -226,19 +230,34 @@ export class PullFollower {
     const reading = this.readings.get(key.toLowerCase());
     const files = reading === undefined ? undefined : await this.filesOf(row.key, reading);
     const { repo, number } = pullKeyParts(row.key)!;
-    const pull = this.dto(row);
+    const asks =
+      reading === undefined || row.state !== "open"
+        ? { open: [], unsure: [] }
+        : asksOf(this.factsOf(row, reading));
     return {
-      pull,
+      pull: this.dto(row),
       about: reading?.about ?? null,
       messages: reading?.messages ?? [],
+      // Of each discussion the last one, as they are in the order of time.
+      open: [...new Map(asks.open.map(({ id, code }) => [code?.thread ?? id, id])).values()],
       messages_cut: reading?.messagesCut ?? false,
       files: files?.files ?? null,
       files_cut: files?.cut ?? false,
-      failing: reading?.failing ?? [],
       chat:
         reading === undefined || row.state !== "open"
           ? null
-          : chatStartOf(row.key, number, reading, this.options.modes(repo), this.isOwn(repo)),
+          : chatStartOf(
+              {
+                key: row.key,
+                number,
+                reading,
+                asks,
+                files: files?.files ?? [],
+                notes: await this.notesOf(row.key, reading),
+              },
+              this.options.modes(repo),
+              this.isOwn(repo),
+            ),
     };
   }
 
@@ -638,6 +657,40 @@ export class PullFollower {
     }
   }
 
+  private async notesOf(key: string, reading: PullReading): Promise<ReadonlyMap<string, string>> {
+    const { reader } = this.options;
+    const checks = reading.failed.slice(0, MAX_NOTED);
+    const of = JSON.stringify([key, ...checks.map(({ name, run }) => [name, run])]);
+    if (this.noted?.of === of) return this.noted.notes;
+    const notes = new Map<string, string>();
+    if (reader.notesOn === undefined || this.now() < this.pausedUntil) return notes;
+    try {
+      for (const check of checks) notes.set(check.name, await reader.notesOn(key, check));
+      this.noted = { of, notes };
+    } catch (error) {
+      if (!(error instanceof GithubProblem)) throw error;
+      if (error.until !== null) this.pausedUntil = error.until;
+    }
+    return notes;
+  }
+
+  private factsOf(row: Row, reading: PullReading): TurnFacts {
+    return {
+      draft: reading.draft,
+      conflict: reading.conflict,
+      base: reading.base.ref,
+      own: this.isOwn(pullKeyParts(row.key)!.repo),
+      failing: reading.failed.map(({ name }) => name),
+      running: reading.running,
+      messages: reading.messages,
+      waiting: reading.about.reviewers.flatMap(({ login, state }) =>
+        login !== null && state === "waiting" ? [login] : [],
+      ),
+      committedAt: reading.committedAt,
+      settledAt: row.settled_at,
+    };
+  }
+
   private dto(row: Row, prefetchedChats?: string[]): PullDto {
     const { repo, number } = pullKeyParts(row.key)!;
     const slot = row.key.toLowerCase();
@@ -688,17 +741,7 @@ export class PullFollower {
         reason: problem ?? "The last check is too long ago to say whose turn it is.",
       };
     }
-    const { turn, reason, since, asked } = turnOf({
-      draft: reading.draft,
-      conflict: reading.conflict,
-      base: reading.base.ref,
-      own: this.isOwn(repo),
-      failing: reading.failing,
-      running: reading.running,
-      messages: reading.messages,
-      committedAt: reading.committedAt,
-      settledAt: row.settled_at,
-    });
+    const { turn, reason, since, asked } = turnOf(this.factsOf(row, reading));
     return { ...base, turn, reason, since, can_settle: asked };
   }
 

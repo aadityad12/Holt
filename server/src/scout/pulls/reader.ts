@@ -1,7 +1,8 @@
 /**
  * Reads a pull request from GitHub's REST API with the `github-read` token, which can read
  * public repositories and nothing else of them. Every request is conditional: an answer that
- * has not changed costs nothing of the hourly limit.
+ * has not changed costs nothing of the hourly limit. Only whether a discussion in the code is
+ * resolved comes from the GraphQL API, as REST does not tell.
  *
  * What GitHub answers was written by strangers. It leaves this file as plain values with a
  * bounded length: names are checked, addresses are built here, and text stays text.
@@ -29,6 +30,8 @@ const PER_PAGE = 100;
 /** Of a list longer than this, the newest pages are read. */
 const MAX_PAGES = 4;
 const MAX_BODY_CHARS = 20_000;
+/** Of what GitHub says about one failed check. */
+const MAX_SAID_CHARS = 4_000;
 const MAX_HUNK_CHARS = 4_000;
 const MAX_NAME_CHARS = 100;
 const MAX_PATCH_CHARS = 300_000;
@@ -134,6 +137,7 @@ const lineComment = comment.extend({
   line: z.number().int().positive().nullish(),
   side: z.string().nullish(),
   diff_hunk: z.string(),
+  subject_type: z.string().nullish(),
   in_reply_to_id: z.number().int().positive().nullish(),
   pull_request_review_id: z.number().int().positive().nullish(),
 });
@@ -152,12 +156,66 @@ const checkRuns = z.object({
       conclusion: z.string().nullable(),
       started_at: z.string().nullable().optional(),
       completed_at: z.string().nullable().optional(),
+      output: z
+        .object({ title: z.string().nullable(), summary: z.string().nullable() })
+        .nullish()
+        .catch(null),
     }),
   ),
 });
 const statuses = z.object({
-  statuses: z.array(z.object({ context: z.string(), state: z.string(), target_url: checkUrl })),
+  statuses: z.array(
+    z.object({
+      context: z.string(),
+      state: z.string(),
+      target_url: checkUrl,
+      description: z.string().nullish().catch(null),
+    }),
+  ),
 });
+const annotations = z.array(
+  z.object({
+    path: z.string(),
+    start_line: z.number(),
+    annotation_level: z.string().nullable(),
+    title: z.string().nullable(),
+    message: z.string().nullable(),
+  }),
+);
+const job = z.object({
+  steps: z.array(z.object({ name: z.string(), conclusion: z.string().nullable() })).default([]),
+});
+/** The page of a job of GitHub Actions. */
+const JOB = /\/actions\/runs\/[0-9]+\/job\/([1-9][0-9]*)$/;
+
+// The newest threads, one point of the hourly limit. Every value goes in as a variable.
+const THREADS = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(last: 100) {
+      nodes { isResolved isOutdated comments(first: 50) { nodes { fullDatabaseId } } }
+    }
+  } }
+}`;
+const threadsAnswer = z.object({
+  data: z.object({
+    repository: z.object({
+      pullRequest: z.object({
+        reviewThreads: z.object({
+          nodes: z.array(
+            z.object({
+              isResolved: z.boolean(),
+              isOutdated: z.boolean(),
+              comments: z.object({
+                nodes: z.array(z.object({ fullDatabaseId: z.coerce.number() })),
+              }),
+            }),
+          ),
+        }),
+      }),
+    }),
+  }),
+});
+type ThreadState = NonNullable<PullMessage["code"]>["state"];
 const file = z.object({
   filename: z.string(),
   previous_filename: z.string().optional(),
@@ -211,6 +269,15 @@ function latestCheckRuns(items: readonly CheckRunItem[]): CheckRunItem[] {
   return [...byName.values()].map(({ run }) => run);
 }
 
+/** A check that failed on the newest commit. `said` is the words of whoever runs it. */
+export interface FailedCheck {
+  name: string;
+  url: string | null;
+  said: string;
+  /** Of a check run: where GitHub keeps what it noted about it. */
+  run: number | null;
+}
+
 /** One pull request as GitHub had it at `readAt`. */
 export interface PullReading {
   /** When this reading began: what was written later may not be in it. */
@@ -226,7 +293,7 @@ export interface PullReading {
   about: PullAbout;
   messages: PullMessage[];
   messagesCut: boolean;
-  failing: string[];
+  failed: FailedCheck[];
   running: number;
   committedAt: string | null;
 }
@@ -251,7 +318,7 @@ export interface PullReaderOptions {
 }
 
 export type PullSource = Pick<PullReader, "read" | "files" | "forget" | "close"> &
-  Partial<Pick<PullReader, "issue">>;
+  Partial<Pick<PullReader, "issue" | "notesOn">>;
 
 const same = (a: string | null | undefined, b: string): boolean =>
   a != null && b !== "" && a.toLowerCase() === b.toLowerCase();
@@ -368,6 +435,8 @@ export class PullReader {
   /** The answers of each followed pull request, by path. */
   private readonly cache = new Map<string, Map<string, Cached>>();
   private readonly closing = new AbortController();
+  /** GitHub counts GraphQL on its own: until then it is asked nothing there. */
+  private threadsAfter = 0;
 
   constructor(private readonly options: PullReaderOptions) {}
 
@@ -412,6 +481,7 @@ export class PullReader {
       this.list(key, `${root}/commits/${pull.head.sha}/status`, statuses, (all) => all.statuses),
     ]);
 
+    const threads = lines.items.length === 0 ? undefined : await this.threads(repo, number);
     const submitted = new Map(reviews.items.map(({ id, submitted_at }) => [id, submitted_at]));
     const messages: PullMessage[] = [
       ...comments.items.map((entry) => ({
@@ -454,6 +524,11 @@ export class PullReader {
             side: entry.side === "LEFT" ? ("old" as const) : ("new" as const),
             hunk: tail(entry.diff_hunk, MAX_HUNK_CHARS),
             thread: `line-${entry.in_reply_to_id ?? entry.id}`,
+            state:
+              threads?.get(entry.id) ??
+              threads?.get(entry.in_reply_to_id ?? 0) ??
+              // REST gives no line once it has changed. A comment on a whole file never has one.
+              (entry.line == null && entry.subject_type === "line" ? "outdated" : "unknown"),
           },
         };
       }),
@@ -503,15 +578,27 @@ export class PullReader {
       base: { ref: pull.base.ref, sha: pull.base.sha },
       messages,
       messagesCut: comments.cut || reviews.cut || lines.cut,
-      failing: [
-        ...new Set([
-          ...dedupedRuns
-            .filter(({ conclusion }) => conclusion !== null && FAILED.has(conclusion))
-            .map((run) => plain(run.name)),
-          ...contexts.items
-            .filter(({ state }) => state === "failure" || state === "error")
-            .map((status) => plain(status.context)),
-        ]),
+      failed: [
+        ...new Map(
+          [
+            ...dedupedRuns
+              .filter(({ conclusion }) => conclusion !== null && FAILED.has(conclusion))
+              .map((run) => ({
+                name: plain(run.name),
+                url: run.html_url ?? run.details_url,
+                said: saidOf([run.output?.title, run.output?.summary]),
+                run: run.id ?? null,
+              })),
+            ...contexts.items
+              .filter(({ state }) => state === "failure" || state === "error")
+              .map((status) => ({
+                name: plain(status.context),
+                url: status.target_url,
+                said: saidOf([status.description]),
+                run: null,
+              })),
+          ].map((check) => [check.name, check]),
+        ).values(),
       ],
       running:
         dedupedRuns.filter(({ status }) => status !== "completed").length +
@@ -546,6 +633,57 @@ export class PullReader {
         };
       }),
     };
+  }
+
+  /**
+   * What GitHub noted about a failed check: the step that failed, and the errors its tools
+   * reported. Its log needs a right that the token does not have.
+   */
+  async notesOn(key: string, check: FailedCheck): Promise<string> {
+    if (check.run === null) return "";
+    const { repo } = partsOf(key);
+    const jobId = JOB.exec(check.url ?? "")?.[1];
+    const [noted, steps] = await Promise.all([
+      this.get(key, `/repos/${repo}/check-runs/${check.run}/annotations`, annotations, false),
+      jobId === undefined
+        ? []
+        : this.get(key, `/repos/${repo}/actions/jobs/${jobId}`, job, false).then(
+            ({ value }) => value.steps,
+          ),
+    ]);
+    return saidOf([
+      ...steps
+        .filter(({ conclusion }) => conclusion !== null && FAILED.has(conclusion))
+        .map((step) => `Failed step: ${step.name}`),
+      ...noted.value
+        .filter(({ annotation_level }) => annotation_level === "failure")
+        .map(({ path, start_line, title, message }) =>
+          [`${path}:${start_line}`, title, message].filter(Boolean).join(" "),
+        ),
+    ]);
+  }
+
+  /** The state of the threads in the code by the numbers of their comments. Empty: not known. */
+  private async threads(repo: string, number: number): Promise<Map<number, ThreadState>> {
+    const states = new Map<number, ThreadState>();
+    if (this.now() < this.threadsAfter) return states;
+    const [owner, name] = repo.split("/");
+    try {
+      const response = await this.send("/graphql", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: THREADS, variables: { owner, name, number } }),
+      });
+      const answer = threadsAnswer.parse(JSON.parse(await this.textOrThrow(response)));
+      for (const thread of answer.data.repository.pullRequest.reviewThreads.nodes) {
+        const state = thread.isResolved ? "resolved" : thread.isOutdated ? "outdated" : "open";
+        for (const { fullDatabaseId } of thread.comments.nodes) states.set(fullDatabaseId, state);
+      }
+    } catch (error) {
+      // The rest of the reading holds without it, and says that this is not known.
+      if (error instanceof GithubProblem && error.until !== null) this.threadsAfter = error.until;
+    }
+    return states;
   }
 
   /** An issue and what was said about it. Of a very long talk, the beginning. Not kept here. */
@@ -647,24 +785,19 @@ export class PullReader {
     return { items: cut && !files ? rest.flat() : [first.items, ...rest].flat(), cut };
   }
 
-  private async get<T>(
-    key: string,
+  private async send(
     path: string,
-    schema: z.ZodType<T>,
-    keep = true,
-  ): Promise<{ value: T; last: number }> {
-    const slot = key.toLowerCase();
-    const kept = this.cache.get(slot)?.get(path);
-    let response: Response;
+    init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string },
+  ): Promise<Response> {
     try {
-      response = await (this.options.fetchFn ?? fetch)(`https://api.github.com${path}`, {
-        method: "GET",
+      return await (this.options.fetchFn ?? fetch)(`https://api.github.com${path}`, {
+        ...init,
         headers: {
           Accept: "application/vnd.github+json",
           Authorization: bearerAuthorization(this.options.credential),
           "User-Agent": "holt",
           "X-GitHub-Api-Version": "2022-11-28",
-          ...(kept === undefined ? {} : { "If-None-Match": kept.etag }),
+          ...init.headers,
         },
         cache: "no-store",
         // Never followed: the token goes to this address only.
@@ -674,17 +807,34 @@ export class PullReader {
     } catch {
       throw new GithubProblem("failed", "GitHub could not be reached.");
     }
+  }
+
+  private async textOrThrow(response: Response): Promise<string> {
+    if (response.status === 200 && response.body !== null) return textOf(response.body);
+    void response.body?.cancel().catch(() => undefined);
+    throw this.problemOf(response);
+  }
+
+  private async get<T>(
+    key: string,
+    path: string,
+    schema: z.ZodType<T>,
+    keep = true,
+  ): Promise<{ value: T; last: number }> {
+    const slot = key.toLowerCase();
+    const kept = this.cache.get(slot)?.get(path);
+    const response = await this.send(path, {
+      method: "GET",
+      headers: kept === undefined ? {} : { "If-None-Match": kept.etag },
+    });
     if (response.status === 304 && kept !== undefined) {
       return { value: kept.value as T, last: kept.last };
     }
-    if (response.status !== 200 || response.body === null) {
-      void response.body?.cancel().catch(() => undefined);
-      throw this.problemOf(response);
-    }
     let value: T;
     try {
-      value = schema.parse(JSON.parse(await textOf(response.body)));
-    } catch {
+      value = schema.parse(JSON.parse(await this.textOrThrow(response)));
+    } catch (error) {
+      if (error instanceof GithubProblem) throw error;
       throw new GithubProblem("failed", "GitHub gave an answer Holt cannot read.");
     }
     const last = lastPage(response.headers.get("link"));
@@ -751,6 +901,13 @@ function verdictOf(state: string): NonNullable<PullMessage["verdict"]> | undefin
 
 const utc = (at: string): string => new Date(at).toISOString();
 const utcOrNull = (at: string | null): string | null => (at === null ? null : utc(at));
+
+/** What is said of a failed check, one part on a line, without what GitHub left empty. */
+const saidOf = (parts: readonly (string | null | undefined)[]): string =>
+  parts
+    .filter((part) => part != null && part.trim() !== "")
+    .join("\n")
+    .slice(0, MAX_SAID_CHARS);
 
 /** The end of a hunk is the line the comment is about. */
 function tail(text: string, max: number): string {

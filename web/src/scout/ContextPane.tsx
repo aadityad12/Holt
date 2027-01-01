@@ -1,80 +1,19 @@
 /** What the work is about: the issue, Scout's briefing of it, and the pull request it led to. */
-import {
-  pullKeyParts,
-  type IssueResponse,
-  type PullDetailResponse,
-  type PullDto,
-  type PullMessage,
-  type SessionDto,
-} from "@holt/shared";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ApiResponseError, fetchIssue, fetchPull, UnauthorizedError } from "../api.js";
+import { pullKeyParts, type IssueResponse, type PullDto, type SessionDto } from "@holt/shared";
+import { useCallback, useState, type ReactNode } from "react";
+import { fetchIssue } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 import { WorkBriefing } from "../components/WorkBriefing.js";
 import type { Place } from "../github/Conversation.js";
 import { IssueView } from "../github/IssueView.js";
-import { PullView } from "../github/PullView.js";
-import { startVisibilityInterval } from "../use-visibility-poll.js";
+import { quoteOf } from "../github/quote.js";
+import type { Handoff } from "../pulls/handoff.js";
+import { Pull } from "../pulls/Pull.js";
+import { useReading } from "../use-reading.js";
 import { targetOf } from "./start.js";
 import { TabStrip } from "./TabStrip.js";
 
 export type ContextTab = "issue" | "briefing" | "pull";
-
-const REREAD_MS = 120_000;
-const QUOTE_LIMIT = 2000;
-
-/** Reads something from GitHub again and again while it is shown. */
-function useReading<T>(
-  read: (signal: AbortSignal) => Promise<T>,
-  onUnauthorized: () => void,
-): { value: T | null; error: string; again: () => void } {
-  const [value, setValue] = useState<T | null>(null);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = () =>
-      void read(controller.signal).then(
-        (found) => {
-          if (controller.signal.aborted) return;
-          setValue(found);
-          setError("");
-        },
-        (failure: unknown) => {
-          if (controller.signal.aborted) return;
-          if (failure instanceof UnauthorizedError) onUnauthorized();
-          else {
-            setError(
-              failure instanceof ApiResponseError && failure.detail
-                ? failure.detail
-                : "GitHub could not be read.",
-            );
-          }
-        },
-      );
-    load();
-    const stop = startVisibilityInterval(load, REREAD_MS);
-    return () => {
-      stop();
-      controller.abort();
-    };
-  }, [read, onUnauthorized, attempt]);
-  return { value, error, again: () => setAttempt((count) => count + 1) };
-}
-
-/** Somebody's words as they go into a message, so that the agent knows whose they are. */
-export function quoteOf(message: PullMessage, where: string): string {
-  const cut = message.body.slice(0, QUOTE_LIMIT);
-  const text = cut.length < message.body.length ? `${cut}…` : cut;
-  const place =
-    message.code === null
-      ? ""
-      : ` on \`${message.code.path}\`${message.code.line === null ? "" : `, line ${message.code.line}`}`;
-  return `${message.by === null ? "Somebody" : `@${message.by}`} wrote in ${where}${place}:\n${text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n")}\n`;
-}
 
 function Issue({
   issueKey,
@@ -148,37 +87,6 @@ function ChooseIssue({ repo, onChoose }: { repo: string | null; onChoose: (key: 
   );
 }
 
-function Pull({
-  pull,
-  onGoTo,
-  onQuote,
-  onUnauthorized,
-}: {
-  pull: PullDto;
-  onGoTo: (place: Place) => void;
-  onQuote: (text: string) => void;
-  onUnauthorized: () => void;
-}) {
-  const { key } = pull;
-  const read = useCallback((signal: AbortSignal) => fetchPull(key, { signal }), [key]);
-  const { value: detail, error, again } = useReading<PullDetailResponse>(read, onUnauthorized);
-  const now = detail?.pull ?? pull;
-  return (
-    <>
-      {error === "" ? null : <LoadError message={error} onRetry={again} />}
-      <PullView
-        pull={now}
-        detail={detail}
-        onGoTo={onGoTo}
-        onQuote={(said) => onQuote(quoteOf(said, now.key))}
-      />
-      {detail === null && error === "" ? (
-        <p className="bench-note">Reading the pull request…</p>
-      ) : null}
-    </>
-  );
-}
-
 export function ContextPane({
   session,
   repo,
@@ -188,6 +96,8 @@ export function ContextPane({
   onIssue,
   onGoTo,
   onQuote,
+  onHandoff,
+  onPullsChanged,
   onUnauthorized,
 }: {
   session: SessionDto;
@@ -200,6 +110,8 @@ export function ContextPane({
   onIssue: (key: string) => void;
   onGoTo: (place: Place) => void;
   onQuote: (text: string) => void;
+  onHandoff: (pull: PullDto, handoff: Handoff) => Promise<void> | void;
+  onPullsChanged?: (() => void) | undefined;
   onUnauthorized: () => void;
 }) {
   const [chosen, setChosen] = useState<ContextTab | null>(first);
@@ -235,9 +147,11 @@ export function ContextPane({
       pull === undefined ? null : (
         <Pull
           key={pull.key}
-          pull={pull}
+          pullKey={pull.key}
+          known={pull}
+          onHandoff={onHandoff}
           onGoTo={onGoTo}
-          onQuote={onQuote}
+          onChanged={onPullsChanged}
           onUnauthorized={onUnauthorized}
         />
       ),
@@ -250,7 +164,7 @@ export function ContextPane({
             <button type="button" aria-pressed={id === tab} onClick={() => setChosen(id)}>
               {label}
               {id === "pull" && pull?.state === "open" && pull.turn === "you" ? (
-                <span className="scout-tag">Reply</span>
+                <span className="scout-tag">Your turn</span>
               ) : null}
             </button>
           </div>

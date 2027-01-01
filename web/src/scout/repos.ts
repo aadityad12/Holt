@@ -2,6 +2,7 @@
 import { pullKeyParts, type ProjectDto, type PullDto, type SessionDto } from "@holt/shared";
 import { inRail, isUnderWay } from "../components/SessionRow.js";
 import { byState, chatState, type ChatState } from "../components/session-status.js";
+import { canGoOn } from "../pulls/handoff.js";
 import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
 import { chatApp } from "../shell/app-model.js";
 
@@ -24,7 +25,7 @@ export interface ScoutChat extends ChatState {
   /** Of the issue, when it began with one. */
   number: number | null;
   runningWork: boolean;
-  /** Somebody waits for the owner on the pull request it led to. */
+  /** It is the owner's turn on the pull request it led to. */
   replied: boolean;
 }
 
@@ -61,7 +62,7 @@ export function chatOfPull(pull: PullDto, sessions: readonly SessionDto[]): Sess
     )
     .sort((a, b) => b.started_at.localeCompare(a.started_at));
   const all = [...linked, ...begun].filter(({ kind }) => kind === "chat");
-  return all.find(isUnderWay) ?? all[0];
+  return all.find(isUnderWay) ?? all.find(canGoOn) ?? all[0];
 }
 
 /** Pinned repositories first, in the order they were pinned; then those with the newest chats. */

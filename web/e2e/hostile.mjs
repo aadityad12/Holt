@@ -112,7 +112,7 @@ const pullMessage = (id, code = null) => ({
   cut: false,
   url: "https://github.com/owner/repo/pull/12#issuecomment-1",
   verdict: null,
-  code: code === null ? null : { path: PULL_PATH, side: "new", thread: id, ...code },
+  code: code === null ? null : { path: PULL_PATH, side: "new", thread: id, state: "open", ...code },
 });
 const pullHunk = `@@ -0,0 +1 @@\n+MARK-pull-code ${PAYLOAD.replaceAll("\n", " ")}`;
 
@@ -195,13 +195,19 @@ export const hostileBodies = {
     messages: [
       pullMessage("pull-comment"),
       pullMessage("pull-line", { line: 1, hunk: pullHunk }),
-      pullMessage("pull-gone", { line: null, hunk: pullHunk }),
+      pullMessage("pull-gone", { line: null, state: "outdated", hunk: pullHunk }),
     ],
     messages_cut: false,
     files: [{ path: PULL_PATH, old_path: null, added: 1, removed: 0, patch: pullHunk }],
     files_cut: false,
-    failing: [`MARK-pull-check ${PAYLOAD}`],
-    chat: null,
+    open: ["pull-comment", "pull-line"],
+    chat: {
+      material: hostile("pull-material"),
+      fix: { title: "Fix #12", message: "Fix it." },
+      reply: null,
+      reply_note: "You send it.",
+      checks: [{ name: hostileLine("pull-check"), title: "Fix #12", message: "Fix it." }],
+    },
   },
   "/api/sessions": { max_sessions: 2, providers: [], sessions: [session] },
   [`/api/sessions/${HOSTILE_SESSION}`]: { session },

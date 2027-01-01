@@ -160,6 +160,8 @@ export const startGeneralChatRequestSchema = z
     model: z.string().refine(isSafeModelName),
     effort: chatEffortSchema.nullable(),
     message: z.string().max(CHAT_MAX_USER_MESSAGE_BYTES),
+    /** Without it, the first line of the message. */
+    title: sessionTitleSchema.optional(),
     attachment_ids: z
       .array(z.string().refine(isAttachmentId, { error: "must be a valid attachment id" }))
       .max(CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE)
@@ -251,6 +253,8 @@ export const sessionSchema = z.object({
   end_reason: z.string().nullable(),
   /** It ended, and a new message continues it. Absent in an answer of an older server. */
   can_continue: z.boolean().optional(),
+  /** It ended, and another chat works in its folder now: it cannot go on before that one ends. */
+  folder_busy: z.boolean().optional(),
   /** Holt paused its work, which goes on when the owner says so. */
   paused: z
     .object({ reason: z.enum(PAUSE_REASONS), at: z.string() })

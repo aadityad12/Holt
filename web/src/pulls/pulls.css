@@ -39,21 +39,8 @@
   color: var(--accent);
 }
 
-.needs-you {
-  display: grid;
-  gap: 0.5rem;
-  margin-top: 2rem;
-}
-
-.pull-title {
-  max-width: 50rem;
-  margin-bottom: 0;
-  overflow-wrap: anywhere;
-}
-
 .pull-turn {
-  max-width: 50rem;
-  margin: 1rem 0;
+  margin: 0 0 0.75rem;
   padding: 0.75rem 1rem;
   border-radius: var(--radius-m);
   background: var(--surface-alt);
@@ -71,14 +58,6 @@
   color: var(--amber);
 }
 
-.pull-turn[data-turn="checks"] {
-  background: var(--red-bg);
-}
-
-.pull-turn[data-turn="checks"] strong {
-  color: var(--red);
-}
-
 .pull-turn[data-turn="merged"] {
   background: var(--green-bg);
 }
@@ -87,35 +66,49 @@
   color: var(--green);
 }
 
-.pull-columns {
-  display: grid;
-  gap: 2rem;
-  margin-top: 1.5rem;
+.pull-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
 }
 
-.pull-columns > * {
-  min-width: 0;
+.pull-chat,
+.pull-checked {
+  margin: 0 0 0.25rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
 }
 
-/* Wide screens: what people say on the left, the code it is about on the right. */
-@media (min-width: 1100px) {
-  .pull-columns {
-    grid-template-columns: minmax(20rem, 2fr) minmax(0, 3fr);
-    align-items: start;
-  }
+.pull-checked {
+  margin-bottom: 0.875rem;
 }
 
-.pull-page h2 {
-  margin: 0 0 0.75rem;
+.pull-chat a {
+  color: var(--accent);
 }
 
-.pull-failing {
-  margin-bottom: 1.5rem;
+.pull-chat button,
+.pull-checked button {
+  padding: 0.125rem 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
 }
 
-.pull-failing ul {
-  margin: 0 0 0.5rem;
-  padding-inline-start: 1.25rem;
+.pull-checked button {
+  margin-inline-start: 0.875rem;
+}
+
+.pull-chat button:hover,
+.pull-checked button:hover {
+  text-decoration: underline;
+}
+
+.pull-page .gh-title {
+  font-size: var(--text-xl);
 }
 
 .pull-files {
@@ -162,6 +155,13 @@
   background: var(--amber-bg);
   color: var(--amber);
   font-size: var(--text-xs);
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .pull-chat button,
+  .pull-checked button {
+    min-height: 2.75rem;
+  }
 }
 
 @media (max-width: 640px) {

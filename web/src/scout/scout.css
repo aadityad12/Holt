@@ -515,10 +515,6 @@
   border-left-color: var(--amber);
 }
 
-.reply-row[data-turn="checks"] {
-  border-left-color: var(--red);
-}
-
 .reply-row:hover {
   background: var(--surface-alt);
 }

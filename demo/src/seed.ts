@@ -358,6 +358,8 @@ const pullsFile = z.strictObject({
       key: z.string(),
       title: z.string(),
       branch: z.string(),
+      /** When it was opened, if not with its newest commit. */
+      opened: when.optional(),
       committed: when,
       /** Left out while it is open. */
       merged: when.optional(),
@@ -368,7 +370,7 @@ const pullsFile = z.strictObject({
       labels: z.array(githubLabelSchema),
       reviewers: z.record(z.string(), pullAboutSchema.shape.reviewers.element.shape.state),
       passed: z.array(z.string()),
-      failing: z.array(z.string()).default([]),
+      failing: z.array(z.strictObject({ name: z.string(), said: z.string() })).default([]),
       message: z
         .array(
           githubMessage.extend({
@@ -377,6 +379,8 @@ const pullsFile = z.strictObject({
             /** Of a comment on the code: the file and the line in its new version. */
             path: z.string().optional(),
             line: z.number().int().positive().optional(),
+            /** What GitHub says of its discussion. */
+            state: z.enum(["open", "resolved", "outdated"]).default("open"),
           }),
         )
         .default([]),

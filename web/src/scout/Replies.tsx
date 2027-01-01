@@ -1,18 +1,11 @@
 /** What came back on the owner's pull requests. A row leads to the chat it was worked on in. */
-import type { PullDto, PullTurn, SessionDto } from "@holt/shared";
+import type { PullDto, SessionDto } from "@holt/shared";
 import { Link } from "react-router-dom";
 import { LoadError } from "../components/LoadError.js";
 import { sessionWorkPath } from "../pick-helpers.js";
-import { pullPath, type PullsState } from "../pulls/use-pulls.js";
+import { pullPath, TURNS, type PullsState } from "../pulls/use-pulls.js";
 import { relativeTime } from "../relative-time.js";
 import { chatOfPull } from "./repos.js";
-
-const GROUPS: readonly { turn: PullTurn; label: string }[] = [
-  { turn: "you", label: "Your turn" },
-  { turn: "checks", label: "Checks failed" },
-  { turn: "maintainer", label: "Waiting for the maintainer" },
-  { turn: "unknown", label: "Not checked" },
-];
 
 function ReplyRow({ pull, chat }: { pull: PullDto; chat: SessionDto | undefined }) {
   const title = pull.title === "" ? pull.key : pull.title;
@@ -66,7 +59,7 @@ export function Replies({
             : "Holt follows your pull requests once Scout is connected."}
         </p>
       ) : (
-        GROUPS.map(({ turn, label }) => {
+        TURNS.map(({ turn, label }) => {
           const some = open.filter((pull) => (pull.turn ?? "unknown") === turn);
           return some.length === 0 ? null : (
             <section key={turn} className="reply-group" aria-label={label}>

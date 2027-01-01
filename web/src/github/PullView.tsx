@@ -1,9 +1,7 @@
 /** A pull request as its page on GitHub shows it: the conversation, the checks and the files. */
-import type { PullAbout, PullCheck, PullDetailResponse, PullDto } from "@holt/shared";
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import type { PullAbout, PullCheck, PullDetailResponse, PullDto, PullTask } from "@holt/shared";
+import { useMemo, useState, type ReactNode } from "react";
 import { PullFiles } from "../pulls/PullFiles.js";
-import { pullPath } from "../pulls/use-pulls.js";
 import { Conversation, type Talk } from "./Conversation.js";
 import {
   Avatar,
@@ -95,18 +93,35 @@ function MergeBox({ about, onChecks }: { about: PullAbout; onChecks: () => void 
   );
 }
 
-function Checks({ checks }: { checks: readonly PullCheck[] }) {
+function Checks({
+  checks,
+  tasks,
+  onFix,
+}: {
+  checks: readonly PullCheck[];
+  /** What a chat is asked to do about those that failed. */
+  tasks: NonNullable<PullDetailResponse["chat"]>["checks"];
+  onFix: (task: PullTask) => void;
+}) {
   return checks.length === 0 ? (
     <p className="gh-empty">There are no checks.</p>
   ) : (
     <ul className="gh-checks">
-      {checks.map(({ name, state, url }, index) => (
-        <li key={`${name}${index}`}>
-          <CheckMark state={state} />
-          <span>{name}</span>
-          {url === null ? null : <Outside href={url}>Details</Outside>}
-        </li>
-      ))}
+      {checks.map(({ name, state, url }, index) => {
+        const task = state === "failed" ? tasks.find((known) => known.name === name) : undefined;
+        return (
+          <li key={`${name}${index}`}>
+            <CheckMark state={state} />
+            <span>{name}</span>
+            {task === undefined ? null : (
+              <button type="button" className="message-quote" onClick={() => onFix(task)}>
+                Fix this check
+              </button>
+            )}
+            {url === null ? null : <Outside href={url}>Details</Outside>}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -114,19 +129,28 @@ function Checks({ checks }: { checks: readonly PullCheck[] }) {
 export function PullView({
   pull,
   detail,
+  heading: Heading = "h3",
   onQuote,
   onGoTo,
+  onFix,
+  children,
 }: {
   pull: PullDto;
   /** Null while it is being read. */
   detail: PullDetailResponse | null;
+  heading?: "h1" | "h3";
   onQuote: Talk["onQuote"];
   onGoTo: Talk["onGoTo"];
+  /** Hands a failed check to a chat. */
+  onFix: (task: PullTask) => void;
+  /** Above the views: what is asked of the owner. */
+  children?: ReactNode;
 }) {
   const [tab, setTab] = useState<Tab>("talk");
   const about = detail?.about ?? null;
   const author = about?.description.by ?? null;
-  const talk = { repo: pull.repo, author, onQuote, onGoTo };
+  const open = useMemo(() => new Set(detail?.open), [detail]);
+  const talk = { repo: pull.repo, author, open, onQuote, onGoTo };
   const said = detail?.messages ?? [];
   const tabs: [Tab, string, number | null][] = [
     ["talk", "Conversation", detail === null ? null : said.length],
@@ -139,9 +163,8 @@ export function PullView({
         <Outside href={pull.url} title="Open it on GitHub">
           {pull.repo} <strong>#{pull.number}</strong> <GithubIcon name="out" />
         </Outside>
-        <Link to={pullPath(pull)}>Follow-up</Link>
       </p>
-      <h3 className="gh-title">{pull.title === "" ? pull.key : pull.title}</h3>
+      <Heading className="gh-title">{pull.title === "" ? pull.key : pull.title}</Heading>
       <p className="gh-line">
         <PullState state={pull.state === "open" && about?.draft === true ? "draft" : pull.state} />
         {about === null ? null : (
@@ -158,6 +181,7 @@ export function PullView({
           </span>
         )}
       </p>
+      {children}
       <div className="gh-tabs">
         <div role="group" aria-label="Pull request">
           {tabs.map(([id, label, count]) => (
@@ -177,7 +201,7 @@ export function PullView({
       {detail === null ? null : tab === "files" ? (
         <PullFiles detail={detail} talk={talk} />
       ) : tab === "checks" ? (
-        <Checks checks={about?.checks ?? []} />
+        <Checks checks={about?.checks ?? []} tasks={detail.chat?.checks ?? []} onFix={onFix} />
       ) : (
         <>
           {about === null ? null : (

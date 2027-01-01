@@ -18,7 +18,7 @@ export function BenchBar({
   changed: number;
   /** The agent waits for an answer. */
   asks: boolean;
-  /** Somebody answered on the pull request, and it is the owner's turn. */
+  /** It is the owner's turn on the pull request. */
   replied: boolean;
   onView: (view: Pane) => void;
 }) {
@@ -60,7 +60,12 @@ export function BenchBar({
               </span>
             ),
           )}
-          {item("issue", "Issue", <IssueIcon />, replied ? dot("There is a reply") : null)}
+          {item(
+            "issue",
+            "Issue",
+            <IssueIcon />,
+            replied ? dot("The pull request waits for you") : null,
+          )}
         </>
       )}
     </div>
