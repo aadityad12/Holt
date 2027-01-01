@@ -2315,7 +2315,7 @@ a.chat-key:hover {
 
 @media (max-width: 799px), (pointer: coarse) {
   .chat-copy-btn {
-    margin: -0.5rem -0.875rem -0.75rem 0;
+    margin: -0.5rem -0.75rem -0.75rem 0;
   }
 
   .chat-copy-btn,
