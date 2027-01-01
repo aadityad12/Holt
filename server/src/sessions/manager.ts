@@ -196,6 +196,8 @@ interface SessionRow {
   parent_id: string | null;
   /** 1 once it was cleaned up or archived: its folder is no longer its own. */
   cleaned_up: number;
+  /** 1 when another chat works in its folder. */
+  folder_busy: 0 | 1;
 }
 
 /** What an `own` session compares the clone's state with. */
@@ -282,7 +284,9 @@ export interface SessionManagerOptions {
 const ACTIVE = "('pending_attach', 'starting', 'running', 'waiting')";
 const SELECT_ROW =
   "SELECT s.*, p.name AS project_name, p.repo AS project_repo, " +
-  "EXISTS (SELECT 1 FROM session_history h WHERE h.session_id = s.id) AS cleaned_up " +
+  "EXISTS (SELECT 1 FROM session_history h WHERE h.session_id = s.id) AS cleaned_up, " +
+  "EXISTS (SELECT 1 FROM agent_sessions o WHERE o.dir = s.dir COLLATE NOCASE AND o.id != s.id " +
+  `AND o.parent_id IS NULL AND o.status IN ${ACTIVE}) AS folder_busy ` +
   "FROM agent_sessions s LEFT JOIN projects p ON p.id = s.project_id";
 const MODES: readonly SessionMode[] = ["draft", "pair", "own"];
 const MAX_AUDIT_TEXT_CHARS = 140;
@@ -758,7 +762,7 @@ export class SessionManager {
                 ).changes === 1
             );
           }
-          const line = request.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "";
+          const line = request.title ?? request.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "";
           const at = new Date(this.now()).toISOString();
           db.prepare(
             "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
@@ -2700,6 +2704,9 @@ export class SessionManager {
       exit_code: row.exit_code,
       end_reason: row.end_reason,
       ...(row.kind === "chat" ? { can_continue: this.continueProblem(row) === undefined } : {}),
+      ...(row.folder_busy === 1 && this.continueProblem(row) === undefined
+        ? { folder_busy: true }
+        : {}),
       ...(row.kind === "chat" && this.options.work !== undefined
         ? { work: this.options.work.visible(row.id) }
         : {}),

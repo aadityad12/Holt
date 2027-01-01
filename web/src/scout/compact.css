@@ -541,7 +541,7 @@
   overscroll-behavior: contain;
 }
 
-.app-shell--compact :is(.gh-tabs button, .gh-where a, .gh-merge button, .gh-checks a) {
+.app-shell--compact :is(.gh-tabs button, .gh-where a, .gh-merge button, .gh-checks a, .gh-face a) {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;

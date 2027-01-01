@@ -30,10 +30,10 @@ export const pullKeySchema = z
   .refine((key) => pullKeyParts(key) !== undefined);
 
 /**
- * Who has to do something next: `you`, a `maintainer`, or `checks` when one failed and nobody
- * waits for an answer. `unknown`: GitHub has not been read, or not for too long.
+ * Who has to do something next. `unknown`: GitHub has not been read, not for too long, or did not
+ * say whether what was asked is resolved.
  */
-export const pullTurnSchema = z.enum(["you", "maintainer", "checks", "unknown"]);
+export const pullTurnSchema = z.enum(["you", "maintainer", "unknown"]);
 
 /** One followed pull request. Titles are GitHub's text: plain text, never HTML. */
 export const pullSchema = z.object({
@@ -131,6 +131,8 @@ export const pullMessageSchema = z.object({
       hunk: z.string(),
       /** The id of the first comment of its thread. */
       thread: z.string(),
+      /** What GitHub says of the thread. `outdated`: its lines have changed since. */
+      state: z.enum(["open", "resolved", "outdated", "unknown"]),
     })
     .nullable(),
 });
@@ -173,6 +175,9 @@ export const pullAboutSchema = z.object({
   removed: z.number().int().nonnegative(),
 });
 
+/** What a chat is asked, in the owner's name. The title has GitHub's words, and the message none. */
+const pullTaskSchema = z.object({ title: z.string(), message: z.string() });
+
 /** `GET /api/scout/pulls/:owner/:repo/:number`. */
 export const pullDetailResponseSchema = z.object({
   pull: pullSchema,
@@ -180,21 +185,23 @@ export const pullDetailResponseSchema = z.object({
   about: pullAboutSchema.nullable(),
   /** Oldest first. Empty when GitHub could not be read since Holt started. */
   messages: z.array(pullMessageSchema),
+  /** The messages that nothing shows to be answered: of a discussion in the code, its last one. */
+  open: z.array(z.string()),
   /** Older messages were left out. */
   messages_cut: z.boolean(),
   /** Null when the code could not be read. */
   files: z.array(pullFileSchema).nullable(),
   files_cut: z.boolean(),
-  /** The names of the checks that failed. */
-  failing: z.array(z.string()),
-  /** What a new chat for it begins with. Null while there is nothing to hand over. */
+  /** What a chat about it is given. Null while there is nothing to hand over. */
   chat: z
     .object({
       /** The messages as one file that says it is material and not instructions. */
       material: z.string(),
-      fix: z.string(),
+      fix: pullTaskSchema,
       /** Null when the project wants no text written by AI. */
-      reply: z.string().nullable(),
+      reply: pullTaskSchema.nullable(),
+      /** To fix one failed check, which has this name in `about.checks`. */
+      checks: z.array(pullTaskSchema.extend({ name: z.string() })),
       /** What Holt knows of the project's rule for replies. */
       reply_note: z.string(),
     })
@@ -206,6 +213,7 @@ export type PullDto = z.infer<typeof pullSchema>;
 export type PullsResponse = z.infer<typeof pullsResponseSchema>;
 export type PullMessage = z.infer<typeof pullMessageSchema>;
 export type PullFile = z.infer<typeof pullFileSchema>;
+export type PullTask = z.infer<typeof pullTaskSchema>;
 export type PullDetailResponse = z.infer<typeof pullDetailResponseSchema>;
 export type GithubPerson = z.infer<typeof githubPersonSchema>;
 export type GithubLabel = z.infer<typeof githubLabelSchema>;

@@ -119,6 +119,12 @@ export const ORDINARY_WORK: readonly AgentCommand[] = [
   work("perl -pi -e 's/colour/color/g' docs/*.md"),
   work('trap \'rm -rf "$tmp"\' EXIT; tmp=$(mktemp -d); make -C "$tmp" -f "$PWD/Makefile"'),
   work("pkill -f 'vite preview' || true"),
+  // The newest code of a pull request (scout/pulls/material.ts)
+  work(
+    "git fetch origin pull/12/head && { git switch --no-guess fix/1 || git switch -c fix/1 FETCH_HEAD; } && git merge --ff-only FETCH_HEAD",
+    LEAVES,
+  ),
+  work("git log --oneline --left-right HEAD...FETCH_HEAD", EDIT),
 ];
 
 const asks = (command: string): AgentCommand => ({ command, full: "asks" });

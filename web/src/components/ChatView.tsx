@@ -12,6 +12,7 @@ import {
   CHAT_PERMISSION_NAMES,
   chatPath,
   fullAccessProblem,
+  limitPermission,
   TERMINAL_CLOSE_SIGNED_OUT,
   type ApprovalDto,
   type ChatEvent,
@@ -77,6 +78,15 @@ export interface ChatLiveState {
   connection: ConnectionStatus | "connecting";
 }
 
+/** Something for the owner to send, from beside the chat or from another page. */
+export interface InsertedDraft {
+  id: number;
+  text: string;
+  file?: File | undefined;
+  /** What the chat has to be allowed for it. */
+  level?: "read" | "full" | undefined;
+}
+
 export interface ChatViewProps {
   /** `holt-` and eight hex digits; the socket is `/ws/chat/<id>`. */
   sessionId: string;
@@ -102,7 +112,7 @@ export interface ChatViewProps {
   /** A line shown above the conversation, such as what the session's mode means. */
   notice?: string | undefined;
   /** Appends a quoted snippet (e.g. from Changes) into the chat draft and focuses the composer. */
-  insertDraft?: { id: number; text: string } | null;
+  insertDraft?: InsertedDraft | null;
   /** The sign-in ended. */
   onUnauthorized?: () => void;
   /** Tests bring their own socket and timers. */
@@ -111,6 +121,9 @@ export interface ChatViewProps {
 }
 
 type Shown = ConnectionStatus | "connecting";
+
+/** The last whole message that was put in for the owner. Unchanged, the next one replaces it. */
+let lastTask = "";
 
 /** This close to the bottom, the conversation keeps following new messages. */
 const FOLLOW_PX = 80;
@@ -670,24 +683,16 @@ export function ChatView({
   }>({ text: "" });
   const setProblem = useCallback((text: string) => setProblemState({ text }), []);
   const [away, setAway] = useState(false);
+  /** What was put in with a level or a file: the level holds for what is sent with it. */
+  const [task, setTask] = useState<InsertedDraft | null>(null);
   const setDraft = useCallback(
     (value: string) => {
       setDraftState(value);
+      if (value.trim() === "") setTask(null);
       writeChatDraft(sessionId, value);
     },
     [sessionId],
   );
-  const lastInsertedId = useRef<number | null>(null);
-  useEffect(() => {
-    if (insertDraft === null || insertDraft.id === lastInsertedId.current) return;
-    lastInsertedId.current = insertDraft.id;
-    setDraftState((current) => {
-      const next = current.trim() === "" ? insertDraft.text : `${current}\n\n${insertDraft.text}`;
-      writeChatDraft(sessionId, next);
-      return next;
-    });
-    input.current?.focus();
-  }, [insertDraft, sessionId]);
   const connection = useRef<ChatConnection | undefined>(undefined);
   const lastSeq = useRef(0);
   const log = useRef<HTMLDivElement | null>(null);
@@ -703,10 +708,21 @@ export function ChatView({
   const canContinue = ended && session?.can_continue === true;
   const paused = session?.paused ?? null;
   const attachments = useAttachments({
-    sessionId,
+    // An ended chat takes no file yet: it gets it with the message that wakes it.
+    sessionId: canContinue ? undefined : sessionId,
     disabled: (!connected || ended) && !canContinue ? true : sending,
     onUnauthorized: unauthorized,
   });
+
+  const canAttach = (connected && !ended) || canContinue;
+  const { addFiles, remove, items: attached } = attachments;
+  useEffect(() => {
+    const file = task?.file;
+    if (file === undefined || !canAttach) return;
+    for (const { localId, name } of attached) if (name === file.name) remove(localId);
+    addFiles([file]);
+    setTask({ ...task!, file: undefined });
+  }, [task, canAttach, attached, addFiles, remove]);
 
   useEffect(() => {
     callbacks.current.onLiveState?.({ agent, connection: shown });
@@ -800,6 +816,7 @@ export function ChatView({
     setQueuedMessages([]);
     setQueueOpen(false);
     setDraftState(readChatDraft(sessionId));
+    setTask(null);
     setContinueChoice(null);
     setSwitchingTo(null);
     setProblem("");
@@ -831,6 +848,28 @@ export function ChatView({
     };
   }, [sessionId, wsPath, socketFactory, timers, receive]);
 
+  const lastInsertedId = useRef<number | null>(null);
+  // After the reading of the kept draft above, which would take the place of it.
+  useEffect(() => {
+    if (insertDraft === null || insertDraft.id === lastInsertedId.current) return;
+    lastInsertedId.current = insertDraft.id;
+    const isTask = insertDraft.level !== undefined;
+    const replaced = isTask ? lastTask : "";
+    if (isTask) {
+      lastTask = insertDraft.text;
+      setTask(insertDraft);
+    }
+    setDraftState((current) => {
+      const next =
+        current.trim() === "" || current === replaced
+          ? insertDraft.text
+          : `${current}\n\n${insertDraft.text}`;
+      writeChatDraft(sessionId, next);
+      return next;
+    });
+    input.current?.focus();
+  }, [insertDraft, sessionId]);
+
   const toLatest = useCallback((): void => {
     const element = log.current;
     if (element === null) return;
@@ -839,6 +878,14 @@ export function ChatView({
   }, []);
 
   const permission = livePermission?.permission ?? session?.permission;
+  // Work is not held back by Read only, and takes no more than that from what the owner chose.
+  const wanted =
+    task?.level === "read"
+      ? "read"
+      : task?.level === "full" && permission === "read" && session !== null
+        ? limitPermission("full", session)
+        : permission;
+  const changesLevel = wanted !== permission;
   // Before it is painted, so that streamed text never shows out of place first. An approval card
   // has more to say once the permission is known.
   useLayoutEffect(() => {
@@ -900,6 +947,8 @@ export function ChatView({
     !sending &&
     !tooBig &&
     !attachments.hasFailed &&
+    // What runs now keeps the level it was begun with.
+    !(changesLevel && working) &&
     (draft.trim() !== "" || attachments.items.length > 0);
 
   /**
@@ -924,6 +973,7 @@ export function ChatView({
       setContinueChoice(null);
       try {
         if (text !== "" || attachmentIds.length > 0) {
+          await applyLevel();
           await postChatMessage(sessionId, { text, attachment_ids: attachmentIds }, options);
           setDraft("");
           if (attachmentIds.length > 0) attachments.clear();
@@ -949,6 +999,11 @@ export function ChatView({
     }
   };
 
+  /** Before the message that needs it. When it fails, nothing is sent. */
+  const applyLevel = async (): Promise<void> => {
+    if (changesLevel && wanted !== undefined) await putChatPermission(sessionId, wanted);
+  };
+
   const send = (event?: FormEvent): void => {
     event?.preventDefault();
     const text = draft.trim();
@@ -957,7 +1012,7 @@ export function ChatView({
       if (text !== "" || attachments.items.length > 0) void continueWith(text);
       return;
     }
-    if (attachments.items.length === 0) {
+    if (attachments.items.length === 0 && !changesLevel) {
       if (text === "") return;
       if (connection.current?.send({ type: "user_message", text }) === true) {
         setDraft("");
@@ -982,6 +1037,7 @@ export function ChatView({
         return;
       }
       try {
+        await applyLevel();
         await postChatMessage(
           sessionId,
           { text, attachment_ids: uploaded.ids },
@@ -1030,6 +1086,7 @@ export function ChatView({
   // What is shown changes when the server says so, over the socket.
   const selectPermission = (level: ChatPermission): void => {
     setProblem("");
+    setTask(null);
     putChatPermission(sessionId, level).catch((failure: unknown) => {
       if (failure instanceof UnauthorizedError) return unauthorized();
       setProblem(
@@ -1175,6 +1232,14 @@ export function ChatView({
               {permission === "read" ? "; press Stop to end it now." : "."}
             </p>
           )}
+          {changesLevel && wanted !== undefined ? (
+            <p className="chat-pending" role="status">
+              {working
+                ? "The agent is still at work. Send this once it is done: it"
+                : "This message"}{" "}
+              switches the chat to {CHAT_PERMISSION_NAMES[wanted]}.
+            </p>
+          ) : null}
           {paused !== null && (ended || !sending) ? (
             <div className="pause-strip" role="status">
               <p>
@@ -1288,9 +1353,9 @@ export function ChatView({
                     onSelect={select}
                   />
                 ) : null}
-                {session === null || permission === undefined ? null : (
+                {session === null || wanted === undefined ? null : (
                   <PermissionPicker
-                    level={permission}
+                    level={wanted}
                     mode={session.mode}
                     fullProblem={fullAccessProblem(session)}
                     disabled={!connected || ended}

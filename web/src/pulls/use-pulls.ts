@@ -1,4 +1,4 @@
-import type { PullDto, PullsResponse } from "@holt/shared";
+import type { PullDto, PullsResponse, PullTurn } from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
 import { fetchPulls, UnauthorizedError } from "../api.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
@@ -43,6 +43,18 @@ export function usePulls(enabled: boolean, onUnauthorized: () => void): PullsSta
   }, [enabled, onUnauthorized, attempt]);
   const refresh = useCallback(() => setAttempt((value) => value + 1), []);
   return { data, failed, refresh };
+}
+
+/** The open ones as every list has them, what needs the owner first. */
+export const TURNS: readonly { turn: PullTurn; label: string }[] = [
+  { turn: "you", label: "Your turn" },
+  { turn: "unknown", label: "Not known" },
+  { turn: "maintainer", label: "Waiting for the maintainer" },
+];
+
+export function turnLabel({ state, turn }: Pick<PullDto, "state" | "turn">): string {
+  if (state !== "open") return state === "merged" ? "Merged" : "Closed";
+  return TURNS.find((known) => known.turn === turn)?.label ?? "Not known";
 }
 
 /** How many wait for the owner. None when the list may be old, as it may no longer be true. */

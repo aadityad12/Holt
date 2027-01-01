@@ -21,7 +21,10 @@ export function useFitInput(
   return useCallback(
     (element) => {
       input.current = element;
-      if (element === null || typeof ResizeObserver === "undefined") return undefined;
+      if (element === null) return undefined;
+      // It may come with text in it, which then does not change.
+      fit(element, max);
+      if (typeof ResizeObserver === "undefined") return undefined;
       let width = element.clientWidth;
       let frame = 0;
       const observer = new ResizeObserver(() => {

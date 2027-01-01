@@ -121,6 +121,25 @@ async function expectInert(page: Page, markers: string[]): Promise<void> {
   expect(await activeContent(page)).toEqual([]);
 }
 
+/** The views of a pull request, which are the same on its page and beside a chat. */
+async function expectInertPull(page: Page): Promise<void> {
+  await expectInert(page, [
+    "pull-title",
+    "pull-base",
+    "pull-head",
+    "label",
+    "pull-description",
+    "pull-comment",
+    "pull-line",
+    "pull-gone",
+  ]);
+  const tabs = page.getByRole("group", { name: "Pull request" });
+  await tabs.getByRole("button", { name: /^Checks/ }).click();
+  await expectInert(page, ["pull-check"]);
+  await tabs.getByRole("button", { name: /^Files changed/ }).click();
+  await expectInert(page, ["pull-path", "pull-code", "pull-line"]);
+}
+
 function expectQuiet(seen: Watch): void {
   expect(seen.violations).toEqual([]);
   expect(seen.errors).toEqual([]);
@@ -251,15 +270,7 @@ for (const width of [1280, 390]) {
     await expectInert(page, ["pull-title"]);
     await page.goto("/picks/pull/owner/repo/12");
     await expect(page.locator(".gh-thread").first()).toBeVisible();
-    await expectInert(page, [
-      "pull-title",
-      "pull-comment",
-      "pull-line",
-      "pull-gone",
-      "pull-path",
-      "pull-code",
-      "pull-check",
-    ]);
+    await expectInertPull(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     expectQuiet(seen);
   });
@@ -393,21 +404,7 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
     .getByRole("group", { name: "View" })
     .getByRole("button", { name: /^Issue/ })
     .click();
-  await expectInert(page, [
-    "pull-title",
-    "pull-base",
-    "pull-head",
-    "label",
-    "pull-description",
-    "pull-comment",
-    "pull-line",
-    "pull-gone",
-  ]);
-  const tabs = page.getByRole("group", { name: "Pull request" });
-  await tabs.getByRole("button", { name: /^Checks/ }).click();
-  await expectInert(page, ["pull-check"]);
-  await tabs.getByRole("button", { name: /^Files changed/ }).click();
-  await expectInert(page, ["pull-path", "pull-code", "pull-line"]);
+  await expectInertPull(page);
   await page.getByRole("button", { name: "Issue", exact: true }).first().click();
   await expectInert(page, ["issue-title", "label", "issue-text", "issue-comment"]);
   expect(

@@ -130,7 +130,7 @@ describe("the demo", () => {
     for (const [path, turn, state] of [
       ["lumenfield/tilecraft/401", "you", "changes"],
       ["otterpoint/tidecal/82", "maintainer", "waiting"],
-      ["saltmarsh-dev/ferry/131", "checks", "approved"],
+      ["saltmarsh-dev/ferry/131", "you", "approved"],
       ["lumenfield/tilecraft/377", null, "approved"],
     ]) {
       const detail = pullDetailResponseSchema.parse(
@@ -144,7 +144,7 @@ describe("the demo", () => {
       expect(about.labels.length).toBeGreaterThan(0);
       expect(about.checks.length).toBeGreaterThanOrEqual(5);
       expect(about.checks.length).toBeLessThanOrEqual(12);
-      expect(about.checks[0]?.state).toBe(turn === "checks" ? "failed" : "passed");
+      expect(about.checks[0]?.state).toBe(path === "saltmarsh-dev/ferry/131" ? "failed" : "passed");
       expect(about.changed_files).toBe(detail.files!.length);
       for (const pattern of [/- \[x\]/, /```\w+/, /<details>/, /@\w+/, /#\d+/]) {
         expect(about.description.body).toMatch(pattern);

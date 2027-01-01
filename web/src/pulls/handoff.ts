@@ -1,0 +1,69 @@
+/** What a pull request hands to a chat: words in the owner's name, which the owner still sends. */
+import { isActiveSessionStatus, type PullDto, type SessionDto } from "@holt/shared";
+import type { NavigateFunction } from "react-router-dom";
+import { fetchProjects, postProject } from "../api.js";
+
+export interface Handoff {
+  key: string;
+  number: number;
+  message: string;
+  /** What a new chat for it is called. */
+  title?: string | undefined;
+  /** What GitHub shows of it, which goes along as a file. */
+  material?: string | undefined;
+  /** What the chat has to be allowed for it: to look only, or to do the work. */
+  level?: "read" | "full" | undefined;
+}
+
+/** The one that led to a page, as the browser kept it. */
+export function handoffOf(value: unknown): Handoff | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { key, number, message, title, material, level } = value as Record<string, unknown>;
+  if (typeof key !== "string" || typeof number !== "number" || typeof message !== "string") {
+    return null;
+  }
+  return {
+    key,
+    number,
+    message,
+    title: typeof title === "string" ? title : undefined,
+    material: typeof material === "string" ? material : undefined,
+    level: level === "read" || level === "full" ? level : undefined,
+  };
+}
+
+export const fileOf = ({ number, material }: Handoff): File | undefined =>
+  material === undefined
+    ? undefined
+    : new File([material], `pull-request-${number}.txt`, { type: "text/plain" });
+
+/** Whether a message can be sent to a chat now. A helper works for its own chat only. */
+export function canGoOn(
+  session: Pick<
+    SessionDto,
+    "kind" | "parent_id" | "status" | "paused" | "can_continue" | "folder_busy"
+  >,
+): boolean {
+  return (
+    session.kind === "chat" &&
+    session.parent_id == null &&
+    session.folder_busy !== true &&
+    (session.paused != null ||
+      isActiveSessionStatus(session.status) ||
+      session.can_continue === true)
+  );
+}
+
+/** Opens a new chat with it, in the project of the pull request, which is added first if need be. */
+export async function startHandoff(
+  { repo }: Pick<PullDto, "repo">,
+  handoff: Handoff,
+  navigate: NavigateFunction,
+): Promise<void> {
+  const project =
+    (await fetchProjects()).find((known) => known.repo?.toLowerCase() === repo.toLowerCase()) ??
+    (await postProject({ repo }));
+  navigate(`/new?project=${encodeURIComponent(project.id)}`, {
+    state: { prefillMessage: handoff.message, pull: handoff },
+  });
+}

@@ -6,7 +6,8 @@ key = "lumenfield/tilecraft#401"
 title = "Serve tiles with a strong ETag"
 branch = "fix/strong-etag"
 chat = "Serve tiles with a strong ETag"
-committed = "1d 3h"
+opened = "1d 3h"
+committed = "3h"
 labels = [{ name = "bug", color = "d73a4a" }, { name = "http", color = "1d76db" }]
 reviewers = { hollis-wren = "changes", ines-calder = "commented" }
 passed = ["lint", "typecheck", "test (node 22)", "test (node 24)", "build", "coverage"]
@@ -72,6 +73,15 @@ at = "4h"
 path = "src/server/etag.ts"
 line = 9
 body = "I would leave it out: the hash alone is enough."
+
+[[pull.message]]
+by = "hollis-wren"
+role = "member"
+at = "5h"
+path = "tests/etag.test.ts"
+line = 16
+state = "resolved"
+body = "Please also check that the tag has quotes around it."
 
 [[pull.file]]
 path = "src/server/etag.ts"
@@ -153,7 +163,9 @@ title = "Stop the retry loop on a closed socket"
 chat = "Retry 503s with backoff"
 branch = "fix/closed-socket"
 committed = "9h"
-failing = ["test (windows)"]
+failing = [{ name = "test (windows)", said = """
+Failed step: Run tests
+tests/socket.test.ts:42 Expected the process to end within 2000 ms, and it was still running""" }]
 passed = ["lint", "typecheck", "test (linux)", "test (macos)", "build"]
 labels = [{ name = "bug", color = "d73a4a" }, { name = "transport", color = "0e8a16" }]
 reviewers = { tamsin-roe = "approved" }

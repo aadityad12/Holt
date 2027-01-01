@@ -32,13 +32,14 @@ import {
 } from "../api.js";
 import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
+import { canGoOn, fileOf, handoffOf, startHandoff, type Handoff } from "../pulls/handoff.js";
 import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
 import { BenchBar } from "../scout/BenchBar.js";
 import { parseLayout, togglePane, useKept, type Pane } from "../scout/layout.js";
 import { CHATS_PATH } from "../scout/ScoutSubtabs.js";
 import { shareStyle, Splitter } from "../scout/Splitter.js";
-import { ChatView, type ChatLiveState } from "./ChatView.js";
+import { ChatView, type ChatLiveState, type InsertedDraft } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, RailIcon } from "./icons.js";
 import { PublishSheet } from "./PublishSheet.js";
@@ -273,7 +274,14 @@ export function ChatPage({
     if (!workspace || !working) return undefined;
     return startVisibilityInterval(() => reloadChanges.current(), CHANGES_POLL_MS);
   }, [workspace, working]);
-  const [quotedDraft, setQuotedDraft] = useState<{ id: number; text: string } | null>(null);
+  const [quotedDraft, setQuotedDraft] = useState<InsertedDraft | null>(null);
+  // It holds once: not again after a reload, or on coming back.
+  useEffect(() => {
+    const handoff = handoffOf((navState as { handoff?: unknown } | null)?.handoff);
+    if (handoff === null) return;
+    quote(handoff.message, handoff);
+    navigate({ hash }, { replace: true, state: null });
+  }, [navState, hash, navigate]);
   const [loadError, setLoadError] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(
     () => typeof window.matchMedia === "function" && window.matchMedia(BRIEFING_BESIDE).matches,
@@ -520,8 +528,13 @@ export function ChatPage({
           providers: catalog.providers,
         };
 
-  const quote = (snippet: string) => {
-    setQuotedDraft((prev) => ({ id: (prev?.id ?? 0) + 1, text: snippet }));
+  const quote = (snippet: string, handoff?: Handoff) => {
+    setQuotedDraft((prev) => ({
+      id: (prev?.id ?? 0) + 1,
+      text: snippet,
+      file: handoff === undefined ? undefined : fileOf(handoff),
+      level: handoff?.level,
+    }));
     if (phone && changes.open && !bench) navigate(changes.to);
     if (narrow) setPane("chat");
     else if (bench && !layout.panes.chat) {
@@ -1019,6 +1032,12 @@ export function ChatPage({
               {...(narrow ? { view: pane, onView: setPane } : {})}
               onLayout={setLayout}
               onQuote={quote}
+              onHandoff={(about, handoff) =>
+                canGoOn(session)
+                  ? quote(handoff.message, handoff)
+                  : startHandoff(about, handoff, navigate)
+              }
+              onPullsChanged={onPullsChanged}
               onUnauthorized={onUnauthorized}
             />
           </Suspense>

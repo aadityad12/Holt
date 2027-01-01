@@ -36,7 +36,9 @@ export interface Talk {
   repo: string;
   /** Who opened it. */
   author: string | null;
-  /** Puts a message into the chat beside it. */
+  /** The messages that nothing shows to be answered. */
+  open?: ReadonlySet<string>;
+  /** Puts a message into a chat. */
   onQuote?: ((message: PullMessage) => void) | undefined;
   onGoTo?: ((place: Place) => void) | undefined;
 }
@@ -44,14 +46,20 @@ export interface Talk {
 /** Nothing to read: bots leave notes to themselves in HTML comments. */
 const isBlank = (body: string) => body.replace(/<!--[\s\S]*?(?:-->|$)/g, "").trim() === "";
 
+const THREADS = { open: null, unknown: null, resolved: "Resolved", outdated: "Outdated" };
+
 export function Comment({
   message,
-  talk: { repo, author, onQuote },
+  talk: { repo, author, open, onQuote },
+  first = false,
 }: {
   message: PullMessage;
   talk: Talk;
+  /** It began a discussion in the code, and says what became of that. */
+  first?: boolean;
 }) {
   const { by, who, role, body } = message;
+  const thread = first && message.code !== null ? THREADS[message.code.state] : null;
   return (
     <article className="gh-comment" data-who={who}>
       <header>
@@ -63,6 +71,12 @@ export function Comment({
         </p>
         {by !== null && by === author ? <span className="gh-tag">Author</span> : null}
         {role === null ? null : <span className="gh-tag">{ROLES[role]}</span>}
+        {thread === null ? null : <span className="gh-tag">{thread}</span>}
+        {open?.has(message.id) !== true ? null : (
+          <span className="gh-tag" data-open="true">
+            No answer yet
+          </span>
+        )}
         {onQuote === undefined || isBlank(body) ? null : (
           <button type="button" className="message-quote" onClick={() => onQuote(message)}>
             Ask about this
@@ -125,15 +139,14 @@ export function ThreadBox({
                 {place}
               </button>
             )}
-            {code.line === null ? <span className="gh-tag">Outdated</span> : null}
           </p>
           {lines.length === 0 ? null : (
             <CodeLines path={code.path} lines={lines} label="The lines it is about" />
           )}
         </>
       )}
-      {thread.map((message) => (
-        <Comment key={message.id} message={message} talk={talk} />
+      {thread.map((message, index) => (
+        <Comment key={message.id} message={message} talk={talk} first={index === 0} />
       ))}
     </div>
   );

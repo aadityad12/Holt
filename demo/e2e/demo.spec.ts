@@ -125,17 +125,17 @@ test("a pull request that waits leads from Scout to a chat for the reply", async
   await page.getByRole("link", { name: "Scout", exact: true }).click();
   await page.getByRole("link", { name: /^Pull requests/ }).click();
   await page.getByRole("link", { name: "Serve tiles with a strong ETag", exact: true }).click();
-  await page.getByRole("button", { name: "Draft a reply in a chat" }).click();
+  await page.getByRole("button", { name: "Draft a reply" }).click();
   await expect(page.getByRole("combobox", { name: "Project" })).toContainText("tilecraft");
   await expect(page.getByText("pull-request-401.txt")).toBeVisible();
   // It is the owner who sends it.
-  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(/draft a short reply/);
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(/one short reply/);
   await page.getByRole("button", { name: "Send" }).click();
   await page.getByRole("link", { name: "Pull request #401" }).click();
-  await expect(page.getByText("Chats about it:")).toBeVisible();
+  await expect(page.getByText("Goes on in Reply #401")).toBeVisible();
 
   await page.getByRole("button", { name: "Needs no answer" }).click();
-  await expect(page.getByText("The maintainer's turn")).toBeVisible();
+  await expect(page.getByText("Waiting for the maintainer")).toBeVisible();
   await expect(page.getByRole("button", { name: "Needs no answer" })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -167,8 +167,9 @@ test.describe("on a phone", () => {
     await expect(page).toHaveURL(/\/picks\/sent$/);
 
     await page.goto(`${demo.origin}/picks/pull/lumenfield/tilecraft/401`);
-    await page.getByRole("button", { name: "Work on it in a chat" }).tap();
-    await expect(page.getByText("pull-request-401.txt")).toBeVisible();
+    await page.getByRole("button", { name: "Work on it" }).tap();
+    // In the chat of the test before, which has sent such a file already.
+    await expect(page.locator("form").getByText("pull-request-401.txt")).toBeVisible();
     await expectFits(page);
 
     await page.goto(`${demo.origin}/usage/limits`);

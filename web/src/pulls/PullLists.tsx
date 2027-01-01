@@ -1,14 +1,46 @@
-/** The pull requests Scout follows, as lists: what is sent, what is done, and what needs the owner. */
+/** The pull requests Scout follows, as lists: what is sent, and what is done. */
 import type { PullDto, ScoutSummaryResponse } from "@holt/shared";
 import { useId, useState } from "react";
+import { Link } from "react-router-dom";
 import { ApiResponseError, postPull, UnauthorizedError } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 import { ScoutNotConnected } from "../components/ScoutNotConnected.js";
-import { NeedsYou, PullRow, SENT, turnLabel } from "./NeedsYou.js";
-import type { PullsState } from "./use-pulls.js";
+import { OPENED } from "../phone.js";
+import { relativeTime } from "../relative-time.js";
+import { pullPath, TURNS, turnLabel, type PullsState } from "./use-pulls.js";
 import "./pulls.css";
 
-export { NeedsYou, turnLabel };
+/** When it began to be the owner's turn, or when it ended. */
+function whenLabel(pull: PullDto): string | undefined {
+  if (pull.finished_at !== null) {
+    return `${turnLabel(pull)} ${relativeTime(pull.finished_at)}`;
+  }
+  return pull.since === null ? undefined : `Waiting since ${relativeTime(pull.since)}`;
+}
+
+function PullRow({ pull, inSent }: { pull: PullDto; inSent: boolean }) {
+  const when = whenLabel(pull);
+  return (
+    <article className="card session-row">
+      <div className="session-row-main">
+        <h3 className="feed-card-title">
+          <Link
+            to={pullPath(pull)}
+            className="session-row-link"
+            {...(inSent ? { state: OPENED } : {})}
+          >
+            {pull.title === "" ? pull.key : pull.title}
+          </Link>
+        </h3>
+        {pull.state === "open" ? <p className="pull-reason">{pull.reason}</p> : null}
+        <p className="item-row-meta">
+          <span className="meta-part">{pull.key}</span>
+          {when === undefined ? null : <span className="meta-part">{when}</span>}
+        </p>
+      </div>
+    </article>
+  );
+}
 
 function PullSection({
   label,
@@ -120,7 +152,7 @@ export function PullLists({
   }
   const sections =
     view === "sent"
-      ? SENT.map(({ turn, label }) => ({
+      ? TURNS.map(({ turn, label }) => ({
           label,
           pulls: data.pulls.filter((pull) => pull.state === "open" && pull.turn === turn),
         }))

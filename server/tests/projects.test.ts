@@ -1,6 +1,10 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionDto, StartGeneralChatRequest } from "@holt/shared";
+import {
+  startSessionRequestSchema,
+  type SessionDto,
+  type StartGeneralChatRequest,
+} from "@holt/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatModelRegistry } from "../src/chat/models.js";
 import { ChatService } from "../src/chat/service.js";
@@ -93,6 +97,23 @@ afterEach(() => {
 });
 
 describe("a chat in a project", () => {
+  it("is called what it was begun for, else by the first line of its message", async () => {
+    await withSessions(
+      async (s) => {
+        const b = boot(s);
+        const title = "Fix #12: Widget";
+        expect((await b.start(opening({ title }))).title).toBe(title);
+        expect((await b.start(opening({ message: "First line.\nSecond." }))).title).toBe(
+          "First line.",
+        );
+        for (const bad of ["  ", "x".repeat(200)]) {
+          expect(startSessionRequestSchema.safeParse(opening({ title: bad })).success).toBe(false);
+        }
+      },
+      { sessions: { max_sessions: 5 } },
+    );
+  });
+
   it("works in the main folder, and the next ones in copies of their own, also at once", async () => {
     await withSessions(
       async (s) => {
@@ -126,7 +147,19 @@ describe("a chat in a project", () => {
         }
         // The main folder is taken again once its chat has ended.
         await b.manager.stop(chats[0]!.id, OWNER);
-        expect(b.dirOf((await b.start(opening({ project_id }))).id)).toBe(dirs[0]);
+        const first = chats[0]!.id;
+        expect(b.manager.get(first)).not.toHaveProperty("folder_busy");
+        const next = await b.start(opening({ project_id }));
+        expect(b.dirOf(next.id)).toBe(dirs[0]);
+        // Which then keeps the ended one from going on, as that says.
+        expect(b.manager.get(first)).toMatchObject({ can_continue: true, folder_busy: true });
+        expect(await b.manager.continueChat(first, OWNER)).toMatchObject({
+          ok: false,
+          status: 409,
+        });
+        for (const { id } of [chats[1]!, next]) {
+          expect(b.manager.get(id)).not.toHaveProperty("folder_busy");
+        }
       },
       { sessions: { max_sessions: 5 } },
     );

@@ -410,7 +410,7 @@ export function demoPullReader(
             avatar: person(author).avatar,
             role: "contributor",
             reactions: pull.reactions,
-            at: clock.iso(pull.committed),
+            at: clock.iso(pull.opened ?? pull.committed),
             body: pull.description.trim(),
             cut: false,
             url,
@@ -427,7 +427,7 @@ export function demoPullReader(
             state,
           })),
           checks: [
-            ...pull.failing.map((name) => ({
+            ...pull.failing.map(({ name }) => ({
               name,
               state: "failed" as const,
               url: `${url}/checks`,
@@ -460,16 +460,23 @@ export function demoPullReader(
             at: clock.iso(message.at),
             body: message.body.trim(),
             cut: false,
-            url,
+            url: `${url}#${id}`,
             verdict: message.verdict ?? null,
             code:
               path === undefined
                 ? null
-                : { path, line: line ?? null, side: "new", hunk: "", thread: threads.get(place)! },
+                : {
+                    path,
+                    line: line ?? null,
+                    side: "new",
+                    hunk: "",
+                    thread: threads.get(place)!,
+                    state: message.state,
+                  },
           };
         }),
         messagesCut: false,
-        failing: pull.failing,
+        failed: pull.failing.map((check) => ({ ...check, url: `${url}/checks`, run: null })),
         running: 0,
         committedAt: clock.iso(pull.committed),
       };

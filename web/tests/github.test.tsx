@@ -36,7 +36,14 @@ const line = (id: string, thread: string): PullMessage =>
     id,
     kind: "line",
     body: `About ${id}`,
-    code: { path: "widget.js", line: 2, side: "new", hunk: "@@ -1 +1,2 @@\n a\n+b", thread },
+    code: {
+      path: "widget.js",
+      line: 2,
+      side: "new",
+      hunk: "@@ -1 +1,2 @@\n a\n+b",
+      thread,
+      state: "open",
+    },
   });
 const pull: PullDto = {
   key: "octo/widgets#12",
@@ -81,19 +88,26 @@ const detail = (over: Partial<PullDetailResponse> = {}): PullDetailResponse => (
     { path: "widget.js", old_path: null, added: 1, removed: 0, patch: "@@ -1 +1,2 @@\n a\n+b" },
   ],
   files_cut: false,
-  failing: [],
+  open: [],
   chat: null,
   ...over,
 });
 const show = (shown: PullDetailResponse | null, over: Partial<PullDto> = {}) => {
   const quote = vi.fn();
   const goTo = vi.fn();
+  const fix = vi.fn();
   render(
     <MemoryRouter>
-      <PullView pull={{ ...pull, ...over }} detail={shown} onQuote={quote} onGoTo={goTo} />
+      <PullView
+        pull={{ ...pull, ...over }}
+        detail={shown}
+        onQuote={quote}
+        onGoTo={goTo}
+        onFix={fix}
+      />
     </MemoryRouter>,
   );
-  return { quote, goTo };
+  return { quote, goTo, fix };
 };
 const tab = (name: RegExp) =>
   fireEvent.click(
@@ -112,6 +126,7 @@ describe("a pull request", () => {
           detail={detail({ messages: [note] })}
           onQuote={vi.fn()}
           onGoTo={vi.fn()}
+          onFix={vi.fn()}
         />
       </MemoryRouter>,
     );
@@ -164,6 +179,38 @@ describe("a pull request", () => {
     ]);
     tab(/^Files changed/);
     expect(screen.getByRole("list", { name: "Changed files" })).toBeTruthy();
+  });
+
+  it("offers to fix a check that failed, where there is something to hand over", () => {
+    const task = { name: "test (windows)", title: "Fix #12: test (windows)", message: "Fix it." };
+    const chat = { material: "", fix: task, reply: null, reply_note: "", checks: [task] };
+    const { fix } = show(detail({ chat }));
+    tab(/^Checks/);
+    const [failed, passed] = screen.getAllByRole("listitem") as [HTMLElement, HTMLElement];
+    expect(within(passed).queryByRole("button")).toBeNull();
+    fireEvent.click(within(failed).getByRole("button", { name: "Fix this check" }));
+    expect(fix).toHaveBeenCalledWith(task);
+  });
+
+  it("marks what has no answer yet, and what became of a discussion in the code", () => {
+    const done = line("done", "done");
+    const messages = [
+      message({ id: "asked" }),
+      { ...done, code: { ...done.code!, state: "resolved" as const } },
+      line("one", "one"),
+      line("two", "one"),
+    ];
+    show(detail({ messages, open: ["asked", "two"] }));
+    const marks = [...document.querySelectorAll(".gh-comment")].map((comment) =>
+      [...comment.querySelectorAll(".gh-tag")].map((tag) => tag.textContent!.trim()),
+    );
+    expect(marks.map((some) => some.filter((mark) => mark !== "Member"))).toEqual([
+      ["Author"],
+      ["No answer yet"],
+      ["Resolved"],
+      [],
+      ["No answer yet"],
+    ]);
   });
 
   it("does not call checks passed when none has", () => {

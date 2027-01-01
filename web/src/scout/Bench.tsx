@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import type { useChanges } from "../changes/Changes.js";
 import { CodePane } from "./CodePane.js";
 import type { Place } from "../github/Conversation.js";
+import type { Handoff } from "../pulls/handoff.js";
 import { ContextPane, type ContextTab } from "./ContextPane.js";
 import { keepIssue, keptIssue, type BenchLayout, type Pane } from "./layout.js";
 import { repoOfSession } from "./repos.js";
@@ -29,6 +30,8 @@ export default function Bench({
   onView,
   onLayout,
   onQuote,
+  onHandoff,
+  onPullsChanged,
   onUnauthorized,
 }: {
   session: SessionDto;
@@ -44,6 +47,8 @@ export default function Bench({
   onView?: (view: Pane) => void;
   onLayout: (layout: BenchLayout) => void;
   onQuote: (text: string) => void;
+  onHandoff: (pull: PullDto, handoff: Handoff) => Promise<void> | void;
+  onPullsChanged?: (() => void) | undefined;
   onUnauthorized: () => void;
 }) {
   const suggested = useMemo(() => pathsOfBriefing(item), [item]);
@@ -115,6 +120,8 @@ export default function Bench({
               else if (!code) onLayout({ ...layout, panes: { ...layout.panes, code: true } });
             }}
             onQuote={onQuote}
+            onHandoff={onHandoff}
+            onPullsChanged={onPullsChanged}
             onUnauthorized={onUnauthorized}
           />
         </div>
