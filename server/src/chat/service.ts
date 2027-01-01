@@ -664,7 +664,7 @@ export class ChatService implements ChatBackend {
       return;
     }
     this.record(live, { type: "note", text: opening.label });
-    this.send(live, prompt, opening.attachments);
+    this.send(live, prompt, opening.attachments, true);
   }
 
   async stop(id: string): Promise<void> {
@@ -1462,7 +1462,7 @@ export class ChatService implements ChatBackend {
   }
 
   /**
-   * What goes before the next message, with the note that keeps it: the owner's notes, when the
+   * What goes with the next message, with the note that keeps it: the owner's notes, when the
    * agent does not have them as they are now, and the record of what it has not seen of the chat.
    */
   private contextFor(live: Live): Given | undefined {
@@ -1515,15 +1515,23 @@ export class ChatService implements ChatBackend {
     });
   }
 
-  private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {
+  /** `ours`: Holt wrote `text`, not the owner. */
+  private send(
+    live: Live,
+    text: string,
+    attachments?: readonly StoredAttachmentRecord[],
+    ours = false,
+  ): boolean {
     this.setWorking(live, true);
     live.state = "working";
     live.stopRequested = false;
     const files = attachments ?? [];
-    // A command takes all that follows as its arguments: what an agent is to know of the chat
-    // waits for the next message.
+    // A command takes all that follows as its arguments. What an agent is to know of the chat
+    // waits for the message after one of the owner's. Behind Holt's own, which opens a piece of
+    // work, it goes along: most of that work is done in this turn.
     const command = files.length === 0 && COMMAND_RE.test(text);
-    const context = command ? undefined : this.contextFor(live);
+    const waits = command && !ours;
+    const context = waits ? undefined : this.contextFor(live);
     const waiting = this.options.peers?.().waiting(live.id);
     const before = [
       context?.given.text,
@@ -1533,12 +1541,12 @@ export class ChatService implements ChatBackend {
     const images = files.filter((att) => att.kind === "image").map((att) => att.stored_path);
     const sent = live.proc.write({
       type: "user_message",
-      text: (command ? [text, waiting?.text] : [...before, text]).filter(Boolean).join("\n\n"),
+      text: (command ? [text, ...before] : [...before, text]).filter(Boolean).join("\n\n"),
       ...(images.length > 0 ? { images } : {}),
     });
     if (sent) {
       waiting?.given();
-      if (!command) live.handoff = null;
+      if (!waits) live.handoff = null;
       if (context !== undefined) this.record(live, context);
     }
     this.broadcastStatus(live);

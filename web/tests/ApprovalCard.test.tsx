@@ -68,6 +68,16 @@ describe("ApprovalCard", () => {
     expect(container.querySelector(`#approval-${ID}`)).not.toBeNull();
   });
 
+  it.each([
+    ["2026-12-17T23:50:00.000Z", "23 h left"],
+    ["2026-12-17T00:30:00.000Z", "30 min left"],
+    ["2026-12-17T00:00:20.000Z", "20 s left"],
+  ])("says how long it waits for an answer, until %s", (expires_at, left) => {
+    vi.useFakeTimers({ now: new Date("2026-12-17T00:00:00.000Z") });
+    render(<ApprovalCard approval={approval({ expires_at })} onUpdate={vi.fn()} />);
+    expect(screen.getByText(left)).toBeTruthy();
+  });
+
   it("shows a file edit as its path and a coloured diff, a </pre> in it staying text", () => {
     const diff = "--- a.txt\n+++ a.txt\n@@\n-old </pre><script>1</script>\n+new";
     const { container } = render(

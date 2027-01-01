@@ -119,6 +119,21 @@ describe("the Context page", () => {
     ]);
   });
 
+  it("asks before a link leaves a note that is not saved", async () => {
+    serve([TILES, "Keys are z/x/y."]);
+    const asks = vi.fn(() => false);
+    vi.stubGlobal("confirm", asks);
+    page();
+    const link = await screen.findByRole("link", { name: "Tilecraft" });
+    type(await field("Tilecraft"), "Keys are x/y/z.");
+    expect(fireEvent.click(link)).toBe(false);
+    expect(asks).toHaveBeenCalledOnce();
+    expect((await field("Tilecraft")).value).toBe("Keys are x/y/z.");
+    press("Cancel");
+    fireEvent.click(link);
+    expect(asks).toHaveBeenCalledOnce();
+  });
+
   it("keeps what was typed when the note changed elsewhere, and shows what is there", async () => {
     const holt = serve(["work", "Old."]);
     page();
