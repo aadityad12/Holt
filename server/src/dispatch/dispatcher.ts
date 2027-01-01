@@ -16,7 +16,8 @@ import { isJsonObject, validateAction, type ActInputs } from "./validate.js";
 export const DISPATCH_TIMEOUT_MS = 15_000;
 
 export const BUSY_ERROR = "an action is already running for this item";
-export const NO_CREDENTIAL_ERROR = "the github-dispatch credential is not configured";
+export const NO_CREDENTIAL_ERROR =
+  "Nothing was sent: Holt has no GitHub token to start Scout's actions with. Put one in /etc/holt/credentials/github-dispatch on the server and restart Holt.";
 export const NO_AUDIT_ERROR = "the audit log could not be written, so nothing was sent";
 export const UNCONFIRMED_ERROR = "GitHub did not confirm the request; check GitHub";
 

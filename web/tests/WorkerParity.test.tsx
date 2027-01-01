@@ -125,19 +125,10 @@ describe("worker parity screens", () => {
     expect(screen.queryByText("API request failed with status 400")).toBeNull();
   });
 
-  it("approves while the description is missing its disclosure sentence", async () => {
-    const onSend = vi.fn(async () => ({ ok: true as const }));
-    renderComposer(prItem(), { onSend });
-    fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
-      target: { value: "The description without it." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-    await waitFor(() =>
-      expect(onSend).toHaveBeenCalledWith(
-        expect.objectContaining({ action: "approve", key: "o/r#1" }),
-        expect.anything(),
-      ),
-    );
+  it("has one button to send a pick, and none that only marks it", () => {
+    renderComposer(prItem());
+    expect(screen.getByRole("button", { name: "Submit PR" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
   it("hides submit for a pair project, a forbidden project, a finished follow-up, and a requested prepare", () => {
@@ -266,12 +257,9 @@ describe("worker parity screens", () => {
     expect(screen.getByRole("button", { name: "Take it to a work session" })).toBeTruthy();
   });
 
-  it("approves and prepares, and disables every button while a send is pending", () => {
+  it("prepares, and disables every button while a send is pending", () => {
     const { unmount } = renderComposer(prItem(), { pending: true });
     expect((screen.getByRole("button", { name: "Submit PR" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
-    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
     unmount();

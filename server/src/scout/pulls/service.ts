@@ -251,6 +251,7 @@ export class PullFollower {
       files: files?.files ?? null,
       files_cut: files?.cut ?? false,
       followed: true,
+      commit: reading?.head.sha ?? null,
       chat:
         reading === undefined || row.state !== "open"
           ? null
@@ -319,6 +320,7 @@ export class PullFollower {
       files: files?.files ?? null,
       files_cut: files?.cut ?? false,
       followed: false,
+      commit: reading.head.sha,
       chat: null,
     };
   }

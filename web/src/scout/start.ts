@@ -7,14 +7,24 @@ import {
   type SessionMode,
   type SessionsResponse,
 } from "@holt/shared";
-import { ApiResponseError, fetchSessions, postSession, UnauthorizedError } from "../api.js";
+import {
+  ApiResponseError,
+  fetchIssue,
+  fetchSessions,
+  postSession,
+  UnauthorizedError,
+} from "../api.js";
 import { activeSessionForKey, pickChatProvider, sessionWorkPath } from "../pick-helpers.js";
 import { refusedAvailability } from "../use-availability.js";
 
-/** A repository on GitHub, and the issue in it when the text names one. */
+/** A repository on GitHub, and what in it the text names, if anything. */
 export interface Target {
   repo: string;
-  issue: string | null;
+  about: {
+    key: string;
+    /** Issues and pull requests count together, so a number alone does not say which it is. */
+    kind: "issue" | "pull" | "unknown";
+  } | null;
 }
 
 /** What a link, `owner/repo` or `owner/repo#12` names; null for all other text. */
@@ -27,18 +37,31 @@ export function targetOf(text: string): Target | null {
   if (link !== null) {
     const repo = link[1]!.replace(/\.git$/i, "");
     if (!isProjectRepo(repo)) return null;
-    return { repo, issue: link[3] === undefined ? null : `${repo}#${link[3]}` };
+    if (link[3] === undefined) return { repo, about: null };
+    const kind = link[2]!.toLowerCase() === "pull" ? "pull" : "issue";
+    return { repo, about: { key: `${repo}#${link[3]}`, kind } };
   }
   const ssh = /^(?:ssh:\/\/)?git@github\.com[:/](\S+?)(?:\.git)?$/i.exec(typed);
   const name = ssh?.[1] ?? typed;
   const key = pullKeyParts(name);
-  if (key !== undefined) return { repo: key.repo, issue: name };
-  return isProjectRepo(name) ? { repo: name, issue: null } : null;
+  if (key !== undefined) return { repo: key.repo, about: { key: name, kind: "unknown" } };
+  return isProjectRepo(name) ? { repo: name, about: null } : null;
 }
 
 /** The message a chat about an issue begins with. The owner reads and sends it. */
 export function issueMessage(key: string): string {
   return `Read ${key} (https://github.com/${key.replace("#", "/issues/")}) and the code it is about. Tell me what causes it and how you would fix it before you change anything.`;
+}
+
+/** What a number is, asked of GitHub. Null when it could not be found out. */
+export async function kindOf(key: string): Promise<"issue" | "pull" | null> {
+  try {
+    return (await fetchIssue(key)).is_pull ? "pull" : "issue";
+  } catch (error) {
+    const known = error instanceof ApiResponseError && error.status !== 404;
+    if (known && !(error instanceof UnauthorizedError)) return null;
+    throw error;
+  }
 }
 
 export type StartOutcome =

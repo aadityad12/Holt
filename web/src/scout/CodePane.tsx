@@ -163,6 +163,7 @@ export function CodePane({
   sessionId,
   changes,
   working,
+  rests,
   suggested,
   goTo,
   tree: treeKept,
@@ -176,6 +177,8 @@ export function CodePane({
   changes: ReturnType<typeof useChanges>;
   /** The agent may be writing files. */
   working: boolean;
+  /** The chat has ended or waits for the owner. Null while that is not known. */
+  rests: boolean | null;
   /** Paths that the briefing names. */
   suggested: readonly string[];
   /** A place to show, asked for from beside the code. */
@@ -202,7 +205,7 @@ export function CodePane({
   }, [sessionId, paths, active]);
   useEffect(() => () => leaveFiles(sessionId), [sessionId]);
 
-  const begun = useRef(active !== null);
+  const begun = useRef(active !== null && openFilesOf(sessionId).chosen);
   const { files } = changes;
   // A file that is new in the changes is new in the tree too.
   const known = files?.map(({ path, status }) => `${status}${path}`).join("\n") ?? "";
@@ -235,6 +238,7 @@ export function CodePane({
   const tree = compact ? browsing || nothing : treeKept;
   const open = useCallback(
     (path: string) => {
+      openFilesOf(sessionId).chosen = true;
       setOpenFiles((current) => ({
         paths: current.paths.includes(path) ? current.paths : [...current.paths, path],
         active: path,
@@ -242,7 +246,7 @@ export function CodePane({
       setBrowsing(false);
       if (reviewing) navigate(to, { replace: true });
     },
-    [reviewing, to, navigate],
+    [sessionId, reviewing, to, navigate],
   );
   const opener = useRef(open);
   opener.current = open;
@@ -266,14 +270,20 @@ export function CodePane({
     });
   };
 
-  // The first file that was changed is what one wants to see, once.
+  // Once: all that was changed when the agent is done, and while it works the file it is at.
   useEffect(() => {
-    if (begun.current || files === null) return;
+    if (reviewing) begun.current = true;
+    if (begun.current || files === null || files.length === 0 || rests === null || !visible) return;
+    if (rests) {
+      begun.current = true;
+      navigate(to, { replace: true });
+      return;
+    }
     const first = files.find(({ status, binary }) => status !== "D" && !binary);
     if (first === undefined) return;
     begun.current = true;
     setOpenFiles({ paths: [first.path], active: first.path });
-  }, [files]);
+  }, [files, rests, reviewing, visible, to, navigate]);
 
   const there = suggested.filter((path) => list?.paths.includes(path));
   const shown = reviewing ? null : active;

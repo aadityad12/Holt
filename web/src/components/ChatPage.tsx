@@ -36,7 +36,16 @@ import { canGoOn, fileOf, handoffOf, startHandoff, type Handoff } from "../pulls
 import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
 import { BenchBar } from "../scout/BenchBar.js";
-import { parseLayout, togglePane, useKept, type Pane } from "../scout/layout.js";
+import {
+  keepIssue,
+  keptIssue,
+  parseLayout,
+  shownPanes,
+  togglePane,
+  useKept,
+  type BenchLayout,
+  type Pane,
+} from "../scout/layout.js";
 import { CHATS_PATH } from "../scout/ScoutSubtabs.js";
 import { shareStyle, Splitter } from "../scout/Splitter.js";
 import { ChatView, type ChatLiveState, type InsertedDraft } from "./ChatView.js";
@@ -236,7 +245,25 @@ export function ChatPage({
   });
   // Before the session is known too, so that the conversation does not jump.
   const bench = workspace && (session === null || hasClone);
-  const [layout, setLayout] = useKept("holt:scout:bench", parseLayout);
+  const [kept, setKept] = useKept("holt:scout:bench", parseLayout);
+  /** The issue or pull request the owner named for a chat that did not begin with one. */
+  const [named, setNamed] = useState(() => keptIssue(sessionId));
+  const [issueAsked, setIssueAsked] = useState(false);
+  const review = session?.review ?? null;
+  // Then only the question which issue it is about would stand there.
+  const bare =
+    session !== null &&
+    session.key === null &&
+    session.slug === null &&
+    review === null &&
+    named === null &&
+    (relatedPull ?? pull) === undefined;
+  const layout = { ...kept, panes: shownPanes(kept.panes, bare, issueAsked) };
+  const setLayout = (next: BenchLayout) => {
+    if (!bare) return setKept(next);
+    setIssueAsked(next.panes.issue);
+    setKept({ ...next, panes: { ...next.panes, issue: kept.panes.issue } });
+  };
   const [askedFor] = useState(() =>
     (navState as { context?: unknown } | null)?.context === "pull" ? ("pull" as const) : null,
   );
@@ -396,6 +423,13 @@ export function ChatPage({
   const active = session !== null && isActiveSessionStatus(session.status);
   // A paused chat may have ended to free its memory: Stop gives up what waits in it.
   const canStop = active || session?.paused != null;
+  // A review is of changes that are there from the start.
+  const rests =
+    session === null || review !== null || !active || session.paused != null
+      ? true
+      : liveState.agent === "starting"
+        ? null
+        : !working;
   const work = session?.work ?? [];
   const hasWork = work.length > 0;
   const hadWork = useRef(false);
@@ -493,7 +527,7 @@ export function ChatPage({
   const canPublish =
     itemKey !== null ||
     pull?.state === "open" ||
-    (session?.project?.repo != null && pull === undefined);
+    (session?.project?.repo != null && pull === undefined && review === null);
   const title = session?.title ?? pickTitle ?? itemKey ?? "Chat";
   const confirmFiles = cleanupError === "confirm deletion of the files in this chat's workspace";
 
@@ -629,7 +663,7 @@ export function ChatPage({
                 aria-pressed={layout.panes[id]}
                 onClick={() => setLayout({ ...layout, panes: togglePane(layout.panes, id) })}
               >
-                {label}
+                {id === "issue" && review !== null ? "Pull request" : label}
               </button>
             ))}
           </div>
@@ -1026,11 +1060,19 @@ export function ChatPage({
               item={item}
               pull={relatedPull ?? pull}
               first={askedFor}
+              named={named}
+              bare={bare}
               changes={changes}
               working={working}
+              rests={rests}
               layout={layout}
               {...(narrow ? { view: pane, onView: setPane } : {})}
               onLayout={setLayout}
+              onNamed={(key) => {
+                keepIssue(sessionId, key);
+                setNamed(key);
+                setKept({ ...kept, panes: { ...layout.panes, issue: true } });
+              }}
               onQuote={quote}
               onHandoff={(about, handoff) =>
                 canGoOn(session)
@@ -1070,6 +1112,7 @@ export function ChatPage({
           changed={changes.files?.length ?? 0}
           asks={kind === "warn" && liveState.agent === "waiting"}
           replied={replied}
+          review={review !== null}
           onView={setPane}
         />
       ) : null}

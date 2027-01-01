@@ -215,14 +215,20 @@ for (const width of [1280, 390]) {
       mock.finish();
       await expect(diff.getByText("3", { exact: true })).toBeVisible();
       await expect(file.getByText("Read", { exact: true })).toHaveCount(0);
-      await page.getByRole("combobox", { name: "Compare changes" }).selectOption("uncommitted");
+      await more(page, "Only what is not committed yet");
       await expect(page.getByText("No changed files.")).toBeVisible();
       mock.removeClone();
-      await page.getByRole("button", { name: "Refresh" }).click();
+      await more(page, "Refresh");
       await expect(page.getByRole("alert")).toHaveText("The clone is gone.");
       expect(violations).toEqual([]);
     });
   }
+}
+
+/** Presses one of those that the toolbar keeps in its menu. */
+async function more(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "More for these changes" }).click();
+  await page.getByRole("button", { name, exact: true }).click();
 }
 
 const CPP = [
@@ -341,7 +347,7 @@ test("reads many files with little clicking and few requests at once", async ({ 
   await expect(open).toHaveCount(0);
   expect(seen.asked).toEqual([]);
 
-  await page.getByRole("button", { name: "Expand all" }).click();
+  await more(page, "Expand all");
   await expect(open).toHaveCount(30);
   await expect(page.getByRole("region", { name: "Diff" }).first()).toBeVisible();
   await page.waitForTimeout(800);
@@ -375,12 +381,12 @@ test("reads many files with little clicking and few requests at once", async ({ 
 
   // Refreshing keeps the place and the open files.
   const before = await scroller.evaluate((element) => element.scrollTop);
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  await more(page, "Refresh");
+  await expect(scroller).toHaveAttribute("aria-busy", "false");
   await expect(open).toHaveCount(30);
   expect(await scroller.evaluate((element) => element.scrollTop)).toBe(before);
 
-  await page.getByRole("button", { name: "Collapse all" }).click();
+  await more(page, "Collapse all");
   await expect(open).toHaveCount(0);
   await page.getByRole("button", { name: "Next file" }).click();
   await expect(open).toHaveCount(1);

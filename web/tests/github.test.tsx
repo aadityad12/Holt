@@ -89,6 +89,8 @@ const detail = (over: Partial<PullDetailResponse> = {}): PullDetailResponse => (
   ],
   files_cut: false,
   open: [],
+  followed: true,
+  commit: "a".repeat(40),
   chat: null,
   ...over,
 });
@@ -233,6 +235,7 @@ describe("a pull request", () => {
 describe("an issue", () => {
   const issue: IssueResponse = {
     key: "octo/widgets#3",
+    is_pull: false,
     url: "https://github.com/octo/widgets/issues/3",
     title: "It crashes",
     state: "closed",

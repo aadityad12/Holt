@@ -1,9 +1,10 @@
 /**
- * One followed pull request, on its page and beside a chat: what is asked of the owner, what can
- * be done about it, and what GitHub shows. Holt sends nothing to GitHub from here.
+ * One pull request, on its page and beside a chat: what GitHub shows, and for one that is followed
+ * what is asked of the owner and what can be done about it. Holt sends nothing to GitHub from here.
  */
 import type { PullDetailResponse, PullDto, PullMessage, PullTask } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   fetchPull,
@@ -17,7 +18,7 @@ import { PullView } from "../github/PullView.js";
 import { quoteOf } from "../github/quote.js";
 import { relativeTime } from "../relative-time.js";
 import { useReading } from "../use-reading.js";
-import type { Handoff } from "./handoff.js";
+import { reviewHandoff, startHandoff, type Handoff } from "./handoff.js";
 import { turnLabel } from "./use-pulls.js";
 import "./pulls.css";
 
@@ -25,6 +26,7 @@ export function Pull({
   pullKey,
   known,
   page = false,
+  reviewed,
   onHandoff,
   onGoTo,
   onChanged,
@@ -37,6 +39,8 @@ export function Pull({
   known?: PullDto | undefined;
   /** It is a page, and its title the heading of it. */
   page?: boolean;
+  /** The commit that the chat beside it reviews. */
+  reviewed?: string | undefined;
   /** Puts something into a chat. */
   onHandoff: (pull: PullDto, handoff: Handoff) => Promise<void> | void;
   onGoTo?: ((place: Place) => void) | undefined;
@@ -47,6 +51,7 @@ export function Pull({
   /** Below the buttons: where their chat is. */
   children?: ReactNode;
 }) {
+  const navigate = useNavigate();
   const changed = useRef(onChanged);
   changed.current = onChanged;
   const read = useCallback(
@@ -97,7 +102,15 @@ export function Pull({
       async () => onHandoff(pull, { key: pull.key, number: pull.number, ...handoff }),
       "The chat could not be prepared.",
     );
+  const followed = detail?.followed ?? known !== undefined;
   const chat = detail?.chat ?? null;
+  const canReview = detail !== null && pull.state === "open" && detail.commit !== reviewed;
+  const review = () =>
+    run(
+      "Reading the pull request and preparing the project. The first time, Holt clones it, which can take some minutes.",
+      async () => startHandoff(pull, await reviewHandoff(pull.key), navigate),
+      "The chat could not be prepared.",
+    );
   const give = (task: PullTask, level: "read" | "full") =>
     hand({ ...task, level, material: chat?.material });
   const ask = (message: PullMessage) =>
@@ -115,15 +128,20 @@ export function Pull({
       onGoTo={onGoTo}
       onFix={(task) => give(task, "full")}
     >
-      <div className="pull-turn" data-turn={pull.state === "open" ? pull.turn : pull.state}>
-        <strong>{turnLabel(pull)}</strong>
-        {pull.state === "open" ? <p>{pull.reason}</p> : null}
-        {pull.problem === null || pull.problem === pull.reason ? null : (
-          <p>The last check did not work: {pull.problem}</p>
-        )}
-      </div>
+      {!followed ? null : (
+        <div className="pull-turn" data-turn={pull.state === "open" ? pull.turn : pull.state}>
+          <strong>{turnLabel(pull)}</strong>
+          {pull.state === "open" ? <p>{pull.reason}</p> : null}
+          {pull.problem === null || pull.problem === pull.reason ? null : (
+            <p>The last check did not work: {pull.problem}</p>
+          )}
+        </div>
+      )}
+      {canReview && reviewed !== undefined ? (
+        <p className="pull-chat">It has new commits since this review began.</p>
+      ) : null}
       {error === "" ? null : <LoadError message={`This may be old. ${error}`} onRetry={again} />}
-      {chat === null && !pull.can_settle ? null : (
+      {chat === null && !pull.can_settle && !canReview ? null : (
         <div className="pull-actions">
           {chat === null ? null : (
             <button
@@ -145,6 +163,11 @@ export function Pull({
               Draft a reply
             </button>
           )}
+          {canReview ? (
+            <button type="button" className="btn-secondary" disabled={busy !== ""} onClick={review}>
+              {reviewed === undefined ? "Review it" : "Review the newest code"}
+            </button>
+          ) : null}
           {pull.can_settle && pull.checked_at !== null ? (
             <button
               type="button"
@@ -176,7 +199,7 @@ export function Pull({
       )}
       <p className="pull-checked">
         {pull.checked_at === null ? "Not checked yet" : `Checked ${relativeTime(pull.checked_at)}`}
-        {pull.state !== "open" ? null : (
+        {pull.state !== "open" || !followed ? null : (
           <button
             type="button"
             disabled={busy !== ""}
@@ -194,23 +217,25 @@ export function Pull({
             Check now
           </button>
         )}
-        <button
-          type="button"
-          disabled={busy !== ""}
-          onClick={() =>
-            run(
-              "Taking it off…",
-              async () => {
-                await postPullUnfollow(pull.key);
-                changed.current?.();
-                if (here.current) onUnfollowed?.();
-              },
-              "It could not be taken off the list.",
-            )
-          }
-        >
-          Stop following
-        </button>
+        {!followed ? null : (
+          <button
+            type="button"
+            disabled={busy !== ""}
+            onClick={() =>
+              run(
+                "Taking it off…",
+                async () => {
+                  await postPullUnfollow(pull.key);
+                  changed.current?.();
+                  if (here.current) onUnfollowed?.();
+                },
+                "It could not be taken off the list.",
+              )
+            }
+          >
+            Stop following
+          </button>
+        )}
       </p>
     </PullView>
   );

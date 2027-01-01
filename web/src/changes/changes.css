@@ -75,23 +75,59 @@
 }
 
 .changes-toolbar select {
-  width: 9.5rem;
+  flex: 0 1 18rem;
+  min-width: 0;
+}
+
+.changes-toolbar button {
+  flex: none;
 }
 
 .changes-panel button:hover:not(:disabled) {
   background: var(--surface-alt);
 }
 
-/* How to move through the list, at the right and without edges: used now and then. */
+/* How to move through the list, at the right and without edges. */
 .changes-steps {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   margin-inline-start: auto;
 }
 
 .changes-steps button {
   padding-inline: 0.5rem;
   border-color: transparent;
+}
+
+/* The toolbar is what it opens from, so that it fits a narrow one too. */
+.changes-menu > div {
+  position: absolute;
+  top: 100%;
+  right: 0.5rem;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.changes-menu > div button {
+  text-align: start;
+}
+
+.changes-menu > div button[aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.changes-menu hr {
+  width: 100%;
+  margin: 0.25rem 0;
+  border: 0;
+  border-top: 1px solid var(--line);
 }
 
 .changes-panel button:not(:disabled),
@@ -131,8 +167,13 @@
 }
 
 .changes-toolbar {
-  flex-wrap: wrap;
-  row-gap: 0.4rem;
+  position: relative;
+  flex: none;
+}
+
+.changes-scope {
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-sm);
 }
 
 .changes-summary {
@@ -291,8 +332,8 @@ details[open] > .changes-file-row {
 @media (max-width: 640px) {
   .changes-header {
     display: grid;
-    grid-template-areas: "back title compare" "back summary compare";
-    grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+    grid-template-areas: "back title" "back summary";
+    grid-template-columns: 2.75rem minmax(0, 1fr);
     align-content: center;
     gap: 0 0.25rem;
     padding: 0.375rem 0.75rem 0.375rem 0.25rem;
@@ -336,22 +377,17 @@ details[open] > .changes-file-row {
     font-size: 1rem;
   }
 
-  .changes-header select {
-    grid-area: compare;
-    align-self: center;
-    max-width: 9rem;
-    font-size: 1rem;
-  }
-
   .changes-toolbar {
-    flex-wrap: nowrap;
+    gap: 0.5rem;
     padding: 0.25rem 0.75rem;
     border-block: 1px solid var(--line);
     border-bottom: 0;
   }
 
-  .changes-steps {
-    flex-wrap: nowrap;
+  /* The toolbar is at the bottom. */
+  .changes-menu > div {
+    top: auto;
+    bottom: 100%;
   }
 
   .changes-file-row {

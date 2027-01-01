@@ -6,7 +6,7 @@ import { CodePane } from "./CodePane.js";
 import type { Place } from "../github/Conversation.js";
 import type { Handoff } from "../pulls/handoff.js";
 import { ContextPane, type ContextTab } from "./ContextPane.js";
-import { keepIssue, keptIssue, type BenchLayout, type Pane } from "./layout.js";
+import type { BenchLayout, Pane } from "./layout.js";
 import { repoOfSession } from "./repos.js";
 import { shareStyle, Splitter } from "./Splitter.js";
 
@@ -23,12 +23,16 @@ export default function Bench({
   item,
   pull,
   first,
+  named,
+  bare,
   changes,
   working,
+  rests,
   layout,
   view,
   onView,
   onLayout,
+  onNamed,
   onQuote,
   onHandoff,
   onPullsChanged,
@@ -39,13 +43,20 @@ export default function Bench({
   item: InboxItem | null;
   pull: PullDto | undefined;
   first: ContextTab | null;
+  /** The issue or pull request the owner named for the chat. */
+  named: string | null;
+  /** There is nothing to read beside the code yet, so the code has the room. */
+  bare: boolean;
   changes: ReturnType<typeof useChanges>;
   working: boolean;
+  /** The chat has ended or waits for the owner. Null while that is not known. */
+  rests: boolean | null;
   layout: BenchLayout;
   /** On a narrow screen the one that is shown, if it is one of these two. */
   view?: Pane;
   onView?: (view: Pane) => void;
   onLayout: (layout: BenchLayout) => void;
+  onNamed: (key: string) => void;
   onQuote: (text: string) => void;
   onHandoff: (pull: PullDto, handoff: Handoff) => Promise<void> | void;
   onPullsChanged?: (() => void) | undefined;
@@ -61,12 +72,9 @@ export default function Bench({
     if (shown && !seen[pane]) setSeen({ ...seen, [pane]: true });
   }
   const { code, issue } = narrow ? seen : layout.panes;
-  const [added, setAdded] = useState(() => keptIssue(session.id));
-  const issueKey = session.key ?? pull?.item_key ?? added;
+  const issueKey = session.key ?? pull?.item_key ?? named;
   const [goTo, setGoTo] = useState<Place | null>(null);
   const both = code && issue && !narrow;
-  // With nothing to read yet, the code has the room.
-  const bare = issueKey === null && pull === undefined;
   return (
     <div
       className="bench-side"
@@ -82,6 +90,7 @@ export default function Bench({
             sessionId={session.id}
             changes={changes}
             working={working}
+            rests={rests}
             suggested={suggested}
             goTo={goTo}
             tree={layout.files}
@@ -109,10 +118,7 @@ export default function Bench({
             pull={pull}
             first={first}
             issueKey={issueKey}
-            onIssue={(key) => {
-              keepIssue(session.id, key);
-              setAdded(key);
-            }}
+            onIssue={onNamed}
             onGoTo={(place) => {
               // Its own each time, so that the same place can be asked for again.
               setGoTo({ ...place });

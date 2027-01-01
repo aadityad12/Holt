@@ -420,39 +420,6 @@
   font-variant-ligatures: none;
 }
 
-/* One line that scrolls, with every word whole. */
-.app-shell--compact .changes-toolbar {
-  flex: none;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.app-shell--compact .changes-toolbar > * {
-  flex: none;
-  white-space: nowrap;
-}
-
-/* The way to the next file is always there. The other controls scroll under it. */
-.app-shell--compact .changes-steps {
-  display: contents;
-}
-
-.app-shell--compact .changes-steps > button[title] {
-  position: sticky;
-  right: -0.75rem;
-  width: 2.75rem;
-  margin-inline-start: -0.75rem;
-  border-radius: 0;
-  background: var(--surface);
-}
-
-.app-shell--compact .changes-steps > button[title]:nth-last-child(2) {
-  right: 2rem;
-  margin-inline-start: auto;
-  border-inline-start-color: var(--line);
-}
-
 .app-shell--compact .code-tabs {
   /* With its line. */
   height: calc(2.75rem + 1px);

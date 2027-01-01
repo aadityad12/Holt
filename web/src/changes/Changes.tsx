@@ -23,6 +23,7 @@ import { BackIcon } from "../components/icons.js";
 import { usePhone, useReturn } from "../phone.js";
 import { renderPiece, useColours } from "./code.js";
 import { diffLines, wholeLines, type ChangeLine } from "./lines.js";
+import { ChangesMenu } from "./ChangesMenu.js";
 import { createQueue } from "./queue.js";
 import "./changes.css";
 
@@ -594,59 +595,35 @@ export function ChangesPanel({
   const readCount = files === null ? 0 : files.filter((file) => isRead(file)).length;
   const unreadCount = files === null ? 0 : files.length - readCount;
 
-  const compare = (
-    <select
-      aria-label="Compare changes"
-      value={scope}
-      onChange={(event) =>
-        setScope(event.target.value === "everything" ? "everything" : "uncommitted")
-      }
-    >
-      <option value="everything">Everything</option>
-      <option value="uncommitted">Not committed yet</option>
-    </select>
-  );
+  const some = files !== null && files.length > 0;
   const toolbar = (
     <div className="changes-toolbar">
-      {/* On a phone it is in the header, where there is one. */}
-      {phone && showBack ? null : compare}
-      <button type="button" onClick={reload} disabled={loading}>
-        Refresh
-      </button>
-      {files === null || files.length === 0 ? null : (
-        <>
-          <button
-            type="button"
-            aria-pressed={unreadOnly}
-            onClick={() => setUnreadOnly((value) => !value)}
-          >
-            Unread ({unreadCount})
-          </button>
-          {displayedFiles !== null && displayedFiles.length > 1 ? (
-            <select
-              aria-label="Jump to file"
-              value=""
-              onChange={(event) => jumpToFile(event.target.value)}
-            >
-              <option value="">Jump to file…</option>
-              {displayedFiles.map((file) => (
-                <option key={file.id} value={file.id}>
-                  {file.path}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <div className="changes-steps">
-            {phone && open?.size !== 0 ? null : (
-              <button type="button" onClick={() => setAll(true)}>
-                Expand all
-              </button>
-            )}
-            {phone && open?.size === 0 ? null : (
-              <button type="button" onClick={() => setAll(false)}>
-                Collapse all
-              </button>
-            )}
+      {displayedFiles !== null && displayedFiles.length > 1 ? (
+        <select
+          aria-label="Jump to file"
+          value=""
+          onChange={(event) => jumpToFile(event.target.value)}
+        >
+          <option value="">Jump to file…</option>
+          {displayedFiles.map((file) => (
+            <option key={file.id} value={file.id}>
+              {file.path}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {some ? (
+        <button
+          type="button"
+          aria-pressed={unreadOnly}
+          onClick={() => setUnreadOnly((value) => !value)}
+        >
+          Unread ({unreadCount})
+        </button>
+      ) : null}
+      <div className="changes-steps">
+        {some ? (
+          <>
             <button type="button" onClick={() => step(-1)} title="Previous file (k)">
               <span aria-hidden="true">↑</span>
               <span className="changes-sr"> Previous file</span>
@@ -655,9 +632,16 @@ export function ChangesPanel({
               <span aria-hidden="true">↓</span>
               <span className="changes-sr"> Next file</span>
             </button>
-          </div>
-        </>
-      )}
+          </>
+        ) : null}
+        <ChangesMenu
+          scope={scope}
+          onScope={setScope}
+          loading={loading}
+          onRefresh={reload}
+          onAll={some ? setAll : undefined}
+        />
+      </div>
     </div>
   );
 
@@ -691,10 +675,17 @@ export function ChangesPanel({
             {phone ? <BackIcon /> : backLabel}
           </Link>
         ) : null}
-        {phone && showBack ? compare : null}
       </header>
       {phone ? null : toolbar}
       <div className="changes-scroll" ref={scroller} aria-busy={loading}>
+        {scope === "everything" ? null : (
+          <p className="changes-message changes-scope">
+            Only what is not committed yet.{" "}
+            <button type="button" onClick={() => setScope("everything")}>
+              Show everything
+            </button>
+          </p>
+        )}
         {error === "" ? null : (
           <p className="changes-message" role="alert">
             {error}

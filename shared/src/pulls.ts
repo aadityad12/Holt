@@ -189,6 +189,8 @@ export const pullDetailResponseSchema = z.object({
   open: z.array(z.string()),
   /** Whether it is on the owner's list. Any other can be read and reviewed, and nothing more. */
   followed: z.boolean(),
+  /** The commit its code is at. Null when GitHub could not be read since Holt started. */
+  commit: z.string().nullable(),
   /** Older messages were left out. */
   messages_cut: z.boolean(),
   /** Null when the code could not be read. */

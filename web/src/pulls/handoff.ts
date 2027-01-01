@@ -1,7 +1,14 @@
 /** What a pull request hands to a chat: words in the owner's name, which the owner still sends. */
-import { isActiveSessionStatus, type PullDto, type SessionDto } from "@holt/shared";
+import {
+  isActiveSessionStatus,
+  pullKeyParts,
+  reviewRefSchema,
+  type PullDto,
+  type ReviewRef,
+  type SessionDto,
+} from "@holt/shared";
 import type { NavigateFunction } from "react-router-dom";
-import { fetchProjects, postProject } from "../api.js";
+import { fetchProjects, fetchPullReview, postProject } from "../api.js";
 
 export interface Handoff {
   key: string;
@@ -13,12 +20,14 @@ export interface Handoff {
   material?: string | undefined;
   /** What the chat has to be allowed for it: to look only, or to do the work. */
   level?: "read" | "full" | undefined;
+  /** What the chat reviews. Its folder is then a copy of the project at that commit. */
+  review?: ReviewRef | undefined;
 }
 
 /** The one that led to a page, as the browser kept it. */
 export function handoffOf(value: unknown): Handoff | null {
   if (typeof value !== "object" || value === null) return null;
-  const { key, number, message, title, material, level } = value as Record<string, unknown>;
+  const { key, number, message, title, material, level, review } = value as Record<string, unknown>;
   if (typeof key !== "string" || typeof number !== "number" || typeof message !== "string") {
     return null;
   }
@@ -29,6 +38,7 @@ export function handoffOf(value: unknown): Handoff | null {
     title: typeof title === "string" ? title : undefined,
     material: typeof material === "string" ? material : undefined,
     level: level === "read" || level === "full" ? level : undefined,
+    review: reviewRefSchema.safeParse(review).data,
   };
 }
 
@@ -66,4 +76,10 @@ export async function startHandoff(
   navigate(`/new?project=${encodeURIComponent(project.id)}`, {
     state: { prefillMessage: handoff.message, pull: handoff },
   });
+}
+
+/** What a chat needs to review it as it is on GitHub now. */
+export async function reviewHandoff(key: string): Promise<Handoff> {
+  const number = pullKeyParts(key)?.number ?? 0;
+  return { key, number, level: "read", ...(await fetchPullReview(key)) };
 }
