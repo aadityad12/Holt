@@ -5,7 +5,7 @@ const item = (over: Partial<Parameters<typeof buildInboxChatDraft>[0]> = {}) => 
   text: "An article about caches",
   note: "",
   url: null,
-  summary_status: "none" as const,
+  summary_status: "pending" as const,
   summary_text: null,
   ...over,
 });
