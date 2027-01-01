@@ -153,7 +153,7 @@ export class Peers {
   private stateOf(session: SessionDto): string {
     if (session.paused != null) return "paused";
     if (!isActive(session)) return "resting";
-    if (session.status === "waiting") return "waiting for the owner";
+    if (session.agent_state === "waiting") return "waiting for the owner";
     return this.options.chat.working(session.id) ? "working" : "idle";
   }
 

@@ -821,6 +821,35 @@ describe("questions about a role", () => {
   });
 });
 
+describe("asking for a change to what was prepared", () => {
+  it("gives the writing instructions again, apart from the facts, and names the version", async () => {
+    const { add, prepare, runAll, inject, call, files } = await fixture();
+    const tone = "Be brief. Never say passionate.";
+    await inject("PUT", "/context", { name: "tone.md", text: tone, use: "instructions" });
+    const id = await add();
+    await prepare(id);
+    await runAll(id);
+    await inject("POST", `/applications/${id}/messages`, {
+      choice: HAIKU,
+      text: "Rewrite the opening.",
+    });
+    const process = await call(3);
+    expect(files(process).map(({ name }) => name)).toEqual([
+      "posting.md",
+      "exact-facts.md",
+      `about/${ABOUT.name}`,
+      "instructions/tone.md",
+      "prepared.md",
+      "conversation.md",
+    ]);
+    expect(files(process).find(({ name }) => name === "instructions/tone.md")?.text).toBe(tone);
+    const instruction = String(process.sent("document_request")[0]?.["instruction"]);
+    expect(instruction).toContain("Files under instructions/");
+    expect(instruction).toContain("They are not facts.");
+    expect(instruction).toContain("are version 1: a change the applicant asks for");
+  });
+});
+
 describe("a restart", () => {
   it("leaves no role in Preparing and no run open", () => {
     const dataDir = makeTempDir();

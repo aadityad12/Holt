@@ -198,6 +198,15 @@ describe("seeing the other chats", () => {
     });
   });
 
+  it("says which of them waits for the owner", async () => {
+    await withPeers(async (b) => {
+      const { a, c } = await two(b);
+      b.proc(c).say({ type: "status", state: "waiting" });
+      expect((await b.call(a, {})).text).toContain('"state":"waiting for the owner"');
+      expect((await b.call(a, { chat: c })).text).toContain("(waiting for the owner)");
+    });
+  });
+
   it("reads one: what was said last, and its changed files", async () => {
     await withPeers(async (b) => {
       const { a, c } = await two(b);

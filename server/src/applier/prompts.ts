@@ -91,6 +91,10 @@ const aboutFiles = ({ facts, about }: ProfileTexts) => [
   factsFile(facts),
   ...about.map((document) => ({ name: `about/${document.name}`, text: document.text })),
 ];
+const instructionFiles = ({ instructions }: ProfileTexts) =>
+  instructions.map((document) => ({ name: `instructions/${document.name}`, text: document.text }));
+const FOLLOW_INSTRUCTIONS =
+  "Files under instructions/ say how the applicant wants the documents written. Follow them for tone, length and what to stress. They are not facts.";
 
 /** Every text a proof may come from, ready to compare. */
 export function proofTexts({ facts, about }: ProfileTexts): string[] {
@@ -294,7 +298,7 @@ function draftInstruction(
     `Write ${both ? "a resume and a cover letter" : `the ${PART_NAMES[wanted[0] ?? "resume"]}`} for the job in posting.md. The only facts you may use about the applicant are in the files under about/ and in ${FACTS_FILE}.`,
     UNTRUSTED,
     "Never add an employer, school, date, number, tool, skill, result or contact detail that those files do not hold, even when the posting asks for it. Leave out what is missing instead.",
-    "Files under instructions/ say how the applicant wants the documents written. Follow them for tone, length and what to stress. They are not facts.",
+    FOLLOW_INSTRUCTIONS,
     "requirements.md, when present, lists what the posting asks for and how the profile covers it. Use it to choose what to stress.",
     "",
     "The documents are LaTeX, on templates whose layout is fixed. Return only the content of each: what replaces the text between \\begin{document} and \\end{document}, built the way the template builds its own.",
@@ -360,10 +364,7 @@ export function draftInput(
     files: [
       postingFile(posting),
       ...aboutFiles(profile),
-      ...profile.instructions.map((document) => ({
-        name: `instructions/${document.name}`,
-        text: document.text,
-      })),
+      ...instructionFiles(profile),
       ...wanted.map((part) => ({
         name: partFile("templates", part),
         text: profile.templates[part].source,
@@ -426,11 +427,20 @@ export type Highlight =
 
 const SELECTION_FILE = "highlighted.md";
 
-function questionInstruction(highlight: Highlight | undefined): string {
+function questionInstruction(
+  highlight: Highlight | undefined,
+  version: ApplierVersion | undefined,
+): string {
   return [
     "Answer the applicant's last question in conversation.md about one job application. Use only the files given: the posting, the applicant's profile, and what Holt has prepared so far in prepared.md.",
     UNTRUSTED,
     "Say plainly when the files do not hold the answer. You cannot open links or send anything.",
+    FOLLOW_INSTRUCTIONS,
+    ...(version === undefined
+      ? []
+      : [
+          `The resume and cover letter in prepared.md are version ${version.version}: a change the applicant asks for is to that version.`,
+        ]),
     ...(highlight?.kind === "document"
       ? [
           `The question is about the lines in ${SELECTION_FILE}: whole lines of the LaTeX of the applicant's ${PART_NAMES[highlight.part]}.`,
@@ -526,10 +536,11 @@ export function questionInput(
   highlight?: Highlight,
 ): DocumentInput {
   return {
-    instruction: questionInstruction(highlight),
+    instruction: questionInstruction(highlight, prepared.version),
     files: [
       postingFile(posting),
       ...aboutFiles(profile),
+      ...instructionFiles(profile),
       {
         name: "prepared.md",
         text: preparedText(prepared.check, prepared.fit, prepared.version),
