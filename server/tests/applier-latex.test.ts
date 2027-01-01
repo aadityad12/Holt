@@ -593,6 +593,7 @@ it("keeps every run when the migration rebuilds their table", () => {
     "0038_quota.sql",
     "0039_arena_measurement.sql",
     "0040_chat_review.sql",
+    "0041_context_notes.sql",
   ]);
   expect(rows()).toEqual(before);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

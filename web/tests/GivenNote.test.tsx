@@ -11,7 +11,7 @@ const given = (text: string, left_out = 0) => {
   const event: ChatEvent = {
     type: "note",
     text,
-    given: { text: "<b>exact</b>\nwords", provider: "codex", left_out },
+    given: { text: "<b>exact</b>\nwords", provider: "codex", notes: "", left_out },
   };
   if (!isGivenNote(event)) throw new Error("not one");
   return event;

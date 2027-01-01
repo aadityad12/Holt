@@ -362,7 +362,7 @@ describe("the record a new agent is given", () => {
       {
         type: "note",
         text: "Codex was given 1 of 1 messages and steps",
-        given: { text: "PLANTED", provider: "codex", left_out: 0 },
+        given: { text: "PLANTED", provider: "codex", notes: "", left_out: 0 },
       },
       { type: "tool_use", id: "a", name: "Bash", input_summary: "make" },
     ]);

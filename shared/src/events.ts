@@ -192,6 +192,8 @@ export const chatEventSchema = z.discriminatedUnion("type", [
         /** Exactly as it was sent. */
         text: z.string(),
         provider: z.string().max(40),
+        /** Which state of the owner's notes its conversation holds since: a hash, "" for none. */
+        notes: z.string().max(64),
         /** Messages and steps of the chat that did not fit in it. */
         left_out: z.number().int().nonnegative(),
       })

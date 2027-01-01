@@ -55,8 +55,9 @@ import {
   type ChatAttachmentService,
   type StoredAttachmentRecord,
 } from "./attachments.js";
-import { buildHandoff } from "./handoff.js";
+import { buildHandoff, type Handoff } from "./handoff.js";
 import type { Helpers } from "./helpers.js";
+import { notesHash, notesOf, tellNotes } from "./notes.js";
 import type { Peers } from "./peers.js";
 import type { ChatModelRegistry } from "./models.js";
 import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
@@ -1455,12 +1456,49 @@ export class ChatService implements ChatBackend {
     this.send(live, item.text, item.attachments);
   }
 
-  /** What goes before the next message: the record an agent needs that has not seen the chat. */
+  /**
+   * What goes before the next message, with the note that keeps it: the owner's notes, when the
+   * agent does not have them as they are now, and the record of what it has not seen of the chat.
+   */
   private contextFor(live: Live): Given | undefined {
+    const { provider, model } = live.choice;
+    const history = this.historyFor(live);
+    // An agent that is told of the chat from its start has a new conversation, without notes.
+    const held = live.handoff?.after === 0 ? "" : this.store.notesGiven(live.id, provider);
+    const notes = notesOf(this.options.db, live.id);
+    const hash = notesHash(notes);
+    const changed = hash !== held;
+    if (!changed && history === undefined) return undefined;
+    const name = this.options.models?.nameOf(provider, model) ?? model;
+    const given = [
+      changed && notes !== "" ? `your ${held === "" ? "" : "changed "}notes` : "",
+      history === undefined
+        ? ""
+        : `${String(history.kept)} of ${String(history.total)} messages and steps`,
+    ].filter(Boolean);
+    const what = [
+      changed && notes === "" ? "told that your notes are gone" : "",
+      given.length > 0 ? `given ${given.join(" and ")}` : "",
+    ].filter(Boolean);
+    const text = [changed ? tellNotes(notes, held !== "") : "", history?.text ?? ""];
+    return {
+      type: "note",
+      text: `${live.handoff?.switched === true ? `Switched to ${name}. It` : name} was ${what.join(" and ")}`,
+      given: {
+        // Cleaned here, so that what is sent is what is kept.
+        text: scrub(text.filter(Boolean).join("\n\n")),
+        provider,
+        notes: hash,
+        left_out: history === undefined ? 0 : history.total - history.kept,
+      },
+    };
+  }
+
+  private historyFor(live: Live): Handoff | undefined {
     const { handoff } = live;
     if (handoff === null) return undefined;
     const launch = this.options.models?.launch(live.choice.provider, live.mode);
-    const history = buildHandoff({
+    return buildHandoff({
       events: this.store
         .list(live.id)
         .filter((stored) => stored.seq > handoff.after && stored.seq <= handoff.upTo),
@@ -1470,16 +1508,6 @@ export class ChatService implements ChatBackend {
       attachmentPath: (attachmentId) =>
         this.options.attachments?.storedPathOf(live.id, attachmentId),
     });
-    if (history === undefined) return undefined;
-    const { provider, model } = live.choice;
-    const name = this.options.models?.nameOf(provider, model) ?? model;
-    const { text, kept, total } = history;
-    return {
-      type: "note",
-      text: `${handoff.switched === true ? `Switched to ${name}. It` : name} was given ${String(kept)} of ${String(total)} messages and steps`,
-      // Cleaned here, so that what is sent is what is kept.
-      given: { text: scrub(text), provider, left_out: total - kept },
-    };
   }
 
   private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {

@@ -19,6 +19,7 @@ import { CHAT_MAX_FRAME_BYTES } from "@holt/shared";
 import type { Logger } from "pino";
 import type { AuditFn } from "./audit.js";
 import { registerAuditApi, registerAuditPage } from "./audit-routes.js";
+import { registerNotesApi } from "./chat/notes-routes.js";
 import { registerChatApi, registerChatRoute, type ChatServices } from "./chat/routes.js";
 import { registerPairApi, registerPairPage } from "./auth/pair-routes.js";
 import { PairingLimiter } from "./auth/pairing.js";
@@ -505,6 +506,13 @@ export function buildApp(deps: AppDependencies): HoltApp {
           ...deps.chat,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
+        if (signIn !== undefined) {
+          registerNotesApi(api, {
+            db: deps.db,
+            audit: signIn.audit,
+            publicOrigin: signIn.publicOrigin,
+          });
+        }
       }
       if (deps.approvals !== undefined) {
         registerApprovalApi(api, {

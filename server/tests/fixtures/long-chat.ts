@@ -4,6 +4,9 @@
  */
 import type { ChatEvent, StoredChatEvent } from "@holt/shared";
 
+import { buildHandoff } from "../../src/chat/handoff.js";
+import { tellNotes } from "../../src/chat/notes.js";
+
 export const LONG_CHAT_ID = "holt-00000000";
 export const FIRST_REQUEST =
   "The date filter in Tilecraft's export is off by one day for people west of Greenwich. Please find out why and fix it.\n\n" +
@@ -108,3 +111,14 @@ export const longChat = (): ChatEvent[] => [
   { type: "assistant_text", text: LAST_ANSWER },
   { type: "result", duration: 498_000, turns: 1 },
 ];
+
+/** A whole message as a model that joins that chat is sent it: notes, record, the owner's words. */
+export const firstMessageAfterSwitch = (): string =>
+  [
+    tellNotes(
+      "How they work:\nLead with the answer. Say which tests ran.\n\nThis project:\nDates are UTC.",
+      false,
+    ),
+    buildHandoff({ events: stored(longChat()), returning: false, mode: "draft" })!.text,
+    "Now correct the docs too.",
+  ].join("\n\n");

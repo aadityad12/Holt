@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ORDINARY_WORK, OWNERS_TO_DECIDE } from "./fixtures/agent-commands.js";
+import { firstMessageAfterSwitch } from "./fixtures/long-chat.js";
 import { makeTempDir } from "./helpers.js";
 
 const AGENT_RUNNER = fileURLToPath(new URL("../../agent-runner", import.meta.url));
@@ -704,6 +705,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     return say({ type: "control_response", response: { request_id: msg.request_id, subtype: "success",
       response: { models: [{ value: "opus", displayName: "Opus" }] } } });
   if (msg.type !== "user") return;
+  require("node:fs").appendFileSync(${JSON.stringify(join(dir, "claude.log"))}, line + "\\n");
   say({ type: "system", subtype: "init", session_id: "sess-fake-1" });
   say({ type: "assistant", message: { model: "claude-test", content: [{ type: "text", text: "claude resumed=" + resumed }] } });
   say({ type: "result", subtype: "success", session_id: "sess-fake-1", duration_ms: 1, num_turns: 1 });
@@ -811,6 +813,23 @@ describe("the runner switching between the CLIs", () => {
       "Hello from codex",
       "claude resumed=true",
     ]);
+  });
+
+  it("gives each CLI what Holt put before a message as it is, in one text with the message", async () => {
+    const text = firstMessageAfterSwitch();
+    const r = runner();
+    r.send({ type: "user_message", text });
+    await until(() => r.of("result").length === 1);
+    const claude = readFileSync(join(r.dir, "claude.log"), "utf8").trim().split("\n");
+    expect(claude.map((line) => (JSON.parse(line) as Line)["message"])).toEqual([
+      { role: "user", content: text },
+    ]);
+    r.toCodex();
+    r.send({ type: "user_message", text });
+    await until(() => r.of("result").length === 2);
+    const turns = received(r.dir).filter((m) => m["method"] === "turn/start");
+    expect(turns).toHaveLength(1);
+    expect((turns[0]?.["params"] as Line)["input"]).toMatchObject([{ type: "text", text }]);
   });
 
   it("stays on the CLI it has when the new one cannot start", async () => {

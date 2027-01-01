@@ -184,6 +184,8 @@ export const startGeneralChatRequestSchema = z
     review: reviewRefSchema.optional(),
     /** Without it, the server's default for the place. A retry never gets more than it had. */
     permission: chatPermissionSchema.optional(),
+    /** False: this chat is given none of the owner's notes, for as long as it lasts. */
+    use_notes: z.boolean().optional(),
   })
   .refine(
     (data) =>
