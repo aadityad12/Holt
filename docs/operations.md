@@ -3511,7 +3511,7 @@ a link. On a phone the link to a role's posting and **Edit details** are in its 
 ### My profile
 
 - **Exact facts:** work authorization, degree and graduation month.
-- **About me:** your facts in one or more Markdown files. Prepare may only claim
+- **Experience:** your facts in one or more Markdown files. Prepare may only claim
   what is written here.
 - **Instructions:** how to write. Never used as a fact about you.
 - **Templates:** the LaTeX layout of the resume and of the cover letter. Holt has a plain
@@ -3630,7 +3630,7 @@ takes three requests, and up to two more when a document has to be corrected:
    and a nice-to-have 1; met counts 1, partly met 0.5 and missing 0; the score is
    the weighted share times 100, rounded. **Strong** is 75 or more, **Possible** 50
    to 74, **Long shot** below 50. You can set your own score; Holt's stays beside it.
-3. **Resume and cover letter.** Written from About me, in LaTeX, on your templates. The
+3. **Resume and cover letter.** Written from Experience, in LaTeX, on your templates. The
    model writes the content only. Holt refuses a reply that changes the layout, uses a
    command the template does not have, or keeps the made-up text of Holt's own template.
 4. **PDF.** Holt compiles both documents. A document that was refused, does not compile,
@@ -3767,7 +3767,7 @@ in **Chat**. Run `deploy/verify-boundary.sh` after installing to verify the
 library permissions, broker isolation, and root-owned document runner.
 
 Then check that the run left no copy behind. Put a made-up marker in one file of
-About me (for example `holt-marker-7f3a91`), run **Prepare**, and after it ends
+Experience (for example `holt-marker-7f3a91`), run **Prepare**, and after it ends
 search the agent's home and the broker's private `/tmp`:
 
 ```sh

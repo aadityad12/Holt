@@ -24,7 +24,7 @@ import { useUnsavedGuard } from "./unsaved.js";
 
 const USES: Record<ApplierDocumentUse, { title: string; hint: string; file: string }> = {
   about: {
-    title: "About me",
+    title: "Experience",
     hint: "Your facts: work, projects, skills, studies. Prepare may only claim what is written here.",
     file: "about-me",
   },
@@ -472,7 +472,7 @@ export function ProfilePage({ onUnauthorized }: AuthProps) {
         )
       )}
       <p>
-        Fill in your key facts first, then About me. Instructions and your own templates are
+        Fill in your key facts first, then Experience. Instructions and your own templates are
         optional.
       </p>
       <SectionJumps />

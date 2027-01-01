@@ -1078,7 +1078,7 @@ it("keeps exact facts and files apart, and removes a file that cannot be used", 
       : context,
   );
   page("/applier/context");
-  const about = await screen.findByRole("region", { name: "About me" });
+  const about = await screen.findByRole("region", { name: "Experience" });
   expect(within(about).queryByText("instructions.md")).toBeNull();
   expect(within(about).getByText("Cannot be used: not plain text.")).toBeTruthy();
   click("Remove latin.md");
@@ -1118,7 +1118,7 @@ it("jumps to a section of My profile without leaving the page", async () => {
   const jumps = await screen.findByRole("navigation", { name: "Profile sections" });
   const sections: [string, string][] = [
     ["Key facts", "Your key facts"],
-    ["About me", "About me"],
+    ["Experience", "Experience"],
     ["Instructions", "Instructions"],
     ["Templates", "Templates"],
   ];
@@ -1132,7 +1132,7 @@ it("saves a long profile whole and refuses one that is too long, without cutting
   const context = profile({ documents: [] });
   const sent = serve({ context }, () => context);
   page("/applier/profile");
-  fireEvent.click(await screen.findByRole("button", { name: "Write About me" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Write Experience" }));
   const text = "Built a made-up wind gauge.\n".repeat(6000);
   const box = screen.getByLabelText("Text") as HTMLTextAreaElement;
   // A limit on the field would cut a pasted text and not say so.

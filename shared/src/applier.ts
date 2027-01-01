@@ -373,7 +373,7 @@ export const applierEditSchema = z.strictObject({
   part: applierPartSchema,
   source: documentText,
 });
-/** Something a document names that "About me" does not. */
+/** Something a document names that "Experience" does not. */
 export const applierClaimFlagSchema = z.object({
   part: applierPartSchema,
   name: z.string(),

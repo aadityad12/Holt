@@ -78,7 +78,7 @@ const ERRORS: Record<string, string> = {
   column_limit: "You already have 20 columns of your own. Delete one first.",
   unknown_column: "The columns changed in the meantime. Reload the page.",
   library_limit: "My profile holds up to 32 files. Remove one first.",
-  empty_context: "Add something to About me in My profile first.",
+  empty_context: "Add something to Experience in My profile first.",
   context_invalid: "A file in My profile cannot be used. Open My profile to replace or remove it.",
   context_too_large:
     "My profile and this posting are too large to send together. Shorten one of them. Nothing was cut.",

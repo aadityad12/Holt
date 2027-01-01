@@ -10,7 +10,7 @@
 dealbreaker_words = ["security clearance"]
 
 # The fit score: one list per company, by its name. A proof counts only when it is
-# copied exactly from About me (seed/applier.toml).
+# copied exactly from Experience (seed/applier.toml).
 [[fit]]
 company = "Harbourline"
 requirements = [

@@ -593,7 +593,7 @@ for (const width of [1280, 390]) {
     }) => {
       const sent = await mockApplier(page, [], profile({ documents: [] }));
       await page.goto("/applier/profile");
-      await page.getByRole("button", { name: "Write About me" }).click();
+      await page.getByRole("button", { name: "Write Experience" }).click();
       const text = "Built a made-up wind gauge. ".repeat(6000);
       await page.getByLabel("Text", { exact: true }).fill(text);
       await page.getByRole("button", { name: "Save", exact: true }).click();
