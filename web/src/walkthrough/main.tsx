@@ -435,6 +435,7 @@ function Workspace({ reset }: { reset: () => void }) {
               changed={count}
               asks={false}
               replied={false}
+              review={false}
               onView={setView}
             />
           )}

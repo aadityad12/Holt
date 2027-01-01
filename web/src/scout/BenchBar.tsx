@@ -10,6 +10,7 @@ export function BenchBar({
   changed,
   asks,
   replied,
+  review,
   onView,
 }: {
   view: Pane;
@@ -20,6 +21,8 @@ export function BenchBar({
   asks: boolean;
   /** It is the owner's turn on the pull request. */
   replied: boolean;
+  /** The chat reviews a pull request. */
+  review: boolean;
   onView: (view: Pane) => void;
 }) {
   const typing = useKeyboardOpen();
@@ -62,7 +65,7 @@ export function BenchBar({
           )}
           {item(
             "issue",
-            "Issue",
+            review ? "Pull request" : "Issue",
             <IssueIcon />,
             replied ? dot("The pull request waits for you") : null,
           )}

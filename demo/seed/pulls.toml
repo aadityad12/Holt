@@ -209,6 +209,82 @@ patch = """
 +        if (isClosed(error)) throw error;
 """
 
+# Somebody else's, which nobody follows: paste its link in Scout to review it.
+[[pull]]
+key = "lumenfield/tilecraft#415"
+title = "Stream large tiles instead of buffering them"
+by = "mika-dorne"
+branch = "feat/stream-tiles"
+opened = "1d 6h"
+committed = "7h"
+labels = [{ name = "performance", color = "fbca04" }, { name = "http", color = "1d76db" }]
+reviewers = { hollis-wren = "commented", ines-calder = "waiting" }
+passed = ["lint", "typecheck", "test (node 22)", "test (node 24)", "build", "coverage"]
+reactions = [{ kind = "+1", count = 2 }]
+description = """
+Closes #404. Tiles over 1 MB were read into memory before the first byte was sent. They are now streamed from the store, which keeps the memory flat.
+
+- [x] Measure the memory with a 40 MB tile
+- [x] Small tiles still come from the cache
+- [x] Errors are handled as before
+
+@hollis-wren this is the follow-up we talked about.
+"""
+
+[[pull.message]]
+by = "hollis-wren"
+role = "member"
+at = "20h"
+body = "Nice numbers. Could you say in the docs which tiles are streamed? People will ask why those are not in the cache."
+
+[[pull.message]]
+by = "hollis-wren"
+role = "member"
+at = "19h"
+path = "src/server/routes.ts"
+line = 34
+body = "Small thing: the limit could be a named constant."
+
+[[pull.file]]
+path = "src/server/routes.ts"
+added = 7
+removed = 1
+patch = """
+@@ -29,6 +29,12 @@ export function tileRoute(store: TileStore, cache: TileCache) {
+     const key = tileKey(request.params);
+     const hit = cache.get(key);
+     if (hit !== undefined) return send(response, hit);
++    const size = await store.sizeOf(key);
++    response.setHeader("Content-Type", "image/png");
++    if (size > 1_000_000) {
++      store.read(key).pipe(response);
++      return;
++    }
+-    const tile = await store.load(key);
++    const tile = await store.load(key, size);
+     cache.set(key, tile);
+     send(response, tile);
+"""
+
+[[pull.file]]
+path = "src/store/file-store.ts"
+added = 8
+removed = 0
+patch = """
+@@ -52,3 +52,11 @@ export class FileStore implements TileStore {
+     return { key, bytes, etag: etagOf(bytes) };
+   }
++
++  async sizeOf(key: TileKey): Promise<number> {
++    return (await stat(this.pathOf(key))).size;
++  }
++
++  read(key: TileKey): Readable {
++    return createReadStream(this.pathOf(key));
++  }
+ }
+"""
+
 [[pull]]
 key = "lumenfield/tilecraft#377"
 title = "Read the tile size from the style"

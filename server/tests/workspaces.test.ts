@@ -1083,6 +1083,11 @@ describe("the agentctl runner", () => {
         },
       });
     await runner("cloned").cloneCopy("o/r", "copy-0a1b2c3d");
+    await runner("cloned").cloneCopy("o/r", "copy-0a1b2c3d", {
+      number: 12,
+      commit: "a".repeat(40),
+      base: "main",
+    });
     await runner("created").createFolder("project-0a1b2c3d");
     await runner(JSON.stringify(CLEAN)).workspaceStatus("copy-0a1b2c3d");
     expect(await runner("has_work").removeFolder("copy-0a1b2c3d", false)).toBe("has_work");
@@ -1090,6 +1095,7 @@ describe("the agentctl runner", () => {
     expect(await runner("deleted").removeFolder("o/r", true)).toBe("deleted");
     expect(calls).toEqual([
       ["clone-copy", "o/r", "copy-0a1b2c3d"],
+      ["clone-copy", "o/r", "copy-0a1b2c3d", "12", "a".repeat(40), "main"],
       ["project-create", "project-0a1b2c3d"],
       ["workspace-status", "copy-0a1b2c3d"],
       ["folder-remove", "copy-0a1b2c3d"],

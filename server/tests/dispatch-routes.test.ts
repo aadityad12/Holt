@@ -6,6 +6,7 @@ import {
 } from "@holt/shared";
 import { describe, expect, it, vi } from "vitest";
 import { ACT_CONTRACT } from "../src/dispatch/contract.js";
+import { NO_CREDENTIAL_ERROR } from "../src/dispatch/dispatcher.js";
 import { buildApp, listRoutes } from "../src/http.js";
 import { openDatabase } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
@@ -584,7 +585,7 @@ describe("GitHub failures", () => {
         expect(response.statusCode).toBe(503);
         expect(response.json()).toEqual({
           ok: false,
-          error: "the github-dispatch credential is not configured",
+          error: NO_CREDENTIAL_ERROR,
         });
         expect(h.github).not.toHaveBeenCalled();
         expect(h.tableRows()).toEqual([]);

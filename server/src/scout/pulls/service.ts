@@ -10,11 +10,13 @@ import {
   type IssueResponse,
   type PullDetailResponse,
   type PullDto,
+  type PullReviewResponse,
   type PullsResponse,
 } from "@holt/shared";
 import type { AuditFn } from "../../audit.js";
 import type { Db } from "../../db.js";
 import { chatStartOf } from "./material.js";
+import { reviewOf } from "./review.js";
 import { GithubProblem, type PullFiles, type PullReading, type PullSource } from "./reader.js";
 import { asksOf, turnOf, type TurnFacts } from "./turn.js";
 
@@ -63,6 +65,8 @@ export type PullRefusal = { ok: false; status: 404 | 409 | 422 | 429 | 502; erro
 /** How old an issue may be that is shown again. */
 const ISSUE_MAX_AGE_MS = 60_000;
 const MAX_ISSUES = 30;
+/** Of the pull requests that are not followed, so many are kept to be shown again. */
+const MAX_OTHERS = 10;
 
 export type PullOutcome = { ok: true; pull: PullDto } | PullRefusal;
 
@@ -93,6 +97,8 @@ export class PullFollower {
   private readonly readings = new Map<string, PullReading>();
   private readonly problems = new Map<string, string>();
   private readonly issues = new Map<string, IssueResponse>();
+  /** Those that are only looked at or reviewed. Nothing of them is stored. */
+  private readonly others = new Map<string, PullReading>();
   /** The code of the pull request that was opened last: it can be large. */
   private code: { key: string; version: string; files: PullFiles } | undefined;
   /** What GitHub noted about the failed checks of the same one. */
@@ -219,14 +225,15 @@ export class PullFollower {
     return map;
   }
 
-  async detail(key: string): Promise<PullDetailResponse | undefined> {
+  /** Throws a `GithubProblem` for one that is not followed and cannot be read. */
+  async detail(key: string): Promise<PullDetailResponse> {
     const existing = this.row(key);
-    if (existing === undefined) return undefined;
+    if (existing === undefined) return this.otherDetail(key);
     if (existing.state === "open" || !this.readings.has(key.toLowerCase())) {
       await this.refresh(key, OPEN_MAX_AGE_MS);
     }
     const row = this.row(key);
-    if (row === undefined) return undefined;
+    if (row === undefined) return this.otherDetail(key);
     const reading = this.readings.get(key.toLowerCase());
     const files = reading === undefined ? undefined : await this.filesOf(row.key, reading);
     const { repo, number } = pullKeyParts(row.key)!;
@@ -243,6 +250,8 @@ export class PullFollower {
       messages_cut: reading?.messagesCut ?? false,
       files: files?.files ?? null,
       files_cut: files?.cut ?? false,
+      followed: true,
+      commit: reading?.head.sha ?? null,
       chat:
         reading === undefined || row.state !== "open"
           ? null
@@ -259,6 +268,75 @@ export class PullFollower {
               this.isOwn(repo),
             ),
     };
+  }
+
+  /** What a chat that reviews it is given. Throws a `GithubProblem`. */
+  async review(key: string): Promise<PullReviewResponse> {
+    const reading = await this.other(key);
+    const { repo, number } = pullKeyParts(key)!;
+    if (reading.state !== "open") {
+      throw new GithubProblem(
+        "missing",
+        `Pull request #${number} is ${reading.state} already, so there is nothing to review.`,
+      );
+    }
+    const files = await this.filesOf(key, reading);
+    return reviewOf(key, number, reading, files, this.options.modes(repo), {
+      opened: same(reading.author, this.options.ownerLogin()),
+      project: this.isOwn(repo),
+    });
+  }
+
+  private async otherDetail(key: string): Promise<PullDetailResponse> {
+    const reading = await this.other(key);
+    const files = await this.filesOf(key, reading);
+    const { repo, number } = pullKeyParts(key)!;
+    return {
+      pull: {
+        key,
+        repo,
+        number,
+        url: urlOf(key),
+        title: reading.title,
+        item_key: null,
+        state: reading.state,
+        finished_at: reading.finishedAt,
+        turn: null,
+        reason: "",
+        since: null,
+        checked_at: reading.readAt,
+        problem: null,
+        can_settle: false,
+        chats: [],
+      },
+      about: reading.about,
+      messages: reading.messages,
+      open: [],
+      messages_cut: reading.messagesCut,
+      files: files?.files ?? null,
+      files_cut: files?.cut ?? false,
+      followed: false,
+      commit: reading.head.sha,
+      chat: null,
+    };
+  }
+
+  /** A pull request as GitHub has it now, followed or not. */
+  private other(key: string): Promise<PullReading> {
+    const slot = key.toLowerCase();
+    return this.inTurn(async () => {
+      const kept = this.others.get(slot);
+      if (kept !== undefined && this.now() - Date.parse(kept.readAt) < OPEN_MAX_AGE_MS) return kept;
+      const reading = await this.ask(key);
+      this.others.delete(slot);
+      this.others.set(slot, reading);
+      const oldest = this.others.keys().next();
+      if (this.others.size > MAX_OTHERS && oldest.done !== true) {
+        this.others.delete(oldest.value);
+        if (this.row(oldest.value) === undefined) this.options.reader.forget(oldest.value);
+      }
+      return reading;
+    });
   }
 
   /** An issue's text for the owner to read beside the work. Throws a `GithubProblem`. */

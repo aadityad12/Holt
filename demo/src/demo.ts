@@ -5,7 +5,7 @@
  */
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Writable } from "node:stream";
 import { createAudit } from "../../server/src/audit.js";
 import { formatPairingCode } from "../../server/src/auth/codes.js";
@@ -19,6 +19,7 @@ import { DEMO_PACE, ScriptedChatLauncher, type PaceOptions } from "./chat-runner
 import { createClock, type Clock } from "./clock.js";
 import {
   demoArenaRunner,
+  changesOfPull,
   createDemoAgentctl,
   demoAvailability,
   demoChangesInspector,
@@ -120,6 +121,13 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
     const logStream = options.logStream ?? process.stderr;
     const files = seedBeforeStart({ config, dir, seed, clock });
 
+    /** The pull request that each copy made for a review stands at. */
+    const reviewed = new Map<string, string>();
+    const changesOf = (folder: string) => {
+      const key = reviewed.get(basename(folder));
+      const pull = seed.pulls.find((entry) => entry.key === key);
+      return pull === undefined ? files.changes(folder) : changesOfPull(pull);
+    };
     const chatWork = demoChatWork();
     const scoutSync = new ScoutSync({
       config: config.scout,
@@ -150,7 +158,7 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
         clock,
         seed.picks.group.flatMap((group) => group.items),
       ),
-      agentctl: createDemoAgentctl(),
+      agentctl: createDemoAgentctl((copyId, key) => reviewed.set(copyId, key)),
       sessionRunner: demoSessionRunner,
       createArenaRunner: () => demoArenaRunner,
       chatLauncher,
@@ -160,8 +168,8 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
       ptyFactory: refusePty,
       ownerPtyFactory: refusePty,
       cloneInspector: demoCloneInspector(files.preview),
-      changesInspector: demoChangesInspector(files.changes),
-      fileEditor: demoFileEditor(files.changes, seed.files),
+      changesInspector: demoChangesInspector(changesOf),
+      fileEditor: demoFileEditor(changesOf, seed.files),
       publishChecks: demoPublishChecks,
       ownerctlRunner: demoOwnerctl,
       usageReader: emptyUsageReader,

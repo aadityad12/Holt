@@ -72,6 +72,7 @@ function cloneState(overrides: Partial<ClonePreview> = {}): ClonePreview {
 }
 
 interface Options {
+  review?: PublishSessionInfo["review"];
   mode?: PublishSessionInfo["mode"];
   clone?: Partial<ClonePreview>;
   ownerUser?: string;
@@ -108,6 +109,7 @@ function build(options: Options = {}) {
     dir: options.dir ?? `${CONTRIB}/octo__widgets`,
     briefingDir: "/nonexistent",
     status: "running",
+    review: options.review,
   };
   const service = new PublishService({
     config: {
@@ -600,6 +602,17 @@ describe("a push to an open pull request", () => {
     };
   };
   const commits = { title: "", body: "" };
+
+  it("publishes nothing from a chat that reviews one", async () => {
+    const review = { key: "octo/widgets#7", head: "d".repeat(40), base: "main" };
+    const { service, calls } = build({ pulls: follower(), review });
+    expect(await service.preview(SESSION)).toMatchObject({ ok: false, status: 409 });
+    expect(await service.publish(request(commits), context())).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("reviews a pull request"),
+    });
+    expect(calls).toEqual([]);
+  });
 
   it("asks for no text and no attestation, and names the pull request", async () => {
     const pulls = follower();

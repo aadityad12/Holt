@@ -984,22 +984,11 @@
   display: none;
 }
 
-/* A narrow review: one line of controls, which scrolls, and one number for each line, so that
-   the code has the room. */
+/* A narrow review: one number for each line, so that the code has the room. */
 @container code (max-width: 26rem) {
   .code-open .changes-toolbar {
-    position: relative;
-    flex: none;
-    flex-wrap: nowrap;
+    gap: 0.375rem;
     padding-block: 0.375rem;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-
-  .code-open .changes-toolbar > *,
-  .code-open .changes-steps {
-    flex: none;
-    flex-wrap: nowrap;
   }
 
   .code-open .changes-file-actions {

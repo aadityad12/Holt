@@ -6,6 +6,8 @@ import { FileBuffer } from "./file-buffer.js";
 export interface OpenFiles {
   paths: string[];
   active: string | null;
+  /** The owner opened one, and not only Holt the file an agent was at. */
+  chosen: boolean;
   buffers: Map<string, FileBuffer>;
   /** Where one was in each, for when the code was hidden and is shown again. */
   views: Map<string, KeptView>;
@@ -16,7 +18,7 @@ const chats = new Map<string, OpenFiles>();
 export function openFilesOf(sessionId: string): OpenFiles {
   let found = chats.get(sessionId);
   if (found === undefined) {
-    found = { paths: [], active: null, buffers: new Map(), views: new Map() };
+    found = { paths: [], active: null, chosen: false, buffers: new Map(), views: new Map() };
     chats.set(sessionId, found);
   }
   return found;

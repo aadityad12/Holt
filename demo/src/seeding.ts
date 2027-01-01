@@ -474,7 +474,8 @@ export async function seedAfterStart({
   };
   // The list first: it takes over those Scout knows, with the pick each one came from.
   await api("GET", "/api/scout/pulls");
-  for (const { key, chat } of seed.pulls) {
+  for (const { key, chat, by } of seed.pulls) {
+    if (by !== undefined) continue;
     const link = `https://github.com/${key.replace("#", "/pull/")}`;
     await api("POST", "/api/scout/pulls", { link });
     if (chat === undefined) continue;

@@ -363,6 +363,7 @@ export function NewChatPage({
                 message,
                 permission,
                 ...(forPull && pull.title !== undefined ? { title: pull.title } : {}),
+                ...(forPull && pull.review !== undefined ? { review: pull.review } : {}),
                 ...(uploaded.ids.length > 0 ? { attachment_ids: uploaded.ids } : {}),
                 ...(project === undefined ? {} : { project_id: project.id }),
               });
@@ -374,7 +375,8 @@ export function NewChatPage({
                 ).catch(() => undefined);
               }
               if (issue !== null) keepIssue(session.id, issue);
-              if (pull !== null) {
+              // A review is not the chat the work on it goes on in.
+              if (pull !== null && pull.review === undefined) {
                 await postPull(
                   "/chats",
                   { key: pull.key, session_id: session.id },
@@ -511,7 +513,12 @@ export function NewChatPage({
             Enter to send · Shift+Enter for a new line
           </p>
         )}
-        {project?.repo != null && startsAt === "read" && permission === "read" ? (
+        {forPull && pull.review !== undefined ? (
+          <p className="field-hint">
+            The chat works in a copy of the project with the code of this pull request. Nothing is
+            posted to GitHub.
+          </p>
+        ) : project?.repo != null && !forPull && startsAt === "read" && permission === "read" ? (
           <p className="field-hint">
             {project.repo} is not known to be your own repository, so its chats start at Read only.
           </p>

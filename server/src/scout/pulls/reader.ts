@@ -229,6 +229,7 @@ const issue = written.extend({
   state: z.enum(["open", "closed"]),
   created_at: time,
   updated_at: date,
+  pull_request: z.unknown().optional(),
   state_reason: issueResponseSchema.shape.closed_as.catch(null),
   assignees: people,
   labels,
@@ -706,6 +707,7 @@ export class PullReader {
       });
       return {
         key: `${repo}#${number}`,
+        is_pull: value.pull_request != null,
         url,
         title: value.title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 300),
         state: value.state,

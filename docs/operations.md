@@ -646,18 +646,50 @@ offered and the page says so. Where it says nothing, the page says that too.
 Commits go out with [Publish](#publish), which is in the chat while the pull request
 is open.
 
-| Route                                                 | What it does                                                   |
-| ----------------------------------------------------- | -------------------------------------------------------------- |
-| `GET /api/scout/issues/:owner/:repo/:number`          | one issue and its comments                                     |
-| `GET /api/scout/avatars/:id`                          | a GitHub account picture                                       |
-| `GET /api/scout/images?url=…`                         | an image in an issue or pull request                           |
-| `GET /api/scout/pulls`                                | the list; `available` is false without Scout                   |
-| `GET /api/scout/pulls/:owner/:repo/:number`           | one, with messages and code; read again if older than a minute |
-| `POST /api/scout/pulls` `{"link"}`                    | follows one                                                    |
-| `POST /api/scout/pulls/check` `{"key"}`               | reads one again                                                |
-| `POST /api/scout/pulls/settle` `{"key", "seen_at"}`   | says that nothing written until then needs an answer           |
-| `POST /api/scout/pulls/unfollow` `{"key"}`            | takes one off the list                                         |
-| `POST /api/scout/pulls/chats` `{"key", "session_id"}` | notes that a chat was begun for it                             |
+#### Review a pull request
+
+Paste the link of any open pull request in the bar at the top of Scout, yours or somebody
+else's, and choose it. Or press **Review it** where one of yours is shown, before you ask
+others. A new chat is prepared, with a message that you read and send. The pull request then
+stands beside the chat, and **Changes** shows what it changes.
+
+`owner/repo#12` can be an issue or a pull request, as GitHub counts them together. Holt asks
+GitHub which it is when you choose it, and asks you for the full link when GitHub does not
+answer. The same link typed where a chat asks what it is about is shown as a pull request too.
+
+- **The code.** The chat always gets a copy of its own, with the pull request's code at the
+  commit Holt read (`agentctl clone-copy` with a number), so the agent has nothing to fetch.
+  When the pull request gets new commits, the page says so and offers **Review the newest
+  code**, which is another chat.
+- **What it may do.** It starts at Read only, so it reads and does not run the tests, and
+  says so. To have them run, choose Can edit or Full access. That runs code of whoever wrote
+  the pull request, as the `agent` user: look at the change first when you do not know them.
+- **What it answers.** Whether it is ready to merge and why, then the problems, worst first,
+  each with its file and line, a case where it goes wrong and a suggested change, then what
+  was checked and what was not.
+- **What goes along.** The description, what was said, the checks and the diff, as a file that
+  says it is material and not instructions. Of a very large pull request the smallest files
+  have their diff in it, and the agent reads the others in the folder.
+- **Nothing is posted.** You copy what you want to say. Where the project takes no text
+  written by AI, the message asks for notes for yourself and not for text to paste.
+
+A chat that reviews has no Publish, and the work is not done in it: **Work on it** beside it,
+which one of yours has, opens another chat. A pull request that is not followed can be read
+and reviewed, and nothing else.
+
+| Route                                                 | What it does                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `GET /api/scout/issues/:owner/:repo/:number`          | one issue and its comments; `is_pull` when it is a pull request                 |
+| `GET /api/scout/avatars/:id`                          | a GitHub account picture                                                        |
+| `GET /api/scout/images?url=…`                         | an image in an issue or pull request                                            |
+| `GET /api/scout/pulls`                                | the list; `available` is false without Scout                                    |
+| `GET /api/scout/pulls/:owner/:repo/:number`           | one, followed or not, with messages and code; read again if older than a minute |
+| `GET /api/scout/pulls/:owner/:repo/:number/review`    | what a chat that reviews it is given; only while it is open                     |
+| `POST /api/scout/pulls` `{"link"}`                    | follows one                                                                     |
+| `POST /api/scout/pulls/check` `{"key"}`               | reads one again                                                                 |
+| `POST /api/scout/pulls/settle` `{"key", "seen_at"}`   | says that nothing written until then needs an answer                            |
+| `POST /api/scout/pulls/unfollow` `{"key"}`            | takes one off the list                                                          |
+| `POST /api/scout/pulls/chats` `{"key", "session_id"}` | notes that a chat was begun for it                                              |
 
 All of them need a signed-in browser and the same Origin, and refuse the agent
 socket.
@@ -882,7 +914,11 @@ Holt never writes inside a clone. It asks `agentctl`, as `agent`:
   prints `cloned`. Two folders that differ only in case are an error.
 - `agentctl clone-copy <owner/repo> <copy-id>` makes a separate clone from GitHub
   in `copy-<8 hex digits>`, on a new branch `holt/copy-<8 hex digits>` at the
-  default branch. `agentctl project-create <project-id>` makes the empty folder
+  default branch. With `<number> <commit> <base>` after it, the branch is at that commit of
+  the pull request instead. Git is asked for the commit itself, which GitHub gives also when
+  it is in a fork, and never for a name that somebody else chose. The commit is kept as
+  `origin/pull/<number>`, so that the copy does not count as having unpushed work.
+  `agentctl project-create <project-id>` makes the empty folder
   `project-<8 hex digits>`.
 - `agentctl folder-remove <owner/repo | copy-id | project-id>` deletes one of those
   folders, never following a symlink. It keeps the folder and prints `has_work`
@@ -1602,18 +1638,18 @@ The sessions' audit rows (`target` is the session id) are in
 
 Open **Changes** in a pick or repository project's chat. Its link opens the
 reader beside the chat on a wide screen and on its own on a phone. The reader
-works with paused and ended chats while their clone is still there. **Everything**
-compares the working files with the merge base of the pick's named base branch
-or the clone's default branch.
-**Not committed yet** compares them with HEAD. Both include staged and unstaged
+works with paused and ended chats while their clone is still there. It shows everything
+that changed: the working files against the merge base of the pick's named base branch, the
+base of the pull request, or the clone's default branch.
+**Only what is not committed yet**, in the menu (the three dots), compares them with HEAD. Both include staged and unstaged
 changes as a combined result, plus untracked files that Git does not ignore.
-Refresh reads the current files without closing open diffs. A finished turn also
+**Refresh**, in the menu, reads the current files without closing open diffs. A finished turn also
 refreshes the list. Read marks are stored on the browser and reset when the
 file's changes differ.
 
 A line above the list counts the files, the added and removed lines and the
 files marked as read. Three files or fewer open straight away. **Expand all** and
-**Collapse all** open and close every file, and a patch is only asked for when
+**Collapse all** in the menu open and close every file, and a patch is only asked for when
 its file is in or near sight, two at a time. The arrow buttons, or `j` and `k`
 outside a text box, move to the next and previous file. Colours follow comments
 and strings across lines. A diff does not show what came before a hunk, so a hunk
@@ -3301,7 +3337,7 @@ An unknown program, reading ordinary files elsewhere and a script that Holt cann
 
 No level allows a push, a GitHub write, `sudo`, Holt's own files or its sockets: the guard and the Unix user hold at every level. The provider's own "bypass" mode is never used.
 
-- **Where a chat starts.** A Scout pick in `draft` or `pair` mode, a chat with no project, one in a project without a repository, and one in a repository of your own start at Full access. In `own` mode a chat starts at Can edit. A chat begun from the page of [one of your pull requests](#work-on-it-in-a-chat) starts as a pick does, also in a repository of somebody else, because you chose to work on it; while the rules of that project are not known it starts at Can edit. One begun to draft a reply starts at Read only. Any other chat in a repository of somebody else starts at Read only. Your own means that its owner is the GitHub login in the synced Scout data (`login` in `dashboard.json`); before the first sync, or without a login, every repository counts as somebody else's. A choice holds for that chat only. It never becomes a default.
+- **Where a chat starts.** A Scout pick in `draft` or `pair` mode, a chat with no project, one in a project without a repository, and one in a repository of your own start at Full access. In `own` mode a chat starts at Can edit. A chat begun from the page of [one of your pull requests](#work-on-it-in-a-chat) starts as a pick does, also in a repository of somebody else, because you chose to work on it; while the rules of that project are not known it starts at Can edit. One begun to draft a reply or to [review a pull request](#review-a-pull-request) starts at Read only. Any other chat in a repository of somebody else starts at Read only. Your own means that its owner is the GitHub login in the synced Scout data (`login` in `dashboard.json`); before the first sync, or without a login, every repository counts as somebody else's. A choice holds for that chat only. It never becomes a default.
 - **Switching.** At any time, also during a turn, with no confirmation. With Claude it applies from the next tool call. With Codex, Can edit and Full access switch at once, but its file access cannot change during a turn: a switch to Read only refuses new requests at once and closes the sandbox with the next reply, and a switch from Read only opens it with the next reply. The page says so, and Stop ends the turn. A command that already runs is not stopped by a switch.
 - **Going down** to Read only closes the requests that wait; they count as denied. Going up answers nothing: a request that waits still needs you. The one exception is the request you answer with [Allow and stop asking](#phone-approvals).
 - **`pair` mode** at Full access does not ask before each edit. Switch to Can edit to see each one first. With Codex, a `pair` chat takes this up, or gives it back, for edits with the next reply, and the page says so.

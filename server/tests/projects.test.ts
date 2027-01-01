@@ -381,6 +381,63 @@ describe("a chat in a project", () => {
     );
   });
 
+  it("reviews a pull request in a copy at its commit, Read only, also when the folder is free", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s);
+      const project_id = await repoProject(b);
+      const review = { key: "O/R#12", head: "a".repeat(40), base: "main" };
+      const chat = await b.start(opening({ project_id, review }));
+      expect(chat).toMatchObject({ review, permission: "read", separate_copy: true });
+      const dir = b.dirOf(chat.id);
+      expect(dir).toMatch(COPY);
+      expect(s.clones.runner.cloneCopy).toHaveBeenCalledExactlyOnceWith(
+        "o/r",
+        dir.split("/").at(-1),
+        {
+          number: 12,
+          commit: review.head,
+          base: "main",
+        },
+      );
+      expect(b.manager.publishInfo(chat.id)!.review).toEqual(review);
+    });
+  });
+
+  it("reviews the same commit when a start that failed is tried again", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s);
+      const project_id = await repoProject(b);
+      const review = { key: "o/r#12", head: "a".repeat(40), base: "main" };
+      const request = opening({ project_id, review });
+      s.clones.runner.cloneCopy.mockRejectedValueOnce(new AgentctlError("no network"));
+      expect(await b.manager.startGeneral(request, OWNER)).toMatchObject({ ok: false });
+      await b.start({ ...request, review: { ...review, head: "b".repeat(40) } });
+      expect(s.clones.runner.cloneCopy.mock.calls.map(([, , pull]) => pull?.commit)).toEqual([
+        review.head,
+        review.head,
+      ]);
+    });
+  });
+
+  it("refuses to review a pull request of another project, or in no project", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s);
+      const project_id = await repoProject(b);
+      const review = { key: "o/other#12", head: "a".repeat(40), base: "main" };
+      for (const request of [opening({ project_id, review }), opening({ review })]) {
+        expect(await b.manager.startGeneral(request, OWNER)).toMatchObject({
+          ok: false,
+          status: 400,
+        });
+      }
+      expect(s.clones.runner.cloneCopy).not.toHaveBeenCalled();
+      for (const bad of [{ head: "main" }, { key: "o/r" }, { base: "" }, { more: 1 }]) {
+        const body = opening({ project_id, review: { ...review, ...bad } });
+        expect(startSessionRequestSchema.safeParse(body).success, JSON.stringify(bad)).toBe(false);
+      }
+    });
+  });
+
   it("holds one chat at a time when the project has no repository", async () => {
     await withSessions(async (s) => {
       const b = boot(s);

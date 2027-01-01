@@ -1,6 +1,6 @@
 /** What the work is about: the issue, Scout's briefing of it, and the pull request it led to. */
 import { pullKeyParts, type IssueResponse, type PullDto, type SessionDto } from "@holt/shared";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { fetchIssue } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 import { WorkBriefing } from "../components/WorkBriefing.js";
@@ -18,17 +18,24 @@ export type ContextTab = "issue" | "briefing" | "pull";
 function Issue({
   issueKey,
   onQuote,
+  onPull,
   onUnauthorized,
 }: {
   issueKey: string;
   onQuote: (text: string) => void;
+  /** The number is not an issue's, but a pull request's. */
+  onPull: () => void;
   onUnauthorized: () => void;
 }) {
   const read = useCallback((signal: AbortSignal) => fetchIssue(issueKey, { signal }), [issueKey]);
   const { value: issue, error, again } = useReading<IssueResponse>(read, onUnauthorized);
+  const isPull = issue?.is_pull === true;
+  useEffect(() => {
+    if (isPull) onPull();
+  }, [isPull, onPull]);
   if (issue === null) {
     return error === "" ? (
-      <p className="bench-note">Reading the issue…</p>
+      <p className="bench-note">Asking GitHub…</p>
     ) : (
       <LoadError message={error} onRetry={again} />
     );
@@ -43,7 +50,13 @@ function Issue({
   );
 }
 
-function ChooseIssue({ repo, onChoose }: { repo: string | null; onChoose: (key: string) => void }) {
+function ChooseIssue({
+  repo,
+  onChoose,
+}: {
+  repo: string | null;
+  onChoose: (key: string, isPull: boolean) => void;
+}) {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   return (
@@ -52,16 +65,14 @@ function ChooseIssue({ repo, onChoose }: { repo: string | null; onChoose: (key: 
       onSubmit={(event) => {
         event.preventDefault();
         const number = /^#?([1-9]\d{0,8})$/.exec(text.trim())?.[1];
-        const key =
-          number !== undefined && repo !== null
-            ? `${repo}#${number}`
-            : (targetOf(text)?.issue ?? null);
-        if (key === null || pullKeyParts(key) === undefined) {
-          setError("Enter the number of an issue, or paste its link.");
-        } else onChoose(key);
+        const about = targetOf(text)?.about;
+        const key = number !== undefined && repo !== null ? `${repo}#${number}` : about?.key;
+        if (key === undefined || pullKeyParts(key) === undefined) {
+          setError("Enter the number of an issue or a pull request, or paste its link.");
+        } else onChoose(key, about?.kind === "pull");
       }}
     >
-      <label htmlFor="context-issue">Which issue is this about?</label>
+      <label htmlFor="context-issue">Which issue or pull request is this about?</label>
       <div>
         <input
           id="context-issue"
@@ -115,23 +126,54 @@ export function ContextPane({
   onUnauthorized: () => void;
 }) {
   const [chosen, setChosen] = useState<ContextTab | null>(first);
+  /** The number that was named for the chat when it is a pull request's. */
+  const [namedPull, setNamedPull] = useState<string | null>(null);
+  const review = session.review ?? null;
+  const pullKey = review?.key ?? pull?.key;
+  const pullLabel = (key: string) => `Pull request #${pullKeyParts(key)?.number}`;
   const tabs: { id: ContextTab; label: string }[] = [
-    { id: "issue", label: "Issue" },
+    {
+      id: "issue",
+      label: issueKey !== null && namedPull === issueKey ? pullLabel(issueKey) : "Issue",
+    },
     ...(session.slug === null ? [] : [{ id: "briefing" as const, label: "Briefing" }]),
-    ...(pull === undefined ? [] : [{ id: "pull" as const, label: `Pull request #${pull.number}` }]),
+    ...(pullKey === undefined ? [] : [{ id: "pull" as const, label: pullLabel(pullKey) }]),
   ];
-  const usual: ContextTab = pull?.state === "open" && pull.turn === "you" ? "pull" : "issue";
+  if (review !== null) tabs.reverse();
+  const usual: ContextTab =
+    review !== null || (pull?.state === "open" && pull.turn === "you") ? "pull" : "issue";
   const wanted = chosen ?? usual;
   const tab = tabs.some(({ id }) => id === wanted) ? wanted : "issue";
+  const showPull = (key: string) => (
+    <Pull
+      key={key}
+      pullKey={key}
+      known={pull?.key === key ? pull : undefined}
+      reviewed={review?.key === key ? review.head : undefined}
+      onHandoff={onHandoff}
+      onGoTo={onGoTo}
+      onChanged={onPullsChanged}
+      onUnauthorized={onUnauthorized}
+    />
+  );
   const views: Record<ContextTab, () => ReactNode> = {
     issue: () =>
       issueKey === null ? (
-        <ChooseIssue repo={repo} onChoose={onIssue} />
+        <ChooseIssue
+          repo={repo}
+          onChoose={(key, isPull) => {
+            if (isPull) setNamedPull(key);
+            onIssue(key);
+          }}
+        />
+      ) : namedPull === issueKey ? (
+        showPull(issueKey)
       ) : (
         <Issue
           key={issueKey}
           issueKey={issueKey}
           onQuote={onQuote}
+          onPull={() => setNamedPull(issueKey)}
           onUnauthorized={onUnauthorized}
         />
       ),
@@ -143,21 +185,10 @@ export function ContextPane({
         onUnauthorized={onUnauthorized}
       />
     ),
-    pull: () =>
-      pull === undefined ? null : (
-        <Pull
-          key={pull.key}
-          pullKey={pull.key}
-          known={pull}
-          onHandoff={onHandoff}
-          onGoTo={onGoTo}
-          onChanged={onPullsChanged}
-          onUnauthorized={onUnauthorized}
-        />
-      ),
+    pull: () => (pullKey === undefined ? null : showPull(pullKey)),
   };
   return (
-    <section className="context-pane" aria-label="Issue">
+    <section className="context-pane" aria-label={review === null ? "Issue" : "Pull request"}>
       <TabStrip active={tab}>
         {tabs.map(({ id, label }) => (
           <div key={id} className="code-tab" data-active={id === tab}>

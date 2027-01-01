@@ -67,6 +67,13 @@ export function togglePane(panes: Panes, pane: Pane): Panes {
   return Object.values(next).some(Boolean) ? next : panes;
 }
 
+/** With nothing to read in it, the issue's pane stays closed until it is asked for. */
+export function shownPanes(panes: Panes, bare: boolean, asked: boolean): Panes {
+  if (!bare) return panes;
+  const shown = { ...panes, issue: asked };
+  return Object.values(shown).some(Boolean) ? shown : { ...shown, chat: true };
+}
+
 export const parseFlag = (found: unknown): boolean => found === true;
 
 /** The issue the owner put beside a chat that did not begin with one. */

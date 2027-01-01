@@ -55,6 +55,8 @@ export type SaveFileResponse = z.infer<typeof saveFileResponseSchema>;
 /** `GET /api/scout/issues/:owner/:repo/:number`: an issue as GitHub has it. Its text is Markdown. */
 export const issueResponseSchema = z.object({
   key: z.string(),
+  /** GitHub counts both together: this number is a pull request. */
+  is_pull: z.boolean(),
   url: z.string().startsWith("https://github.com/"),
   title: z.string(),
   state: z.enum(["open", "closed"]),

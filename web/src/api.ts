@@ -49,6 +49,7 @@ import {
   projectsResponseSchema,
   publishPreviewSchema,
   pullDetailResponseSchema,
+  pullReviewResponseSchema,
   pullKeyParts,
   pullResponseSchema,
   pullsResponseSchema,
@@ -118,6 +119,7 @@ import {
   type RemoveProjectRequest,
   type PublishPreview,
   type PullDetailResponse,
+  type PullReviewResponse,
   type PullDto,
   type PullsResponse,
   type PublishResponse,
@@ -1178,6 +1180,15 @@ export function fetchPull(
   return apiRequest(`/api/scout/pulls/${parts.repo}/${parts.number}`, {
     schema: pullDetailResponseSchema,
     ...options,
+  });
+}
+
+/** What a chat that reviews it is given. */
+export function fetchPullReview(key: string): Promise<PullReviewResponse> {
+  const parts = pullKeyParts(key);
+  if (parts === undefined) return Promise.reject(new Error("Not a pull request."));
+  return apiRequest(`/api/scout/pulls/${parts.repo}/${parts.number}/review`, {
+    schema: pullReviewResponseSchema,
   });
 }
 

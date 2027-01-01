@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isProjectRepo } from "./projects.js";
-import { SESSION_ID_RE } from "./sessions.js";
+import { reviewRefSchema, SESSION_ID_RE } from "./sessions.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 z.config({ jitless: true });
@@ -47,7 +47,7 @@ export const pullSchema = z.object({
   state: z.enum(["open", "merged", "closed"]),
   /** When it was merged or closed. */
   finished_at: z.string().nullable(),
-  /** Null once it is merged or closed. */
+  /** Null once it is merged or closed, and for one that is not followed. */
   turn: pullTurnSchema.nullable(),
   /** Why, in one sentence of Holt's own. */
   reason: z.string(),
@@ -187,6 +187,10 @@ export const pullDetailResponseSchema = z.object({
   messages: z.array(pullMessageSchema),
   /** The messages that nothing shows to be answered: of a discussion in the code, its last one. */
   open: z.array(z.string()),
+  /** Whether it is on the owner's list. Any other can be read and reviewed, and nothing more. */
+  followed: z.boolean(),
+  /** The commit its code is at. Null when GitHub could not be read since Holt started. */
+  commit: z.string().nullable(),
   /** Older messages were left out. */
   messages_cut: z.boolean(),
   /** Null when the code could not be read. */
@@ -208,6 +212,14 @@ export const pullDetailResponseSchema = z.object({
     .nullable(),
 });
 
+/** `GET /api/scout/pulls/:owner/:repo/:number/review`: what a chat that reviews it is given. */
+export const pullReviewResponseSchema = pullTaskSchema.extend({
+  review: reviewRefSchema,
+  /** What GitHub shows of it, as one file that says it is material and not instructions. */
+  material: z.string(),
+});
+
+export type PullReviewResponse = z.infer<typeof pullReviewResponseSchema>;
 export type PullTurn = z.infer<typeof pullTurnSchema>;
 export type PullDto = z.infer<typeof pullSchema>;
 export type PullsResponse = z.infer<typeof pullsResponseSchema>;

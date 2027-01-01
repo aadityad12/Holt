@@ -8,16 +8,25 @@ import { App } from "../src/App.js";
 import { pathsOfBriefing } from "../src/scout/Bench.js";
 import { quoteOf } from "../src/github/quote.js";
 import { findFiles, foldersOf } from "../src/scout/FileTree.js";
-import { parseLayout, togglePane } from "../src/scout/layout.js";
+import { parseLayout, shownPanes, togglePane } from "../src/scout/layout.js";
 import { chatOfPull, groupByRepo, parsePins, togglePin } from "../src/scout/repos.js";
 import { ScoutChats } from "../src/scout/ScoutRail.js";
 import { targetOf } from "../src/scout/start.js";
 import { startOptions } from "../src/scout/StartBar.js";
 
+/** What the open chat says of its agent. */
+let live: (state: object) => void;
 vi.mock("../src/components/ChatView.js", () => ({
-  ChatView: ({ insertDraft }: { insertDraft: { text: string } | null }) => (
-    <div data-testid="chat-view">{insertDraft?.text}</div>
-  ),
+  ChatView: ({
+    insertDraft,
+    onLiveState,
+  }: {
+    insertDraft: { text: string } | null;
+    onLiveState: (state: object) => void;
+  }) => {
+    live = onLiveState;
+    return <div data-testid="chat-view">{insertDraft?.text}</div>;
+  },
   isSendKey: () => false,
 }));
 
@@ -79,18 +88,24 @@ const pick = (over: Partial<InboxItem> = {}): InboxItem => ({
 });
 
 describe("targetOf", () => {
+  const widget = (kind?: string) => ({
+    repo: "acme/widget",
+    about: kind === undefined ? null : { key: "acme/widget#42", kind },
+  });
   it.each([
-    ["https://github.com/acme/widget", { repo: "acme/widget", issue: null }],
-    ["github.com/acme/widget.git", { repo: "acme/widget", issue: null }],
-    ["git@github.com:acme/widget.git", { repo: "acme/widget", issue: null }],
-    [" acme/widget ", { repo: "acme/widget", issue: null }],
-    ["acme/widget#42", { repo: "acme/widget", issue: "acme/widget#42" }],
-    [
-      "https://github.com/acme/widget/issues/42#issuecomment-1",
-      { repo: "acme/widget", issue: "acme/widget#42" },
-    ],
-    ["https://github.com/acme/widget/tree/main/src", { repo: "acme/widget", issue: null }],
+    ["https://github.com/acme/widget", widget()],
+    ["github.com/acme/widget.git", widget()],
+    ["git@github.com:acme/widget.git", widget()],
+    [" acme/widget ", widget()],
+    ["https://github.com/acme/widget/issues/42#issuecomment-1", widget("issue")],
+    ["https://github.com/acme/widget/pull/42", widget("pull")],
+    ["github.com/acme/widget/pull/42/files?w=1", widget("pull")],
+    // The two count together: a number alone does not say which it is.
+    ["acme/widget#42", widget("unknown")],
+    ["https://github.com/acme/widget/tree/main/src", widget()],
+    ["https://github.com/acme/widget/pulls", widget()],
     ["https://evil.example/acme/widget", null],
+    ["https://evil.example/acme/widget/pull/42", null],
     ["fix the loader", null],
     ["", null],
   ])("reads %j", (text, target) => {
@@ -114,6 +129,27 @@ describe("startOptions", () => {
       "issue:acme/widget#7",
       "repo:project-00000001",
     ]);
+  });
+
+  it("offers to review a pull request, and says when a number may be either", () => {
+    const [review, ...others] = startOptions(
+      "https://github.com/acme/widget/pull/42",
+      [pick()],
+      [project()],
+    );
+    expect(review).toMatchObject({
+      kind: "pull",
+      label: "Pull request acme/widget#42",
+      hint: "New chat",
+    });
+    expect(others.map(({ id }) => id)).toEqual(["repo:project-00000001"]);
+    expect(startOptions("new/repo#7", [], [])[0]).toMatchObject({
+      kind: "unknown",
+      label: "new/repo#7",
+      hint: "Issue or pull request",
+    });
+    // A pick is an issue.
+    expect(ids("acme/widget#42")[0]).toBe("pick:acme/widget#42");
   });
 
   it("offers to clone a repository that is not here", () => {
@@ -252,6 +288,19 @@ describe("the workbench's helpers", () => {
     ).toEqual(usual);
   });
 
+  it("keeps the issue's pane closed while there is nothing in it, until it is asked for", () => {
+    const all = { chat: true, code: true, issue: true };
+    expect(shownPanes(all, false, false)).toBe(all);
+    expect(shownPanes(all, true, false)).toEqual({ ...all, issue: false });
+    expect(shownPanes({ ...all, issue: false }, true, true)).toEqual(all);
+    // Never nothing at all.
+    expect(shownPanes({ chat: false, code: false, issue: true }, true, false)).toEqual({
+      chat: true,
+      code: false,
+      issue: false,
+    });
+  });
+
   it("finds files by any part of their path, those with it in their name first", () => {
     const paths = ["src/loader/index.ts", "src/loader.ts", "README.md"];
     expect(findFiles(paths, "loader")).toEqual(["src/loader.ts", "src/loader/index.ts"]);
@@ -312,12 +361,15 @@ describe("Scout on a wide screen", () => {
   let loadSessions: () => Promise<SessionsResponse>;
   let posts: { url: string; body: unknown }[];
   let refuse = false;
+  /** What is answered besides, or instead. */
+  let more: Record<string, unknown>;
 
   beforeEach(() => {
     // The editor measures its text, which jsdom does not lay out.
     Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
     posts = [];
     refuse = false;
+    more = {};
     window.localStorage.clear();
     loadSessions = async () => ({
       max_sessions: 3,
@@ -375,10 +427,13 @@ describe("Scout on a wide screen", () => {
         open: [message.id],
         files: [],
         files_cut: false,
+        followed: true,
+        commit: "a".repeat(40),
         chat: null,
       },
       "/api/scout/issues/acme/widget/42": {
         key: "acme/widget#42",
+        is_pull: false,
         url: "https://github.com/acme/widget/issues/42",
         title: "Crash on an empty list",
         state: "open",
@@ -410,7 +465,9 @@ describe("Scout on a wide screen", () => {
     };
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       if (init.method === "POST") {
-        const body = JSON.parse(String(init.body)) as { start_anyway?: boolean };
+        const body = (typeof init.body === "string" ? JSON.parse(init.body) : {}) as {
+          start_anyway?: boolean;
+        };
         posts.push({ url, body });
         if (url === "/api/sessions" && refuse && body.start_anyway !== true) {
           return new Response(
@@ -427,11 +484,14 @@ describe("Scout on a wide screen", () => {
             { status: 409 },
           );
         }
+        if (url in more) return new Response(JSON.stringify(more[url]));
         if (url === "/api/sessions") {
           return new Response(JSON.stringify({ session: chat }), { status: 201 });
         }
       }
-      const found = url.includes("/changes?") ? { scope: "everything", files: [] } : answers[url];
+      const found =
+        more[url] ??
+        (url.includes("/changes?") ? { scope: "everything", files: [] } : answers[url]);
       return found === undefined
         ? new Response("{}", { status: 404 })
         : new Response(JSON.stringify(found));
@@ -590,7 +650,7 @@ describe("Scout on a wide screen", () => {
   it("shows an issue that is named for the chat, and remembers it", async () => {
     open(`/work/${chat.id}/chat`);
     fireEvent.click(await screen.findByRole("button", { name: "Issue", pressed: false }));
-    const field = await screen.findByLabelText("Which issue is this about?");
+    const field = await screen.findByLabelText("Which issue or pull request is this about?");
     const show = () => fireEvent.click(screen.getByRole("button", { name: "Show it here" }));
     fireEvent.change(field, { target: { value: "the crash" } });
     show();
@@ -599,6 +659,308 @@ describe("Scout on a wide screen", () => {
     show();
     expect(await screen.findByRole("heading", { name: "Crash on an empty list" })).toBeTruthy();
     expect(window.localStorage.getItem(`holt:scout:issue:${chat.id}`)).toBe('"acme/widget#42"');
+  });
+
+  /** One nobody follows, as GitHub shows it. */
+  const unfollowed = (commit = "a".repeat(40)) => ({
+    pull: pull({
+      key: "acme/widget#77",
+      number: 77,
+      title: "Load in parts",
+      turn: null,
+      reason: "",
+    }),
+    about: null,
+    messages: [],
+    messages_cut: false,
+    open: [],
+    files: [],
+    files_cut: false,
+    followed: false,
+    commit,
+    chat: null,
+  });
+  const ref = { key: "acme/widget#77", head: "a".repeat(40), base: "main" };
+  const changed = (path: string) => ({
+    id: "1".repeat(64),
+    version: "2".repeat(64),
+    path,
+    old_path: null,
+    status: "M",
+    added: 1,
+    removed: 0,
+    binary: false,
+    link: false,
+    submodule: false,
+  });
+  let chats = 0;
+  /** A chat of its own for each test: which files are open in one outlives its page. */
+  let chatId: string;
+  beforeEach(() => {
+    chatId = `holt-${String((chats += 1)).padStart(8, "0")}`;
+  });
+  /** The page of a chat that is like this. */
+  const openChat = (over: Partial<SessionDto>, files: object[] = []) => {
+    const id = chatId;
+    const shown = session({ id, key: null, title: "Look around", ...over });
+    more[`/api/sessions/${id}`] = { session: shown, owner_shell_enabled: false };
+    more[`/api/sessions/${id}/files`] = { state: "ok", paths: ["README.md"], cut: false };
+    more[`/api/sessions/${id}/changes?scope=everything`] = { state: "ok", files };
+    const before = loadSessions();
+    loadSessions = async () => {
+      const known = await before;
+      return { ...known, sessions: [...known.sessions, shown] };
+    };
+    open(`/work/${id}/chat`);
+  };
+  const paste = async (text: string) => {
+    open("/picks");
+    await screen.findByRole("button", { name: "Loader crashes on an empty list" });
+    const field = screen.getByRole("combobox", { name: "New chat" });
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.keyDown(field, { key: "Enter" });
+  };
+  const written = async () =>
+    (await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Message" })).value;
+  const MODELS = {
+    last_choice: null,
+    providers: [
+      {
+        provider: "claude",
+        label: "Claude Code",
+        source: "config",
+        default_model: "sonnet",
+        default_effort: null,
+        models: [{ id: "sonnet", display_name: "Sonnet", supported_efforts: [] }],
+      },
+    ],
+  };
+
+  it("reviews a pull request whose link is pasted, in a chat that only looks", async () => {
+    more["/api/scout/pulls/acme/widget/77/review"] = {
+      title: "Review #77: Load in parts",
+      message: "Review it.",
+      review: ref,
+      material: "MATERIAL",
+    };
+    more["/api/chat/models"] = MODELS;
+    more["/api/chat/attachments"] = {
+      attachment: {
+        id: "att_0123456789abcdef01234567",
+        name: "pull-request-77.txt",
+        size_bytes: 8,
+        media_type: "text/plain",
+        kind: "text",
+      },
+    };
+    const taken = await loadSessions();
+    loadSessions = async () => ({ ...taken, max_sessions: 4 });
+    await paste("https://github.com/acme/widget/pull/77/files");
+    expect(await written()).toBe("Review it.");
+    // The owner reads it, and sends it.
+    expect(posts.filter(({ url }) => url === "/api/sessions")).toEqual([]);
+    await screen.findByText("pull-request-77.txt");
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(posts.find(({ url }) => url === "/api/sessions")?.body).toMatchObject({
+        project_id: "project-00000001",
+        title: "Review #77: Load in parts",
+        message: "Review it.",
+        permission: "read",
+        review: ref,
+      }),
+    );
+    // The work on one of the owner's would otherwise go on in the chat that reviews it.
+    await screen.findByTestId("chat-view");
+    expect(posts.some(({ url }) => url === "/api/scout/pulls/chats")).toBe(false);
+  });
+
+  it("looks up what a number is, and asks for the link when it cannot", async () => {
+    more["/api/scout/pulls/acme/widget/77/review"] = {
+      title: "Review #77",
+      message: "Review it.",
+      review: ref,
+      material: "",
+    };
+    const issue = {
+      key: "acme/widget#77",
+      is_pull: true,
+      url: "https://github.com/acme/widget/issues/77",
+      title: "Load in parts",
+      state: "open",
+      closed_as: null,
+      updated_at: AT,
+      labels: [],
+      assignees: [],
+      messages: [],
+      messages_cut: false,
+      read_at: AT,
+    };
+    more["/api/scout/issues/acme/widget/77"] = issue;
+    await paste("acme/widget#77");
+    expect(await written()).toBe("Review it.");
+    cleanup();
+
+    more["/api/scout/issues/acme/widget/77"] = { ...issue, is_pull: false };
+    await paste("acme/widget#77");
+    expect(await written()).toMatch(/^Read acme\/widget#77/);
+    cleanup();
+
+    const base = globalThis.fetch;
+    const fail = (status: number) =>
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+        url === "/api/scout/issues/acme/widget/77"
+          ? Promise.resolve(new Response(JSON.stringify({ error: "No answer." }), { status }))
+          : base(url, init),
+      );
+    fail(502);
+    await paste("acme/widget#77");
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /issue or a pull request\. Paste its full link/,
+    );
+    cleanup();
+    fail(404);
+    await paste("acme/widget#77");
+    expect((await screen.findByRole("alert")).textContent).toBe("No answer.");
+  });
+
+  it("has the pull request beside the chat that reviews it", async () => {
+    more["/api/scout/pulls/acme/widget/77"] = unfollowed();
+    openChat({ review: ref });
+    const beside = await screen.findByRole("region", { name: "Pull request" });
+    expect(await within(beside).findByRole("heading", { name: "Load in parts" })).toBeTruthy();
+    expect(within(beside).getByRole("button", { name: "Pull request #77" }).ariaPressed).toBe(
+      "true",
+    );
+    expect(screen.queryByText(/is this about\?/)).toBeNull();
+    // It is under review here already, and it is not the owner's to publish.
+    expect(screen.queryByRole("button", { name: /^Review/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
+  });
+
+  it("does the work on a pull request in another chat than the one that reviews it", async () => {
+    const own = { title: "Fix #77", message: "Fix it." };
+    more["/api/scout/pulls/acme/widget/77"] = {
+      ...unfollowed(),
+      followed: true,
+      chat: {
+        material: "M",
+        fix: own,
+        reply: { title: "Reply #77", message: "Draft it." },
+        reply_note: "You send it.",
+        checks: [],
+      },
+    };
+    openChat({ review: ref, status: "running" });
+    fireEvent.click(await screen.findByRole("button", { name: "Draft a reply" }));
+    await waitFor(() => expect(screen.getByTestId("chat-view").textContent).toBe("Draft it."));
+    fireEvent.click(screen.getByRole("button", { name: "Work on it" }));
+    expect(await screen.findByRole("heading", { name: "New chat" })).toBeTruthy();
+    expect(await written()).toBe("Fix it.");
+  });
+
+  it("says nothing of new commits when GitHub cannot be read", async () => {
+    more["/api/scout/pulls/acme/widget/77"] = { ...unfollowed(), followed: true, commit: null };
+    openChat({ review: ref });
+    await screen.findByRole("heading", { name: "Load in parts" });
+    expect(await screen.findByText(/^Checked/)).toBeTruthy();
+    expect(screen.queryByText(/new commits/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Review/ })).toBeNull();
+  });
+
+  it("offers a new review once the pull request has newer code", async () => {
+    more["/api/scout/pulls/acme/widget/77"] = unfollowed("b".repeat(40));
+    openChat({ review: ref });
+    expect(await screen.findByText("It has new commits since this review began.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review the newest code" })).toBeTruthy();
+  });
+
+  it("asks what a chat is about only when the owner opens that", async () => {
+    openChat({});
+    const pane = await screen.findByRole("button", { name: "Issue" });
+    await screen.findByRole("region", { name: "Code" });
+    expect(pane.ariaPressed).toBe("false");
+    expect(screen.queryByText(/is this about\?/)).toBeNull();
+    fireEvent.click(pane);
+    const field = await screen.findByLabelText("Which issue or pull request is this about?");
+    // A pull request named here is shown as one, and not called an issue.
+    more["/api/scout/pulls/acme/widget/77"] = unfollowed();
+    fireEvent.change(field, { target: { value: "https://github.com/acme/widget/pull/77" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show it here" }));
+    expect(await screen.findByRole("heading", { name: "Load in parts" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pull request #77" })).toBeTruthy();
+    expect(screen.queryByText("Asking GitHub…")).toBeNull();
+  });
+
+  it("opens an ended chat on all its changes", async () => {
+    openChat({ status: "ended" }, [changed("src/loader.ts")]);
+    expect(await screen.findByRole("heading", { name: "Changes" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Close loader.ts" })).toBeNull();
+  });
+
+  it.each([
+    ["waits", "idle", true],
+    ["works", "working", false],
+  ])("opens a chat that %s on what one comes for", async (_state, agent, all) => {
+    openChat({}, [changed("src/loader.ts")]);
+    await screen.findByRole("button", { name: "Changes (1)" });
+    // Not before it is known which.
+    expect(screen.queryByRole("heading", { name: "Changes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close loader.ts" })).toBeNull();
+    act(() => live({ agent, connection: "connected" }));
+    if (all) expect(await screen.findByRole("heading", { name: "Changes" })).toBeTruthy();
+    else expect(await screen.findByRole("button", { name: "Close loader.ts" })).toBeTruthy();
+  });
+
+  it("opens on the changes when one comes back after the agent was done", async () => {
+    const file = changed("src/loader.ts");
+    openChat({}, [file]);
+    await screen.findByRole("button", { name: "Changes (1)" });
+    act(() => live({ agent: "working", connection: "connected" }));
+    await screen.findByRole("button", { name: "Close loader.ts" });
+    // It does not take the owner away from what they read.
+    act(() => live({ agent: "idle", connection: "connected" }));
+    expect(screen.queryByRole("heading", { name: "Changes" })).toBeNull();
+    cleanup();
+    openChat({ status: "ended" }, [file]);
+    await screen.findByRole("heading", { name: "Changes" });
+    // What the owner opened is still there.
+    fireEvent.click(screen.getByRole("button", { name: "loader.ts" }));
+    cleanup();
+    openChat({ status: "ended" }, [file]);
+    await screen.findByRole("button", { name: "Close loader.ts" });
+    expect(screen.queryByRole("heading", { name: "Changes" })).toBeNull();
+  });
+
+  it("has what is used while reading in the toolbar, and the rest in one menu", async () => {
+    openChat({ status: "ended" }, [
+      changed("src/loader.ts"),
+      { ...changed("b.ts"), id: "3".repeat(64) },
+    ]);
+    await screen.findByRole("heading", { name: "Changes" });
+    const bar = document.querySelector<HTMLElement>(".changes-toolbar")!;
+    const controls = [...bar.querySelectorAll("select, button")].map(
+      (control) => control.ariaLabel ?? control.textContent,
+    );
+    expect(controls).toEqual([
+      "Jump to file",
+      "Unread (2)",
+      "↑ Previous file",
+      "↓ Next file",
+      "More for these changes",
+    ]);
+    const menu = within(bar).getByRole("button", { name: "More for these changes" });
+    fireEvent.click(menu);
+    expect(within(bar).getByRole("button", { name: "Collapse all" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(within(bar).queryByRole("button", { name: "Collapse all" })).toBeNull();
+    fireEvent.click(menu);
+    fireEvent.click(within(bar).getByRole("button", { name: "Only what is not committed yet" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show everything" }));
+    expect((await screen.findAllByText("src/loader.ts")).length).toBeGreaterThan(0);
   });
 
   it("leaves a chat without a repository to Chat, with no code beside it", async () => {

@@ -95,6 +95,8 @@ const detail = (over: Partial<PullDetailResponse> = {}): PullDetailResponse => (
   ],
   files_cut: false,
   open: [],
+  followed: true,
+  commit: "a".repeat(40),
   chat: {
     material: "MATERIAL",
     fix: { title: "Fix #12: Fix the widget", message: "Fix it." },
@@ -181,6 +183,14 @@ function serve(over: Partial<Server> = {}): Server {
         : answer(200, { available: server.available, pulls: server.pulls });
     }
     if (url === "/api/scout/pulls/octo/widgets/12") return answer(200, server.detail);
+    if (url === "/api/scout/pulls/octo/widgets/12/review") {
+      return answer(200, {
+        title: "Review #12: Fix the widget",
+        message: "Review it.",
+        review: { key: "octo/widgets#12", head: "a".repeat(40), base: "main" },
+        material: "MATERIAL",
+      });
+    }
     if (url === "/api/projects") return answer(200, { projects: server.projects });
     return new Promise<Response>(() => undefined);
   });
@@ -400,6 +410,34 @@ describe("the page of a pull request", () => {
     expect(screen.queryByRole("button", { name: /Work on it|reply/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
     expect(button("Stop following")).toBeTruthy();
+  });
+
+  it("can only be read and reviewed when it is not followed", async () => {
+    serve({
+      pulls: [],
+      projects: [PROJECT],
+      detail: detail({
+        followed: false,
+        chat: null,
+        pull: pull({ turn: null, reason: "", can_settle: false }),
+      }),
+    });
+    await page();
+    const review = await screen.findByRole("button", { name: "Review it" });
+    for (const name of [/follow/, /^Check now/, /Work on it/]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(document.querySelector(".pull-turn")).toBeNull();
+    fireEvent.click(review);
+    expect(await screen.findByRole("heading", { name: "New chat" })).toBeTruthy();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe(
+      "Review it.",
+    );
+    expect(
+      await screen.findByRole("button", { name: "Choose permission: Read only" }),
+    ).toBeTruthy();
+    expect(screen.getByText(/works in a copy of the project/)).toBeTruthy();
+    expect(screen.queryByText(/is not known to be your own repository/)).toBeNull();
   });
 
   it("says why GitHub could not be read", async () => {

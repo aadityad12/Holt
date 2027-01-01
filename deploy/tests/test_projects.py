@@ -47,6 +47,11 @@ class FoldersTestCase(unittest.TestCase):
             if done.returncode == 0:
                 git(local[-1], "remote", "set-url", "origin", "https://github.com/o/r")
             return done
+        if "fetch" in argv:
+            return subprocess.run(
+                ["/usr/bin/git", "fetch", "-q", self.upstream, argv[-1]],
+                capture_output=True, text=True,
+            )
         return agentctl.run_command(argv, **kwargs)
 
     def agentctl(self, *argv: str) -> tuple[int, str, str]:
@@ -84,10 +89,53 @@ class CloneCopyTest(FoldersTestCase):
                 self.assertEqual(code, 1)
                 self.assertEqual(os.listdir(self.root), [])
 
+    def pull_request(self) -> str:
+        """A commit that only a pull request has, as GitHub keeps it. Returns its name."""
+        git(self.upstream, "switch", "-q", "-c", "theirs")
+        commit(self.upstream, "theirs.txt")
+        head = git(self.upstream, "rev-parse", "HEAD").strip()
+        git(self.upstream, "switch", "-q", "main")
+        git(self.upstream, "update-ref", "refs/pull/12/head", head)
+        git(self.upstream, "branch", "-q", "-D", "theirs")
+        git(self.upstream, "config", "uploadpack.allowAnySHA1InWant", "true")
+        return head
+
+    def test_stands_at_the_commit_of_a_pull_request(self) -> None:
+        head = self.pull_request()
+        code, out, err = self.agentctl("clone-copy", "o/r", COPY, "12", head, "main")
+        self.assertEqual((code, out), (0, "cloned"), err)
+        self.assertEqual(git(self.copy, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual(git(self.copy, "branch", "--show-current").strip(), "holt-abcdef12")
+        self.assertTrue(os.path.exists(os.path.join(self.copy, "theirs.txt")))
+        self.assertEqual(git(self.copy, "diff", "--name-only", "origin/main...HEAD").split(), ["theirs.txt"])
+        # It is on GitHub, so nothing would be lost with the copy.
+        self.assertEqual(self.agentctl("folder-remove", COPY)[:2], (0, "deleted"))
+        fetch = next(call for call in self.calls if "fetch" in call)
+        self.assertEqual(fetch[-2:], ["origin", f"+{head}:refs/remotes/origin/pull/12"])
+        self.assertIn("core.hooksPath=/dev/null", fetch)
+        self.assertIn("submodule.recurse=false", fetch)
+
+    def test_a_commit_that_is_not_there_leaves_nothing(self) -> None:
+        self.pull_request()
+        code, _, err = self.agentctl("clone-copy", "o/r", COPY, "12", "f" * 40, "main")
+        self.assertEqual(code, 1)
+        self.assertIn("could not be fetched from GitHub", err)
+        self.assertEqual(os.listdir(self.root), [])
+
+    def test_a_base_that_is_gone_is_no_reason_to_refuse(self) -> None:
+        head = self.pull_request()
+        self.assertEqual(
+            self.agentctl("clone-copy", "o/r", COPY, "12", head, "gone/branch")[:2], (0, "cloned")
+        )
+
     def test_refuses_other_names_and_a_symlink_in_its_place(self) -> None:
         for argv in (
             ["o/r"], ["o/r", "../x"], ["o/r", "copy-ABCDEF12"], ["o/r", "o__r"], ["o/r", EMPTY],
             ["--help", COPY], ["o/r", COPY, "x"], ["o/r", COPY + "\n"],
+            ["o/r", COPY, "12"], ["o/r", COPY, "0", "a" * 40, "main"],
+            ["o/r", COPY, "-1", "a" * 40, "main"], ["o/r", COPY, "12", "main", "main"],
+            ["o/r", COPY, "12", "a" * 39, "main"], ["o/r", COPY, "12", "a" * 40, "--upload-pack=x"],
+            ["o/r", COPY, "12", "a" * 40, "a..b"], ["o/r", COPY, "12", "a" * 40, "main", "x"],
         ):
             with self.subTest(argv):
                 self.assertEqual(self.agentctl("clone-copy", *argv)[0], 2)

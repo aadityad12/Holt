@@ -11,20 +11,22 @@ import { useNavigate } from "react-router-dom";
 import { ApiResponseError, postProject, UnauthorizedError } from "../api.js";
 import { PlusIcon } from "../components/icons.js";
 import { canonicalItemKey, itemHeadline, modeFromItem } from "../pick-helpers.js";
-import { issueMessage, startPick, targetOf } from "./start.js";
+import { reviewHandoff } from "../pulls/handoff.js";
+import { issueMessage, kindOf, startPick, targetOf } from "./start.js";
 
 type Option =
   | { kind: "pick"; id: string; label: string; hint: string; item: InboxItem }
   | {
-      kind: "issue" | "repo";
+      kind: "issue" | "pull" | "unknown" | "repo";
       id: string;
       label: string;
       hint: string;
       repo: string;
-      issue: string | null;
+      /** The issue or the pull request. */
+      about: string | null;
     };
 
-const KINDS = { pick: "Pick", issue: "Issue", repo: "Repo" };
+const KINDS = { pick: "Pick", issue: "Issue", pull: "Review", unknown: "GitHub", repo: "Repo" };
 const PICKS_SHOWN = 6;
 const REPOS_SHOWN = 5;
 
@@ -37,12 +39,12 @@ export function startOptions(
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (found: string) => words.every((word) => found.toLowerCase().includes(word));
   const target = targetOf(text);
-  const issue = target?.issue == null ? null : canonicalItemKey(target.issue);
+  const about = target?.about ?? null;
   const options: Option[] = picks
     .filter((item) =>
-      issue === null
+      about === null
         ? matches(`${item.key} ${itemHeadline(item)}`)
-        : canonicalItemKey(item.key) === issue,
+        : about.kind !== "pull" && canonicalItemKey(item.key) === canonicalItemKey(about.key),
     )
     .slice(0, PICKS_SHOWN)
     .map((item) => ({
@@ -52,16 +54,22 @@ export function startOptions(
       hint: item.key,
       item,
     }));
-  if (target !== null && issue !== null && options.length === 0) {
+  if (target !== null && about !== null && options.length === 0) {
     const { repo } = target;
+    const { key, kind } = about;
     const cloned = projects.some((known) => known.repo?.toLowerCase() === repo.toLowerCase());
     options.push({
-      kind: "issue",
-      id: `issue:${issue}`,
-      label: `Work on ${target.issue}`,
-      hint: cloned ? "New chat" : "Clone and start a chat",
+      kind,
+      id: `${kind}:${key}`,
+      label: { issue: `Work on ${key}`, pull: `Pull request ${key}`, unknown: key }[kind],
+      hint:
+        kind === "unknown"
+          ? "Issue or pull request"
+          : cloned
+            ? "New chat"
+            : "Clone and start a chat",
       repo,
-      issue: target.issue,
+      about: key,
     });
   }
   const repos = projects.filter(
@@ -78,7 +86,7 @@ export function startOptions(
       label: repo!,
       hint: "New chat",
       repo: repo!,
-      issue: null,
+      about: null,
     })),
   );
   if (target !== null && repos.length === 0) {
@@ -88,7 +96,7 @@ export function startOptions(
       label: target.repo,
       hint: "Clone and start a chat",
       repo: target.repo,
-      issue: null,
+      about: null,
     });
   }
   return options;
@@ -194,19 +202,33 @@ export function StartBar({
       return;
     }
     const known = projects.find(({ repo }) => repo?.toLowerCase() === option.repo.toLowerCase());
+    const { repo, about } = option;
+    const cloning = `Cloning ${repo}. A large one can take a few minutes.`;
     run(
-      `Cloning ${option.repo}. A large one can take a few minutes.`,
+      about === null || option.kind === "issue" ? cloning : "Asking GitHub…",
       async () => {
-        const { id } = known ?? (await postProject({ repo: option.repo }));
+        const kind = option.kind === "unknown" ? await kindOf(about!) : option.kind;
+        if (kind === null) {
+          setError(
+            `Holt could not find out whether ${about} is an issue or a pull request. Paste its full link from GitHub.`,
+          );
+          return;
+        }
+        const pull = kind === "pull" ? await reviewHandoff(about!) : null;
+        if (!here.current) return;
+        setBusy(cloning);
+        const { id } = known ?? (await postProject({ repo }));
         if (!here.current) return;
         navigate(
           `/picks/new?project=${encodeURIComponent(id)}`,
-          option.issue === null
+          about === null
             ? {}
-            : { state: { prefillMessage: issueMessage(option.issue), issue: option.issue } },
+            : pull === null
+              ? { state: { prefillMessage: issueMessage(about), issue: about } }
+              : { state: { prefillMessage: pull.message, pull } },
         );
       },
-      "The repository could not be cloned.",
+      "The chat could not be prepared.",
     );
   };
 
@@ -288,7 +310,7 @@ export function StartBar({
           {options.length === 0 ? (
             <li className="start-none" role="presentation">
               {text.trim() === ""
-                ? "Paste the link of a GitHub repository or issue to start."
+                ? "Paste the link of a GitHub repository, issue or pull request to start."
                 : "Nothing matches. A repository looks like owner/name, or paste its link."}
             </li>
           ) : null}

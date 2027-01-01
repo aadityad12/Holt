@@ -135,7 +135,6 @@ export function ScoutComposer({
     allowed(isPr ? "submit" : "post", enabledActions);
   const showFollowup =
     followup !== undefined && !followupDone && allowed("followup", enabledActions);
-  const showApprove = status === "ready" && allowed("approve", enabledActions);
   const showPrepare =
     status === "suggested" &&
     !pairing &&
@@ -225,7 +224,6 @@ export function ScoutComposer({
   if (
     !showReady &&
     !showFollowup &&
-    !showApprove &&
     !showPrepare &&
     !showRequested &&
     !showFailure &&
@@ -510,16 +508,6 @@ export function ScoutComposer({
             onClick={() => onStartWork(item.key)}
           >
             Take it to a work session
-          </button>
-        ) : null}
-        {showApprove ? (
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={locked}
-            onClick={() => ask("approve")}
-          >
-            Approve
           </button>
         ) : null}
         {showPrepare ? (

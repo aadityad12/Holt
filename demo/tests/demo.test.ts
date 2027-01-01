@@ -3,7 +3,11 @@
  * and removes it, refuses requests that do not come from its own address, and makes no
  * connection that leaves the machine.
  */
-import { issueResponseSchema, pullDetailResponseSchema } from "@holt/shared";
+import {
+  issueResponseSchema,
+  pullDetailResponseSchema,
+  pullReviewResponseSchema,
+} from "@holt/shared";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { Socket } from "node:net";
@@ -160,6 +164,16 @@ describe("the demo", () => {
       own(),
     );
     expect(image.status).toBe(404);
+  });
+
+  it("has a pull request nobody follows, to review in a chat of its own", async () => {
+    const number = "lumenfield/tilecraft/415";
+    const json = async (path: string) => JSON.parse((await send(path, own())).body) as unknown;
+    expect(await json(`/api/scout/issues/${number}`)).toMatchObject({ is_pull: true });
+    expect(await json(`/api/scout/pulls/${number}`)).toMatchObject({ followed: false, chat: null });
+    const review = pullReviewResponseSchema.parse(await json(`/api/scout/pulls/${number}/review`));
+    expect(review.message).toMatch(/^Review the pull request lumenfield\/tilecraft#415\./);
+    expect(review.material).toContain("store.read(key).pipe(response)");
   });
 
   it("refuses a Host that is not its own address", async () => {

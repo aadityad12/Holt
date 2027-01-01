@@ -141,6 +141,8 @@ export {
   type StartSessionRequest,
   type StartGeneralChatRequest,
   type TranscriptResponse,
+  reviewRefSchema,
+  type ReviewRef,
 } from "./sessions.js";
 export {
   OWNER_SHELL_REFUSAL_CODES,

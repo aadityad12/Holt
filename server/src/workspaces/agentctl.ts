@@ -35,6 +35,14 @@ export class AgentctlError extends Error {
 export type CloneResult = "cloned" | "exists";
 export type RemoveResult = "deleted" | "has_work" | "busy";
 
+/** One commit of a pull request. `agentctl` checks each part again. */
+export interface PullCommit {
+  number: number;
+  commit: string;
+  /** The branch it goes into. */
+  base: string;
+}
+
 /** What the workspaces code needs from `agentctl`. Tests inject a fake. */
 export interface AgentctlRunner {
   deleteScratch?(id: string, confirmed: boolean): Promise<"deleted" | "has_files" | "busy">;
@@ -47,8 +55,9 @@ export interface AgentctlRunner {
   getAttachment?(sessionId: string, storedName: string): Promise<Readable | undefined>;
   deleteAttachments?(id: string, confirmed: boolean): Promise<"deleted" | "has_files" | "busy">;
   clone(repo: string): Promise<CloneResult>;
-  /** A separate clone of `repo` in the folder `copyId`, on a new branch. */
-  cloneCopy(repo: string, copyId: string): Promise<CloneResult>;
+  /** A separate clone of `repo` in the folder `copyId`, on a new branch, which is at the commit
+   * of a pull request when one is given. */
+  cloneCopy(repo: string, copyId: string, pull?: PullCommit): Promise<CloneResult>;
   /** The empty folder of a project with no repository. Fine when it is there. */
   createFolder(projectId: string): Promise<void>;
   /**
@@ -309,10 +318,14 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
       checkRepo(repo);
       return cloneResult("clone", await run("clone", [repo], CLONE_TIMEOUT_MS));
     },
-    async cloneCopy(repo, copyId) {
+    async cloneCopy(repo, copyId, pull) {
       checkRepo(repo);
       if (!isCopyId(copyId)) throw new AgentctlError("bad copy id");
-      return cloneResult("clone-copy", await run("clone-copy", [repo, copyId], CLONE_TIMEOUT_MS));
+      const at = pull === undefined ? [] : [String(pull.number), pull.commit, pull.base];
+      return cloneResult(
+        "clone-copy",
+        await run("clone-copy", [repo, copyId, ...at], CLONE_TIMEOUT_MS),
+      );
     },
     async createFolder(projectId) {
       if (!isProjectId(projectId)) throw new AgentctlError("bad project id");

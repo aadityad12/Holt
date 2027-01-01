@@ -379,8 +379,10 @@ test("changes are read and stepped through at 360px, and back leads to the chat 
   await page.goto("/picks");
   await page.goto(`/work/${ID}/chat`);
   await page.getByRole("button", { name: "Code 2 changed files" }).tap();
-  await page.getByRole("button", { name: "Changes (2)" }).tap();
-  await expect(page.getByLabel("Compare changes")).toBeVisible();
+  // The agent waits, so the code opens on all that changed. Every control is in reach.
+  for (const control of await page.locator(".changes-toolbar").locator("select, button").all()) {
+    await expect(control).toBeInViewport({ ratio: 1 });
+  }
   await expect(page.getByText("after").first()).toBeVisible();
   await expectFits(page);
   const numbers = page.locator(".changes-code").first().locator(".changes-number");
@@ -388,8 +390,14 @@ test("changes are read and stepped through at 360px, and back leads to the chat 
 
   const next = page.getByRole("button", { name: "Next file" });
   await expect(next).toBeInViewport({ ratio: 1 });
+  const more = page.getByRole("button", { name: "More for these changes" });
+  await more.tap();
+  await expect(page.getByRole("button", { name: "Everything that changed" })).toBeInViewport({
+    ratio: 1,
+  });
   await page.getByRole("button", { name: "Collapse all" }).tap();
   await expect(page.locator(".changes-code")).toHaveCount(0);
+  await more.tap();
   await page.getByRole("button", { name: "Expand all" }).tap();
   await expect(page.locator(".changes-code")).toHaveCount(2);
 
