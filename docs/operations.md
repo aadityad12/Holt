@@ -3376,7 +3376,7 @@ Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model
 | A project's notes | chats in that project; they are on its page as well | 4,000 bytes |
 
 - Helpers, Arena runs, Inbox, Applier and terminal sessions get none. Your facts for job applications stay in Applier's My profile.
-- They go in front of your next message, once for each provider's conversation, and again when they changed or the conversation could not be resumed. A message that is only a slash command goes without them, so a Claude chat that opens with `/contribute` gets them with your next message.
+- They go with your next message, once for each provider's conversation, and again when they changed or the conversation could not be resumed. A slash command of yours goes without them, and the next message takes them along. The `/contribute` that Holt opens a Claude chat in Scout with has them behind it.
 - A line in the conversation ("Opus 5.5 was given your notes") opens to the exact text. To start a chat without them, press **Leave out** under the message on New chat. It holds for the whole chat.
 - **Save to project notes** under your own message in a project's chat adds it to that project's notes.
 - Changing a note does not take back what a model was told before: it is told that the new text replaces the old.

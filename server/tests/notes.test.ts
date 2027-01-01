@@ -238,7 +238,7 @@ describe("which notes a chat is given", () => {
     });
   });
 
-  it("in Scout: how the owner works, with the first message that is no command", async () => {
+  it("in Scout: how the owner works, behind the command that opens the work", async () => {
     await withNotes(async (b, s) => {
       b.save("about", ABOUT);
       b.save("work", WORK);
@@ -249,12 +249,13 @@ describe("which notes a chat is given", () => {
       );
       if (!started.ok) throw new Error(started.error);
       const { id } = started.session;
-      await vi.waitFor(() => expect(b.turns(id)).toEqual(["/contribute o/r#7"]));
-      expect(b.given(id)).toEqual([]);
+      await vi.waitFor(() => expect(b.turns(id)).toHaveLength(1));
+      const opening = b.turns(id)[0]!;
+      expect(opening).toMatch(/^\/contribute o\/r#7\n\n\[Holt: the owner's notes\]/);
+      expect(opening).toContain("PLANTED-WORK");
+      expect(opening).not.toContain("PLANTED-ABOUT");
       b.answer(id);
-      const next = await b.ask(id, "Go on");
-      expect(next).toContain("PLANTED-WORK");
-      expect(next).not.toContain("PLANTED-ABOUT");
+      expect(await b.ask(id, "Go on")).toBe("Go on");
     });
   });
 

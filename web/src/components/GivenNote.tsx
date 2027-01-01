@@ -1,5 +1,5 @@
 /**
- * What Holt put before a message for the agent: one quiet line that opens to exactly that text.
+ * What Holt sent the agent with a message: one quiet line that opens to exactly that text.
  * Nobody in the chat said it, and the line says so.
  */
 import type { ChatEvent } from "@holt/shared";
@@ -27,7 +27,7 @@ export function GivenNote({ note }: { note: GivenEvent }) {
         </span>
       </summary>
       <p>
-        Holt put this before your message.
+        Holt sent this with the message.
         {left === 0
           ? null
           : ` ${String(left)} older ${left === 1 ? "message or step" : "messages and steps"} did not fit. The text says where.`}

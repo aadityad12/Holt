@@ -1,6 +1,6 @@
 /**
  * One note of the owner's, edited where it stands. Save and Cancel are there only while it is
- * changed, and what was typed stays until it is saved or given up.
+ * changed, and leaving the page then asks first.
  */
 import {
   contextLimit,
@@ -10,6 +10,7 @@ import {
 } from "@holt/shared";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { ApiResponseError, putNote, UnauthorizedError } from "../api.js";
+import { useUnsavedGuard } from "../applier/unsaved.js";
 import { useFitInput } from "../chat/fit-input.js";
 import "./context.css";
 
@@ -68,6 +69,7 @@ export function NoteEditor({
   const [there, setThere] = useState<ContextNote | null>(null);
   const text = typed ?? note.text;
   const changed = typed !== null && typed !== note.text;
+  useUnsavedGuard(changed);
   const box = useFitInput(input, text, 600);
   const done = () => {
     setTyped(null);
