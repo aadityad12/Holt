@@ -4,10 +4,12 @@ import {
   type ArenaRecipeDto,
   type ArenaRunDto,
   type ArenaSetupKeyDto,
+  type ArenaSetupRef,
   type ArenaTaskKind,
   type ArenaTaskSummaryDto,
   type ArenaTaskTier,
   type ChatEffort,
+  type ChatModelChoice,
   type ChatProviderModelsDto,
 } from "@holt/shared";
 import { formatEffortLabel, formatModelLabel } from "../components/ModelPicker.js";
@@ -92,6 +94,14 @@ export const taskTitle = (id: string, tasks: Catalog["tasks"]): string =>
 export const setupKey = (setup: ArenaSetupKeyDto): string =>
   `${setup.recipe_id}@${setup.recipe_version}`;
 
+/** "opus-high@2" or "opus-high", as a link names a setup. */
+export function parseSetup(text: string): ArenaSetupRef | undefined {
+  const [, recipe_id = "", version] =
+    /^([a-z0-9][a-z0-9_-]{0,63})(?:@([1-9]\d{0,5}))?$/.exec(text) ?? [];
+  if (recipe_id === "") return undefined;
+  return version === undefined ? { recipe_id } : { recipe_id, recipe_version: Number(version) };
+}
+
 /** A name for each setup, with its version or id only where two would read the same. */
 export function setupNames(
   setups: readonly (ArenaSetupKeyDto & { recipe_name?: string })[],
@@ -140,15 +150,24 @@ export const skillNames = ({
   ...new Set(files.map(({ path }) => path.split("/")[0]!)),
 ];
 
+const normWords = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[\s_-]+/g, " ")
+    .trim();
+
 /** What a setup is made of beside its name: "Opus 5.5", "High effort", "review skill", "2 helpers". */
 export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string[] {
   const model = modelLabel(recipe.model, providers);
   const [skill, ...others] = skillNames(recipe);
   const auto = autoSetupName(model, recipe.effort);
+  const nameNorm = normWords(recipe.name);
+  const autoNorm = normWords(auto);
   // "Opus 5.5, high effort" says it, and "Opus 5.5, high effort + review" too.
+  // Normalize separators so "Gemini 4 Carbon, default effort" matches "gemini-4-carbon".
   const isNamed =
-    recipe.name.startsWith(auto) &&
-    /^($| \+ | without |, other )/.test(recipe.name.slice(auto.length));
+    nameNorm.startsWith(autoNorm) &&
+    /^($| \+ | without |, other )/.test(nameNorm.slice(autoNorm.length));
   return [
     ...(isNamed ? [] : [model, effortWords(recipe.effort)]),
     ...(recipe.prompt === undefined ? [] : ["Extra instructions"]),
@@ -160,16 +179,66 @@ export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["provi
             : `${skill} and ${plural(others.length, "more skill")}`,
         ]),
     ...(recipe.helper_agents.length > 0 ? [plural(recipe.helper_agents.length, "helper")] : []),
-  ].filter((part) => part !== recipe.name);
+  ].filter((part) => normWords(part) !== nameNorm);
 }
 
 /** A new match with this setup, and the form for one that differs from it. */
-export const variationPath = ({ id, version }: ArenaRecipeDto, task?: string): string =>
-  `/arena/new?${new URLSearchParams({
+export const variationPath = (
+  setup: Pick<ArenaRecipeDto, "id" | "version"> | ArenaSetupKeyDto,
+  task?: string,
+): string => {
+  const key = "recipe_id" in setup ? setupKey(setup) : `${setup.id}@${setup.version}`;
+  return `/arena/new?${new URLSearchParams({
     ...(task === undefined ? {} : { task }),
-    setup: `${id}@${version}`,
-    vary: `${id}@${version}`,
+    setup: key,
+    vary: key,
   }).toString()}`;
+};
+
+export interface ArenaChatHandoff {
+  modelChoice: ChatModelChoice;
+  prefillMessage?: string;
+  /** One-line note of setup parts chat cannot carry over, if any. */
+  prefillNote?: string;
+}
+
+/** What of an Arena setup can open in New chat, and what cannot. Null if its model is unavailable. */
+export function chatHandoffOf(
+  recipe: ArenaRecipeDto,
+  providers: Catalog["providers"],
+): ArenaChatHandoff | null {
+  const group = providers.find(
+    (entry) => entry.provider === recipe.provider_account && entry.unavailable === undefined,
+  );
+  if (group === undefined) return null;
+  const model =
+    group.models.find((m) => m.id === recipe.model) ??
+    group.models.find((m) => m.resolved_model === recipe.model && m.id !== "default") ??
+    group.models.find((m) => m.resolved_model === recipe.model);
+  if (model === undefined) return null;
+
+  const dropped: string[] = [];
+  let effort: ChatEffort | null = recipe.effort ?? null;
+  if (effort !== null && !model.supported_efforts.includes(effort)) {
+    dropped.push(effortWords(effort).toLowerCase());
+    effort = null;
+  }
+  const skills = skillNames(recipe);
+  if (skills.length === 1) dropped.push(`the ${skills[0]!} skill`);
+  else if (skills.length > 1) dropped.push(`the ${listOf(skills)} skills`);
+  const helpers = recipe.helper_agents.map((helper) => helper.name);
+  if (helpers.length === 1) dropped.push(`the ${helpers[0]!} helper`);
+  else if (helpers.length > 1) dropped.push(`the ${listOf(helpers)} helpers`);
+
+  const prompt = recipe.prompt?.trim() ?? "";
+  return {
+    modelChoice: { provider: group.provider, model: model.id, effort },
+    ...(prompt === "" ? {} : { prefillMessage: prompt }),
+    ...(dropped.length === 0
+      ? {}
+      : { prefillNote: `Not carried over to chat: ${listOf(dropped)}.` }),
+  };
+}
 
 /** The setups with one just saved, in the order Holt lists them. */
 export const withSetup = (recipes: Catalog["recipes"], saved: ArenaRecipeDto): Catalog["recipes"] =>

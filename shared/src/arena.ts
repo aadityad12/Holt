@@ -375,6 +375,13 @@ export const arenaMatchContenderSummarySchema = z.strictObject({
 });
 export type ArenaMatchContenderSummaryDto = z.infer<typeof arenaMatchContenderSummarySchema>;
 
+export const arenaActiveRunSchema = z.strictObject({
+  recipe_id: z.string().regex(ARENA_ID_RE),
+  recipe_version: z.number().int().min(1),
+  phase: z.enum(ARENA_RUN_PHASES).nullable(),
+});
+export type ArenaActiveRunDto = z.infer<typeof arenaActiveRunSchema>;
+
 export const arenaMatchSummarySchema = z.strictObject({
   id: z.string().regex(ARENA_MATCH_ID_RE),
   task_id: z.string().regex(ARENA_ID_RE),
@@ -392,6 +399,8 @@ export const arenaMatchSummarySchema = z.strictObject({
   cancelled_runs: count,
   interrupted_runs: count,
   contenders: z.array(arenaMatchContenderSummarySchema),
+  /** Runs currently executing in this match, with what each is doing now. */
+  active_runs: z.array(arenaActiveRunSchema).default([]),
 });
 export type ArenaMatchSummaryDto = z.infer<typeof arenaMatchSummarySchema>;
 
@@ -475,6 +484,23 @@ export const arenaSetupKeySchema = z.strictObject({
 });
 export type ArenaSetupKeyDto = z.infer<typeof arenaSetupKeySchema>;
 
+export const arenaRunLinkSchema = z.strictObject({
+  match_id: z.string().regex(ARENA_MATCH_ID_RE),
+  run_id: z.string().min(1),
+});
+export type ArenaRunLinkDto = z.infer<typeof arenaRunLinkSchema>;
+
+/** What went against a setup in its measured runs: timeouts, refusals or no file changes. */
+export const arenaTroubleCountsSchema = z.strictObject({
+  timed_out_runs: count,
+  refusal_runs: count,
+  refusals: count,
+  no_change_runs: count,
+  /** Most recent affected run, so the owner can jump straight to what happened. */
+  sample_run: arenaRunLinkSchema.nullable(),
+});
+export type ArenaTroubleCountsDto = z.infer<typeof arenaTroubleCountsSchema>;
+
 export const arenaSetupResultSchema = z.strictObject({
   recipe_id: z.string().regex(ARENA_ID_RE),
   recipe_version: z.number().int().min(1),
@@ -482,6 +508,7 @@ export const arenaSetupResultSchema = z.strictObject({
   provider_account: z.string().min(1),
   runs: count,
   excluded: arenaExcludedCountsSchema,
+  trouble: arenaTroubleCountsSchema,
   pass_rate: arenaPassRateSchema,
   /** The share of test cases passed per run, 0 to 1. A run without cases counts as 0 or 1. */
   score: arenaMetricSummarySchema,
@@ -547,6 +574,7 @@ export const arenaRankingRowSchema = z.strictObject({
   recipe_name: z.string().min(1),
   tasks: count,
   runs: count,
+  trouble: arenaTroubleCountsSchema,
   score: z.number().min(0).max(1).nullable(),
   pass_rate: z.number().min(0).max(1).nullable(),
   /** The mean over tasks of the task's median run; null unless known for each of its tasks. */
@@ -557,6 +585,15 @@ export const arenaRankingRowSchema = z.strictObject({
   limit_7d_percent: z.number().nonnegative().nullable(),
 });
 export type ArenaRankingRowDto = z.infer<typeof arenaRankingRowSchema>;
+
+/** A setup left out of a ranking, and which tasks of that ranking it has not run yet. */
+export const arenaRankingMissingSchema = z.strictObject({
+  recipe_id: z.string().regex(ARENA_ID_RE),
+  recipe_version: z.number().int().min(1),
+  recipe_name: z.string().min(1),
+  missing_task_ids: z.array(z.string().regex(ARENA_ID_RE)).min(1),
+});
+export type ArenaRankingMissingDto = z.infer<typeof arenaRankingMissingSchema>;
 
 /**
  * Setups by kind and tier, over the current versions of tasks. Rows are only comparable over the
@@ -569,7 +606,7 @@ export const arenaRankingSchema = z.strictObject({
   /** Best score first. */
   rows: z.array(arenaRankingRowSchema),
   /** Setups with runs of this kind and tier that lack one of these tasks. */
-  missing: z.array(arenaSetupKeySchema),
+  missing: z.array(arenaRankingMissingSchema),
 });
 export type ArenaRankingDto = z.infer<typeof arenaRankingSchema>;
 

@@ -10,6 +10,7 @@ import {
   observed,
   rowsOfGroup,
   rowsOfRanking,
+  topRows,
 } from "../src/arena/answer.js";
 import { runSentence, splitDiff } from "../src/arena/evidence.js";
 import {
@@ -21,6 +22,7 @@ import {
   variationName,
 } from "../src/arena/difference.js";
 import {
+  chatHandoffOf,
   describeRecipe,
   formatDuration,
   plainText,
@@ -392,6 +394,61 @@ describe("setups in words", () => {
     expect(describeRecipe({ ...auto, effort: null }, MODELS.providers)).toEqual([
       "Opus 5.6",
       "Default effort",
+    ]);
+    // Unmapped model id matches its human-spaced setup name without repeating it.
+    const carbon = recipe("carbon", "Gemini 4 Carbon, default effort", {
+      tool: "gemini",
+      model: "gemini-4-carbon",
+      effort: null,
+      provider_account: "gemini",
+    });
+    expect(describeRecipe(carbon, MODELS.providers)).toEqual([]);
+    expect(
+      describeRecipe({ ...carbon, name: "Gemini 4 Carbon", effort: "high" }, MODELS.providers),
+    ).toEqual(["High effort"]);
+    expect(
+      describeRecipe({ ...carbon, name: "Gemini 4 Carbon, high effort" }, MODELS.providers),
+    ).toEqual(["gemini-4-carbon", "Default effort"]);
+  });
+
+  it("prepares a chat handoff with model, effort, prompt and one-line note of uncarried parts", () => {
+    expect(chatHandoffOf(RECIPES[0]!, MODELS.providers)).toEqual({
+      modelChoice: { provider: "claude", model: "opus", effort: "high" },
+    });
+    expect(chatHandoffOf(RECIPES[1]!, MODELS.providers)).toEqual({
+      modelChoice: { provider: "claude", model: "sonnet", effort: "medium" },
+      prefillMessage: "Ask the reviewer to read the code before you finish.",
+      prefillNote: "Not carried over to chat: the review skill and the reviewer helper.",
+    });
+    // Unsupported effort falls back to default and is noted.
+    expect(chatHandoffOf({ ...RECIPES[0]!, effort: "max" }, MODELS.providers)).toEqual({
+      modelChoice: { provider: "claude", model: "opus", effort: null },
+      prefillNote: "Not carried over to chat: max effort.",
+    });
+    // Unavailable provider or unknown model returns null.
+    expect(
+      chatHandoffOf({ ...RECIPES[3]!, model: "gemini-4-carbon" }, MODELS.providers),
+    ).toBeNull();
+    expect(
+      chatHandoffOf(RECIPES[0]!, [{ ...MODELS.providers[0]!, unavailable: "off" }]),
+    ).toBeNull();
+  });
+
+  it("carries trouble text and run link into group rows and detects ties", () => {
+    const troubled = match("9", [
+      run("opus-high", 1),
+      run("codex", 1, { refusals: 1, files_changed: 0, ...missed(0) }),
+    ]);
+    const rows = rowsOfGroup(results([troubled]).groups[0]!, RECIPES);
+    expect(rows[1]).toMatchObject({
+      trouble: "1 command refused · changed no files",
+      troubleTo: `/arena/${troubled.id}/runs/${troubled.runs[1]!.id}?tab=steps`,
+    });
+    expect(topRows(rows).map((r) => r.key)).toEqual(["opus-high@1"]);
+    const tied = match("8", [run("opus-high", 1), run("codex", 1)]);
+    expect(topRows(contendersOf(tied, RECIPES)).map((r) => r.key)).toEqual([
+      "opus-high@1",
+      "codex@1",
     ]);
   });
 

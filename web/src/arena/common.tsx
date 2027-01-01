@@ -1,17 +1,25 @@
-import type { ArenaMatchSummaryDto } from "@holt/shared";
+import type { ArenaMatchSummaryDto, ArenaRecipeDto, ArenaSetupKeyDto } from "@holt/shared";
 import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
   type ReactNode,
 } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { ApiResponseError, arenaRefusal, fetchArenaMatch, UnauthorizedError } from "../api.js";
+import {
+  ApiResponseError,
+  arenaRefusal,
+  fetchArenaMatch,
+  fetchArenaRecipe,
+  UnauthorizedError,
+} from "../api.js";
 import { LoadError } from "../components/LoadError.js";
+import { chatHandoffOf, setupKey, type Catalog } from "./format.js";
 
 export interface AuthProps {
   onUnauthorized: () => void;
@@ -117,6 +125,191 @@ export function useMatch(id: string, onUnauthorized: () => void) {
     [id, onUnauthorized],
   );
   return useLoad(load, isActive);
+}
+
+/**
+ * Resolves exact setup versions from `recipes`, fetching historical versions only for any
+ * `recipe_id@version` that is not the latest. Never fetches when all requested versions are latest.
+ */
+export function useRecipeVersions(
+  refs: readonly ArenaSetupKeyDto[],
+  recipes: Catalog["recipes"],
+  onUnauthorized: () => void,
+) {
+  const [fetched, setFetched] = useState<{
+    versions: ReadonlyMap<string, ArenaRecipeDto>;
+    settledIds: ReadonlySet<string>;
+    foundIds: ReadonlySet<string>;
+  }>(() => ({ versions: new Map(), settledIds: new Set(), foundIds: new Set() }));
+
+  const neededIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const ref of refs) {
+      const hasLatest = recipes?.some(
+        (recipe) => recipe.id === ref.recipe_id && recipe.version === ref.recipe_version,
+      );
+      if (!hasLatest) ids.add(ref.recipe_id);
+    }
+    return [...ids].sort();
+  }, [refs, recipes]);
+  const key = neededIds.join("\0");
+
+  useEffect(() => {
+    if (key === "") return undefined;
+    const pending = key.split("\0").filter((id) => !fetched.settledIds.has(id));
+    if (pending.length === 0) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.allSettled(
+      pending.map((id) =>
+        fetchArenaRecipe(id, { signal, onUnauthorized }).then((detail) => ({
+          id,
+          versions: detail.versions,
+        })),
+      ),
+    ).then((outcomes) => {
+      if (signal.aborted) return;
+      setFetched((prev) => {
+        const versions = new Map(prev.versions);
+        const settledIds = new Set(prev.settledIds);
+        const foundIds = new Set(prev.foundIds);
+        for (const [index, outcome] of outcomes.entries()) {
+          const id = pending[index]!;
+          settledIds.add(id);
+          if (outcome.status === "fulfilled") {
+            foundIds.add(id);
+            for (const entry of outcome.value.versions) {
+              versions.set(`${entry.id}@${entry.version}`, entry);
+            }
+          } else if (outcome.reason instanceof ApiResponseError && outcome.reason.status === 404) {
+            foundIds.add(id);
+          }
+        }
+        return { versions, settledIds, foundIds };
+      });
+    });
+    return () => controller.abort();
+  }, [key, fetched.settledIds, onUnauthorized]);
+
+  const versions = useMemo(() => {
+    const all = new Map(fetched.versions);
+    for (const recipe of recipes ?? []) {
+      all.set(`${recipe.id}@${recipe.version}`, recipe);
+    }
+    return all;
+  }, [fetched.versions, recipes]);
+
+  const loading = neededIds.some((id) => !fetched.settledIds.has(id));
+  const isMissing = (ref: ArenaSetupKeyDto) =>
+    !versions.has(setupKey(ref)) && fetched.foundIds.has(ref.recipe_id);
+  return { versions, loading, isMissing };
+}
+
+/** One button that opens a short list of links when several setups tie. */
+export function ChoiceMenu({
+  label,
+  align = "left",
+  items,
+}: {
+  label: string;
+  align?: "left" | "right";
+  items: readonly { key: string; label: string; to: string; state?: unknown }[];
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div className="arena-menu" ref={box}>
+      <button
+        ref={trigger}
+        type="button"
+        className="btn-secondary"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((was) => !was)}
+      >
+        {label}
+      </button>
+      {open ? (
+        <div className="arena-menu-list" data-align={align} role="menu" aria-label={label}>
+          {items.map((item) =>
+            item.state === undefined ? (
+              <ArenaLink key={item.key} to={item.to} role="menuitem" onClick={() => setOpen(false)}>
+                {item.label}
+              </ArenaLink>
+            ) : (
+              <Link
+                key={item.key}
+                to={item.to}
+                state={item.state}
+                role="menuitem"
+                onClick={() => setOpen(false)}
+              >
+                {item.label}
+              </Link>
+            ),
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** One action to start a general chat with a compatible setup (or choose among tied setups). */
+export function UseInChat({
+  setups,
+  providers,
+  label,
+}: {
+  setups: readonly { key: string; name: string; recipe: ArenaRecipeDto | undefined }[];
+  providers: Catalog["providers"];
+  label?: string;
+}) {
+  const ready = setups.flatMap((entry) => {
+    if (entry.recipe === undefined) return [];
+    const handoff = chatHandoffOf(entry.recipe, providers);
+    return handoff === null ? [] : [{ ...entry, handoff }];
+  });
+  if (ready.length === 0) return null;
+  if (ready.length === 1) {
+    const [one] = ready as [(typeof ready)[number]];
+    return (
+      <Link to="/" state={one.handoff} className="btn-secondary">
+        {label ?? `Use ${one.name} in a chat`}
+      </Link>
+    );
+  }
+  return (
+    <ChoiceMenu
+      label={label ?? "Use in a chat"}
+      items={ready.map((one) => ({
+        key: one.key,
+        label: one.name,
+        to: "/",
+        state: one.handoff,
+      }))}
+    />
+  );
 }
 
 /**

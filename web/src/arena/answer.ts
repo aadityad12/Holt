@@ -13,6 +13,7 @@ import {
   type ArenaRunVerdict,
   type ArenaTaskSummaryDto,
   type ArenaTaskVersionResultsDto,
+  type ArenaTroubleCountsDto,
 } from "@holt/shared";
 import {
   formatDollars,
@@ -45,6 +46,8 @@ export interface Row extends Record<Usage, number | null> {
   cases?: { passed: number; total: number };
   /** What went against it in the runs that count, in a line. */
   trouble?: string;
+  /** Where to inspect an affected run. */
+  troubleTo?: string;
   /** How many of the runs have each usage, where that is known. The usage is their median. */
   readings?: Record<Usage, number>;
   /** Why there is no result, for a setup without a run that counts. */
@@ -54,6 +57,57 @@ export interface Row extends Record<Usage, number | null> {
 /** Best result first, by the rule of the server's rankings. */
 export const byResult = (a: Row, b: Row): number =>
   (b.score ?? -1) - (a.score ?? -1) || (b.passRate ?? -1) - (a.passRate ?? -1);
+
+const sameNumber = (a: number | null, b: number | null) =>
+  a === b || (a !== null && b !== null && Math.abs(a - b) < 1e-9);
+
+/** The top-scoring row(s), returning more than one on a tie (or when no test judged the runs). */
+export function topRows<T extends Row>(rows: readonly T[]): T[] {
+  if (rows.length === 0) return [];
+  const sorted = [...rows].sort(byResult);
+  const [best] = sorted as [T];
+  return sorted.filter(
+    (entry) => sameNumber(entry.score, best.score) && sameNumber(entry.passRate, best.passRate),
+  );
+}
+
+const troubleLink = (matchId: string, runId: string): string =>
+  `/arena/${matchId}/runs/${runId}?tab=steps`;
+
+/** "Ran out of time · changed no files", with how many of the runs where there were several. */
+export function troubleText(
+  trouble: Pick<
+    ArenaTroubleCountsDto,
+    "timed_out_runs" | "refusal_runs" | "refusals" | "no_change_runs"
+  >,
+  totalRuns: number,
+): string {
+  const text = (
+    [
+      ["ran out of time", trouble.timed_out_runs],
+      [`${plural(trouble.refusals, "command")} refused`, trouble.refusal_runs],
+      ["changed no files", trouble.no_change_runs],
+    ] satisfies [string, number][]
+  )
+    .filter(([, runs]) => runs > 0)
+    .map(([what, runs]) => (totalRuns === 1 ? what : `${what} in ${runs} of ${totalRuns} runs`))
+    .join(" · ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function troubleFields(
+  trouble: ArenaTroubleCountsDto,
+  totalRuns: number,
+): Pick<Row, "trouble" | "troubleTo"> {
+  const text = troubleText(trouble, totalRuns);
+  if (text === "") return {};
+  return {
+    trouble: text,
+    ...(trouble.sample_run === null
+      ? {}
+      : { troubleTo: troubleLink(trouble.sample_run.match_id, trouble.sample_run.run_id) }),
+  };
+}
 
 export function rowsOfGroup(group: ArenaTaskVersionResultsDto, recipes: Catalog["recipes"]): Row[] {
   const names = setupNames(group.setups, recipes);
@@ -69,6 +123,7 @@ export function rowsOfGroup(group: ArenaTaskVersionResultsDto, recipes: Catalog[
         score: setup.score.mean,
         passed: pass_rate.n === 0 ? null : `${pass_rate.passed} of ${pass_rate.n}`,
         passRate: pass_rate.rate,
+        ...troubleFields(setup.trouble, setup.runs),
         cost: cost_usd.median,
         tokens: tokens.median,
         limit5h: limit_5h_percent.median,
@@ -96,6 +151,7 @@ export function rowsOfRanking(ranking: ArenaRankingDto, recipes: Catalog["recipe
     score: row.score,
     passed: row.pass_rate === null ? null : formatRate(row.pass_rate),
     passRate: row.pass_rate,
+    ...troubleFields(row.trouble, row.runs),
     cost: row.cost_usd,
     tokens: row.tokens,
     limit5h: row.limit_5h_percent,
@@ -128,23 +184,21 @@ export interface Contender extends Row {
   isHeldBack: boolean;
 }
 
-/** "Ran out of time · changed no files", with how many of the runs where there were several. */
-function troubleOf(counted: readonly ArenaRunDto[]): string {
-  const refused = counted.reduce((sum, run) => sum + run.refusals, 0);
-  const text = (
-    [
-      ["ran out of time", (run) => run.status === "timed_out"],
-      [`${plural(refused, "command")} refused`, (run) => run.refusals > 0],
-      ["changed no files", (run) => run.files_changed === 0],
-    ] satisfies [string, (run: ArenaRunDto) => boolean][]
-  )
-    .map(([what, isSo]) => ({ what, runs: counted.filter(isSo).length }))
-    .filter(({ runs }) => runs > 0)
-    .map(({ what, runs }) =>
-      counted.length === 1 ? what : `${what} in ${runs} of ${counted.length} runs`,
-    )
-    .join(" · ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
+function troubleOfRuns(counted: readonly ArenaRunDto[]): Pick<Row, "trouble" | "troubleTo"> {
+  const affected = counted.filter(
+    (run) => run.status === "timed_out" || run.refusals > 0 || run.files_changed === 0,
+  );
+  const latest = affected.at(-1);
+  return troubleFields(
+    {
+      timed_out_runs: counted.filter((run) => run.status === "timed_out").length,
+      refusal_runs: counted.filter((run) => run.refusals > 0).length,
+      refusals: counted.reduce((sum, run) => sum + run.refusals, 0),
+      no_change_runs: counted.filter((run) => run.files_changed === 0).length,
+      sample_run: latest === undefined ? null : { match_id: latest.match_id, run_id: latest.id },
+    },
+    counted.length,
+  );
 }
 
 /** In the order of the schedule, so that a setup keeps its place while the match runs. */
@@ -162,7 +216,6 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
     const graded = of("passed", "failed");
     const passed = of("passed").length;
     const broken = of("broken");
-    const trouble = troubleOf(counted);
     const { cases_passed = null, cases_total = null } = graded[0] ?? {};
     return {
       key,
@@ -178,7 +231,7 @@ export function contendersOf(match: ArenaMatchDetailDto, recipes: Catalog["recip
       ...(match.repeats === 1 && cases_passed !== null && cases_total !== null
         ? { cases: { passed: cases_passed, total: cases_total } }
         : {}),
-      ...(trouble === "" ? {} : { trouble }),
+      ...troubleOfRuns(counted),
       ...byUsage((used) => median(counted.map(used))),
       readings: byUsage((used) => counted.filter((run) => used(run) !== null).length),
       ...(counted.length > 0

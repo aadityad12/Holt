@@ -2,11 +2,13 @@
 import type {
   ArenaMatchesResponse,
   ArenaMatchSummaryDto,
+  ArenaRankingMissingDto,
   ArenaResultsResponse,
+  ArenaSetupKeyDto,
   ArenaTaskVersionResultsDto,
   ArenaWaitingMatchDto,
 } from "@holt/shared";
-import { useCallback, useState } from "react";
+import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { fetchArenaResults, removeWaitingArenaMatch } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
@@ -17,6 +19,7 @@ import {
   groupKey,
   rowsOfGroup,
   rowsOfRanking,
+  topRows,
   type Answer,
   type Row,
 } from "./answer.js";
@@ -31,10 +34,11 @@ import {
   Loading,
   refusalText,
   StaleNotice,
+  UseInChat,
   useAction,
   useLoad,
-  useMatch,
   useQuery,
+  useRecipeVersions,
   type AuthProps,
 } from "./common.js";
 import { SelectField } from "./fields.js";
@@ -43,6 +47,7 @@ import {
   formatRate,
   KINDS,
   listOf,
+  parseSetup,
   PHASES,
   plural,
   setupKey,
@@ -58,20 +63,12 @@ import { TradeoffChart } from "./TradeoffChart.js";
 const FIRST_MATCHES = 10;
 
 /** What goes on right now: "Opus 5.6 working, Codex testing the result". */
-function RunningMatch({
-  match,
-  catalog,
-  onUnauthorized,
-}: AuthProps & { match: ArenaMatchSummaryDto; catalog: Catalog }) {
-  const { id } = match;
-  const { data } = useMatch(id, onUnauthorized);
+function RunningMatch({ match, catalog }: { match: ArenaMatchSummaryDto; catalog: Catalog }) {
   const names = setupNames(match.contenders, catalog.recipes);
-  const now = (data?.runs ?? [])
-    .filter((run) => run.status === "running")
-    .map(
-      (run) =>
-        `${names.get(setupKey(run)) ?? run.recipe_id} ${run.phase === null ? "running" : PHASES[run.phase].toLowerCase()}`,
-    );
+  const now = match.active_runs.map(
+    (run) =>
+      `${names.get(setupKey(run)) ?? run.recipe_id} ${run.phase === null ? "running" : PHASES[run.phase].toLowerCase()}`,
+  );
   return (
     <div className="arena-strip">
       <div className="arena-strip-main">
@@ -88,7 +85,7 @@ function RunningMatch({
         <progress value={match.completed_runs} max={match.total_runs} aria-label="Runs finished" />
         {match.completed_runs} of {plural(match.total_runs, "run")} done
       </span>
-      <ArenaLink to={`/arena/${id}`} className="btn-secondary">
+      <ArenaLink to={`/arena/${match.id}`} className="btn-secondary">
         Watch
       </ArenaLink>
     </div>
@@ -172,6 +169,8 @@ interface View {
   taskVersion?: string;
   /** Runs that broke and are not in the numbers. */
   broken: number;
+  /** Setups left out of a multi-task ranking because they lack one or more of its tasks. */
+  missing: readonly ArenaRankingMissingDto[];
   /** How the numbers were made. */
   how: string;
 }
@@ -189,20 +188,11 @@ function viewsOf(
   const deleted = results.groups.filter(({ task_title }) => task_title === null);
   const nameless = (group: ArenaTaskVersionResultsDto) =>
     deleted.length === 1 ? DELETED_TASK : `${DELETED_TASK} ${deleted.indexOf(group) + 1}`;
-  const named = new Map(
-    results.groups.flatMap(({ setups }) => setups.map((setup) => [setupKey(setup), setup])),
-  );
   const kinds = results.rankings
     // Over one task it says less than the task itself, which has comparisons.
     .filter(({ task_ids, rows }) => task_ids.length > 1 && rows.length > 0)
     .map((ranking): View => {
       const rows = rowsOfRanking(ranking, catalog.recipes);
-      const missing = [
-        ...setupNames(
-          ranking.missing.map((setup) => named.get(setupKey(setup)) ?? setup),
-          catalog.recipes,
-        ).values(),
-      ];
       return {
         id: `${ranking.kind}.${ranking.tier}`,
         name: `${KINDS[ranking.kind]}, ${TIERS[ranking.tier].toLowerCase()} (${ranking.task_ids.length} tasks)`,
@@ -210,6 +200,7 @@ function viewsOf(
         hasCases: true,
         taskIds: ranking.task_ids,
         broken: 0,
+        missing: ranking.missing,
         answer: answerOf(rows, {
           comparisons: results.groups
             .filter((group) => ranking.task_ids.includes(group.task_id) && isCurrent(group))
@@ -218,11 +209,7 @@ function viewsOf(
           tasks: ranking.task_ids.length,
           hasCases: true,
         }),
-        how: `Every task counts the same: the numbers are averages over the tasks of a typical run.${
-          missing.length === 0
-            ? ""
-            : ` ${listOf(missing)} ${missing.length === 1 ? "has" : "have"} not run all of these tasks.`
-        }`,
+        how: "Every task counts the same: the numbers are averages over the tasks of a typical run.",
       };
     });
   const tasks = results.groups.map((group): View & { isOld: boolean } => {
@@ -238,6 +225,7 @@ function viewsOf(
       taskIds: [group.task_id],
       taskVersion: group.task_version,
       broken: group.excluded.broken,
+      missing: [],
       how: "Tests passed is the average over the runs. Cost, time and usage are those of the middle run.",
       isOld,
     };
@@ -250,7 +238,72 @@ function viewsOf(
   };
 }
 
-function AnswerBlock({ answer: { lead, label }, id }: { answer: Answer; id: string }) {
+/** One quiet line under a ranking naming setups left out and linking directly to fill each gap. */
+function MissingSetups({
+  missing,
+  catalog,
+}: {
+  missing: readonly ArenaRankingMissingDto[];
+  catalog: Catalog;
+}) {
+  if (missing.length === 0) return null;
+  const names = setupNames(missing, catalog.recipes);
+  // Group setups that share the exact same missing tasks so one match link covers them together.
+  const groups = new Map<string, ArenaRankingMissingDto[]>();
+  for (const entry of missing) {
+    const key = entry.missing_task_ids.join("\0");
+    const list = groups.get(key);
+    if (list === undefined) groups.set(key, [entry]);
+    else list.push(entry);
+  }
+  const gapPath = (taskId: string, setups: readonly ArenaRankingMissingDto[]) =>
+    `/arena/new?${new URLSearchParams([
+      ["task", taskId],
+      ...setups.map((setup) => ["setup", setupKey(setup)]),
+    ]).toString()}`;
+  const entries = [...groups.values()];
+  return (
+    <p className="arena-note arena-missing">
+      Not ranked:{" "}
+      {entries.map((setups, groupIndex) => {
+        const who = listOf(setups.map((setup) => names.get(setupKey(setup))!));
+        const taskIds = setups[0]!.missing_task_ids;
+        return (
+          <Fragment key={setups.map(setupKey).join(",")}>
+            {groupIndex === 0 ? null : ", "}
+            {who} (
+            {taskIds.map((taskId, taskIndex) => {
+              const title = taskTitle(taskId, catalog.tasks);
+              const available = catalog.tasks?.some((task) => task.id === taskId) ?? true;
+              return (
+                <Fragment key={taskId}>
+                  {taskIndex === 0 ? null : ", "}
+                  {available ? (
+                    <ArenaLink to={gapPath(taskId, setups)}>run {title}</ArenaLink>
+                  ) : (
+                    `missing ${title}`
+                  )}
+                </Fragment>
+              );
+            })}
+            )
+          </Fragment>
+        );
+      })}
+      .
+    </p>
+  );
+}
+
+function AnswerBlock({
+  answer: { lead, label },
+  id,
+  action,
+}: {
+  answer: Answer;
+  id: string;
+  action?: ReactNode;
+}) {
   return (
     <div className="arena-answer">
       <h2 id={id}>{lead}</h2>
@@ -259,6 +312,7 @@ function AnswerBlock({ answer: { lead, label }, id }: { answer: Answer; id: stri
           <p className="arena-note">{label.why}</p>
         </Fold>
       )}
+      {action}
     </div>
   );
 }
@@ -343,7 +397,8 @@ function Results({
   results,
   matches,
   catalog,
-}: {
+  onUnauthorized,
+}: AuthProps & {
   results: ArenaResultsResponse;
   /** Those that have ended, the latest first. */
   matches: readonly ArenaMatchSummaryDto[];
@@ -364,8 +419,17 @@ function Results({
     taskIds: [taskId],
     ...(taskVersion === undefined ? {} : { taskVersion }),
     broken: 0,
+    missing: [],
     how: "",
   };
+  const top = topRows(view.rows);
+  const topRefs = top.flatMap((row): ArenaSetupKeyDto[] => {
+    const parsed = parseSetup(row.key);
+    return parsed?.recipe_version === undefined
+      ? []
+      : [{ recipe_id: parsed.recipe_id, recipe_version: parsed.recipe_version }];
+  });
+  const { versions } = useRecipeVersions(topRefs, catalog.recipes, onUnauthorized);
   const isAll = query.get("matches") === "all";
   const own = matches.filter(
     (match) =>
@@ -405,12 +469,26 @@ function Results({
           <p id="arena-answer">No completed results for this task yet.</p>
         ) : (
           <>
-            <AnswerBlock answer={view.answer} id="arena-answer" />
+            <AnswerBlock
+              answer={view.answer}
+              id="arena-answer"
+              action={
+                <UseInChat
+                  setups={top.map((row) => ({
+                    key: row.key,
+                    name: row.name,
+                    recipe: versions.get(row.key),
+                  }))}
+                  providers={catalog.providers}
+                />
+              }
+            />
             <ResultTable
               rows={view.rows}
               hasCases={view.hasCases}
               caption="Each setup’s typical run, best result first"
             />
+            <MissingSetups missing={view.missing} catalog={catalog} />
             {view.broken === 0 ? null : (
               <p className="arena-note">{plural(view.broken, "broken run")} excluded.</p>
             )}
@@ -494,9 +572,7 @@ export function ResultsPage({ catalog, matches: list, onUnauthorized }: PageProp
   return (
     <div className="arena-stack">
       <StaleNotice failure={list.failure} />
-      {running === undefined ? null : (
-        <RunningMatch match={running} catalog={catalog} onUnauthorized={onUnauthorized} />
-      )}
+      {running === undefined ? null : <RunningMatch match={running} catalog={catalog} />}
       {waiting.length === 0 ? null : (
         <WaitingMatches
           waiting={waiting}
@@ -522,7 +598,12 @@ export function ResultsPage({ catalog, matches: list, onUnauthorized }: PageProp
           )}
           {results.data !== undefined ? (
             ended.length === 0 ? null : (
-              <Results results={results.data} matches={ended} catalog={catalog} />
+              <Results
+                results={results.data}
+                matches={ended}
+                catalog={catalog}
+                onUnauthorized={onUnauthorized}
+              />
             )
           ) : results.failure === undefined ? (
             <Loading>Loading results…</Loading>

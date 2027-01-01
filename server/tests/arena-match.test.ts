@@ -1358,4 +1358,74 @@ describe("Arena match engine and API", () => {
       h.db.close();
     }
   });
+
+  it("includes running runs and their live phase in listMatches so the results page needs only one poll", async () => {
+    let release: (() => void) | undefined;
+    let entered: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = openHarness({
+      runner: {
+        unavailable: () => null,
+        notReady: () => Promise.resolve(null),
+        async run(request: ArenaRunRequest): Promise<ArenaRunResult> {
+          const startedAt = new Date().toISOString();
+          request.onPhase?.("working");
+          entered?.();
+          await gate;
+          return {
+            outcome: "finished",
+            failure: null,
+            startedAt,
+            endedAt: new Date().toISOString(),
+            durationMs: 50,
+            questions: 0,
+            refusals: 0,
+            stops: 0,
+            check: { passed: true, exitCode: 0, casesPassed: 1 },
+            changes: null,
+            evidence: null,
+          };
+        },
+      },
+    });
+    try {
+      const actor = { actor: "owner", peer: "" };
+      createSampleTask(h.tasksDir, "s-live");
+      h.service.createRecipe("rec-a", makeRecipe({ name: "Rec A" }), actor);
+      const est = await h.service.estimateMatch({
+        task_id: "s-live",
+        setups: [{ recipe_id: "rec-a" }],
+        repeats: 1,
+      });
+      expect(est.ok).toBe(true);
+      if (!est.ok) return;
+      const made = await h.service.createMatch(
+        {
+          task_id: "s-live",
+          setups: [{ recipe_id: "rec-a" }],
+          repeats: 1,
+          estimate_hash: est.estimate.estimate_hash,
+        },
+        actor,
+      );
+      expect(made.ok).toBe(true);
+      await started;
+      const during = h.service.listMatches();
+      expect(during[0]!.active_runs).toEqual([
+        { recipe_id: "rec-a", recipe_version: 1, phase: "working" },
+      ]);
+      release?.();
+      await h.service.waitForIdle();
+      expect(h.service.listMatches()[0]!.active_runs).toEqual([]);
+    } finally {
+      release?.();
+      await h.service.shutdown();
+      h.db.close();
+    }
+  });
 });

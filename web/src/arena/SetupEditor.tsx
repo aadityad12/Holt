@@ -10,10 +10,21 @@ import {
 } from "../api.js";
 import { relativeTime } from "../relative-time.js";
 import type { PageProps } from "./ArenaPage.js";
-import { BackLink, ErrorText, Fold, Unloaded, useAction, useLoad, useOrigin } from "./common.js";
+import {
+  BackLink,
+  ErrorText,
+  Fold,
+  Loading,
+  Unloaded,
+  UseInChat,
+  useAction,
+  useLoad,
+  useOrigin,
+  useRecipeVersions,
+} from "./common.js";
 import { changesBetween, differenceOf, freeName, idOf, variationName } from "./difference.js";
 import { TextField, useProblem } from "./fields.js";
-import { autoSetupName, modelLabel, withSetup, type Catalog } from "./format.js";
+import { autoSetupName, modelLabel, parseSetup, withSetup, type Catalog } from "./format.js";
 import {
   draftOf,
   draftProblem,
@@ -128,25 +139,47 @@ export function NewSetup(props: PageProps) {
   const { catalog, onUnauthorized } = props;
   const onSaved = useSaved(props);
   const copied = useSearchParams()[0].get("copy");
-  const source = catalog.recipes?.find((recipe) => recipe.id === copied);
+  const parsed = copied === null ? undefined : parseSetup(copied);
+  const latest =
+    parsed === undefined
+      ? undefined
+      : catalog.recipes?.find((recipe) => recipe.id === parsed.recipe_id);
+  const versionRef =
+    parsed !== undefined && parsed.recipe_version !== undefined
+      ? [{ recipe_id: parsed.recipe_id, recipe_version: parsed.recipe_version }]
+      : [];
+  const { versions, loading } = useRecipeVersions(versionRef, catalog.recipes, onUnauthorized);
+  const source =
+    parsed === undefined
+      ? undefined
+      : parsed.recipe_version === undefined
+        ? latest
+        : versions.get(`${parsed.recipe_id}@${parsed.recipe_version}`);
   return (
     <section aria-labelledby="arena-setup">
       <BackLink {...BACK} />
       <h1 id="arena-setup" className="page-title">
         New setup
       </h1>
-      {source === undefined ? null : <p className="arena-lead">A copy of {source.name}.</p>}
-      <SetupForm
-        catalog={catalog}
-        source={source}
-        isCopy={source !== undefined}
-        submitLabel="Save setup"
-        onSubmit={(input) =>
-          createArenaRecipe(idOf(input.name), input, { onUnauthorized }).then(({ recipe }) =>
-            onSaved(recipe),
-          )
-        }
-      />
+      {loading ? (
+        <Loading>Loading setup…</Loading>
+      ) : (
+        <>
+          {source === undefined ? null : <p className="arena-lead">A copy of {source.name}.</p>}
+          <SetupForm
+            key={source === undefined ? "new" : `${source.id}@${source.version}`}
+            catalog={catalog}
+            source={source}
+            isCopy={source !== undefined}
+            submitLabel="Save setup"
+            onSubmit={(input) =>
+              createArenaRecipe(idOf(input.name), input, { onUnauthorized }).then(({ recipe }) =>
+                onSaved(recipe),
+              )
+            }
+          />
+        </>
+      )}
     </section>
   );
 }
@@ -167,9 +200,18 @@ export function EditSetup(props: PageProps) {
   return (
     <section aria-labelledby="arena-setup">
       <BackLink {...BACK} />
-      <h1 id="arena-setup" className="page-title">
-        {recipe.name}
-      </h1>
+      <div className="arena-head">
+        <h1 id="arena-setup" className="page-title">
+          {recipe.name}
+        </h1>
+        <div className="arena-actions">
+          <UseInChat
+            setups={[{ key: `${recipe.id}@${recipe.version}`, name: recipe.name, recipe }]}
+            providers={catalog.providers}
+            label="Use in a chat"
+          />
+        </div>
+      </div>
       <SetupForm
         catalog={catalog}
         source={recipe}

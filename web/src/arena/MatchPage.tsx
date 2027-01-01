@@ -10,12 +10,14 @@ import {
   earlyLabel,
   heldBackText,
   observed,
+  topRows,
   type Contender,
 } from "./answer.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
   ArenaLink,
   BackLink,
+  ChoiceMenu,
   ConfirmAction,
   DOLLARS_NOTE,
   Fold,
@@ -23,7 +25,9 @@ import {
   isStopping,
   StaleNotice,
   Unloaded,
+  UseInChat,
   useMatch,
+  useRecipeVersions,
 } from "./common.js";
 import { Comparison } from "./Comparison.js";
 import { differenceOf } from "./difference.js";
@@ -153,22 +157,28 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
   const navigate = useNavigate();
   const loaded = useMatch(id, onUnauthorized);
   const { data: match, failure, setData } = loaded;
+  const contenderRefs =
+    match?.contenders.map(({ recipe_id, recipe_version }) => ({ recipe_id, recipe_version })) ?? [];
+  const { versions } = useRecipeVersions(contenderRefs, catalog.recipes, onUnauthorized);
   const back = { to: "/arena", label: "Results" };
   if (match === undefined) return <Unloaded what="match" back={back} loaded={loaded} />;
 
   const running = isRunning(match);
   const stopping = isStopping(match);
   const contenders = contendersOf(match, catalog.recipes);
-  // Only the latest version of a setup is known here, so an older one is not described.
-  const [one, two] = contenders.map(({ key }) =>
-    catalog.recipes?.find((recipe) => `${recipe.id}@${recipe.version}` === key),
-  );
+  const [one, two] = contenders.map(({ key }) => versions.get(key));
   const difference = contenders.length === 2 && one && two ? differenceOf(one, two) : null;
   const rows = contenders.filter(({ runs }) => runs > 0);
   const hasCases = match.runs.some((run) => run.cases_total !== null);
   const task = catalog.tasks?.find((entry) => entry.id === match.task_id);
-  const best = [...contenders].sort(byResult)[0]?.all[0]?.recipe_id;
-  const source = catalog.recipes?.find((recipe) => recipe.id === best);
+  const top = topRows(rows.length > 0 ? rows : contenders);
+  const varyChoices = top.filter((entry) => {
+    const first = entry.all[0];
+    return (
+      first !== undefined &&
+      catalog.recipes?.some((recipe) => recipe.id === first.recipe_id) === true
+    );
+  });
   const isOver = !running && !stopping;
   const early = isOver ? earlyLabel(rows) : undefined;
   const heldBack = isOver ? heldBackText(rows) : "";
@@ -192,11 +202,24 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
           </h1>
           {!isOver || task === undefined ? null : (
             <div className="arena-actions">
-              {source === undefined ? null : (
-                <ArenaLink to={variationPath(source, task.id)} className="btn-secondary">
+              {varyChoices.length === 1 ? (
+                <ArenaLink
+                  to={variationPath(varyChoices[0]!.all[0]!, task.id)}
+                  className="btn-secondary"
+                >
                   Compare a variation
                 </ArenaLink>
-              )}
+              ) : varyChoices.length > 1 ? (
+                <ChoiceMenu
+                  label="Compare a variation"
+                  align="right"
+                  items={varyChoices.map((entry) => ({
+                    key: entry.key,
+                    label: entry.name,
+                    to: variationPath(entry.all[0]!, task.id),
+                  }))}
+                />
+              ) : null}
               <ArenaLink to={newMatch(task.id, contenders, match.repeats)} className="btn-primary">
                 Run again
               </ArenaLink>
@@ -227,6 +250,16 @@ export function MatchPage({ catalog, onUnauthorized }: PageProps): ReactNode {
           </Fold>
         )}
         {difference === null ? null : <p className="arena-difference">{difference}</p>}
+        {!isOver || rows.length === 0 ? null : (
+          <UseInChat
+            setups={top.map((entry) => ({
+              key: entry.key,
+              name: entry.name,
+              recipe: versions.get(entry.key),
+            }))}
+            providers={catalog.providers}
+          />
+        )}
         {running ? (
           <>
             <progress

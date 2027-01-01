@@ -1,6 +1,7 @@
 /** One line of numbers for each setup. On a phone each is a small block. */
 import type { ReactNode } from "react";
 import type { Row, Usage } from "./answer.js";
+import { ArenaLink } from "./common.js";
 import {
   formatDollars,
   formatDuration,
@@ -116,8 +117,13 @@ export function ResultTable({
             <tr key={row.key}>
               <th scope="row">
                 {row.name}
-                {row.trouble === undefined || columns !== RESULT ? null : (
+                {row.trouble === undefined || columns !== RESULT ? null : row.troubleTo ===
+                  undefined ? (
                   <span className="arena-note">{row.trouble}</span>
+                ) : (
+                  <ArenaLink to={row.troubleTo} className="arena-note arena-trouble-link">
+                    {row.trouble}
+                  </ArenaLink>
                 )}
               </th>
               {row.note !== undefined ? (

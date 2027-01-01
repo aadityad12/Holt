@@ -119,6 +119,63 @@
   gap: 0.5rem 0.75rem;
 }
 
+.arena-menu {
+  position: relative;
+}
+
+.arena-menu-list {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 14rem;
+  max-width: min(22rem, calc(100vw - 2rem));
+  padding: 0.25rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.arena-menu-list[data-align="right"] {
+  right: 0;
+  left: auto;
+}
+
+.arena-menu-list a {
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.arena-menu-list a:hover,
+.arena-menu-list a:focus-visible {
+  background: var(--surface-alt);
+}
+
+.arena-trouble-link {
+  width: fit-content;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.arena-trouble-link:hover {
+  color: var(--accent);
+}
+
+.arena-missing a {
+  color: var(--accent);
+}
+
+.arena-page p.arena-missing {
+  max-width: none;
+}
+
 .arena-confirm {
   display: flex;
   flex-direction: column;
@@ -581,7 +638,8 @@ th > .arena-broken {
   max-width: 46rem;
 }
 
-.arena-lead + .arena-form {
+.arena-lead + .arena-form,
+.arena-head + .arena-form {
   margin-top: 1.25rem;
 }
 
@@ -849,7 +907,7 @@ th > .arena-broken {
 }
 
 /* A match: who works now, then two setups beside each other. */
-.arena-answer > .btn-secondary {
+.arena-answer > :is(.btn-secondary, .arena-menu) {
   margin-top: 0.5rem;
 }
 
@@ -1163,13 +1221,21 @@ th > .arena-broken {
       .arena-work-line > a,
       .arena-actions > a,
       .arena-notice > a,
+      .arena-trouble-link,
       .arena-option
     ) {
     min-height: 2.75rem;
   }
 
   .arena-page
-    :is(.page-tab, .arena-filter > a, .arena-work-line > a, .arena-actions > a, .arena-notice > a) {
+    :is(
+      .page-tab,
+      .arena-filter > a,
+      .arena-work-line > a,
+      .arena-actions > a,
+      .arena-notice > a,
+      .arena-trouble-link
+    ) {
     display: inline-flex;
     align-items: center;
   }
@@ -1209,6 +1275,17 @@ th > .arena-broken {
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+
+  .arena-menu-list[data-align="right"] {
+    right: auto;
+    left: 0;
+  }
+
+  .arena-menu-list a {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
   }
 
   .arena-strip,

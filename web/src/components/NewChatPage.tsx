@@ -1,5 +1,6 @@
 import {
   CHAT_MAX_USER_MESSAGE_BYTES,
+  chatEffortSchema,
   fullAccessProblem,
   isInboxId,
   limitPermission,
@@ -58,6 +59,16 @@ function pullOfState(value: unknown): { key: string; number: number; material: s
     : null;
 }
 
+function choiceOfState(value: unknown): ChatModelChoice | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { provider, model, effort } = value as Record<string, unknown>;
+  if (typeof provider !== "string" || typeof model !== "string") return null;
+  const parsed =
+    effort === undefined || effort === null ? null : chatEffortSchema.safeParse(effort);
+  if (parsed !== null && !parsed.success) return null;
+  return { provider, model, effort: parsed === null ? null : parsed.data };
+}
+
 export function NewChatPage({
   catalog,
   onCatalogRefresh,
@@ -82,6 +93,8 @@ export function NewChatPage({
   const location = useLocation();
   const navState = location.state as {
     prefillMessage?: unknown;
+    prefillNote?: unknown;
+    modelChoice?: unknown;
     inboxItemId?: unknown;
     pull?: unknown;
     newProject?: unknown;
@@ -106,8 +119,15 @@ export function NewChatPage({
   const [prefill] = useState(() =>
     typeof navState?.prefillMessage === "string" ? navState.prefillMessage : null,
   );
+  const [prefillNote] = useState(() =>
+    typeof navState?.prefillNote === "string" && navState.prefillNote !== ""
+      ? navState.prefillNote
+      : null,
+  );
   const [message, setMessage] = useState(() => prefill ?? readDraft());
-  const [selected, setSelected] = useState<ChatModelChoice | null>(null);
+  const [selected, setSelected] = useState<ChatModelChoice | null>(() =>
+    choiceOfState(navState?.modelChoice),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -425,6 +445,7 @@ export function NewChatPage({
             </button>
           </div>
         </div>
+        {prefillNote === null ? null : <p className="field-hint">{prefillNote}</p>}
         {fullShown ? (
           <p id="new-chat-full" className="new-chat-full">
             Full access: scripts can run and go online without asking.

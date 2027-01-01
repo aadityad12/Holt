@@ -184,7 +184,9 @@ export function VariationForm(props: VariationProps) {
         <button type="submit" className="btn-primary" disabled={busy}>
           {busy ? "Saving…" : "Add variation"}
         </button>
-        <ArenaLink to={`/arena/setups/new?copy=${source.id}`}>Edit a copy</ArenaLink>
+        <ArenaLink to={`/arena/setups/new?copy=${source.id}@${source.version}`}>
+          Edit a copy
+        </ArenaLink>
       </div>
     </form>
   );

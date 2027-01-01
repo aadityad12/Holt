@@ -654,9 +654,17 @@ export class ArenaService {
 
   listMatches(): ArenaMatchSummaryDto[] {
     const runs = groupBy(this.store.listRuns(), (run) => run.match_id);
+    const active = this.activeMatch;
     return this.store
       .listMatches()
-      .map((match) => summarizeMatch(match, runs.get(match.id) ?? [], this.recipeName.bind(this)));
+      .map((match) =>
+        summarizeMatch(
+          match,
+          runs.get(match.id) ?? [],
+          this.recipeName.bind(this),
+          match.id === active?.matchId ? active.inFlight : undefined,
+        ),
+      );
   }
 
   overview(): ArenaMatchesResponse {
@@ -685,9 +693,9 @@ export class ArenaService {
       this.catalog,
       rows.map((row) => row.session_id),
     );
-    const phases = this.activeMatch?.inFlight;
+    const phases = this.activeMatch?.matchId === match.id ? this.activeMatch.inFlight : undefined;
     return {
-      ...summarizeMatch(match, rows, this.recipeName.bind(this)),
+      ...summarizeMatch(match, rows, this.recipeName.bind(this), phases),
       runs: rows.map((row) =>
         runRowToDto(
           row,
