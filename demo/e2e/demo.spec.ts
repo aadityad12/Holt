@@ -183,7 +183,7 @@ test.describe("on a phone", () => {
     await page.getByRole("link", { name: /^Chats/ }).tap();
     await expect(page.getByRole("heading", { name: "Chats", exact: true })).toBeVisible();
     await expectFits(page);
-    await page.getByRole("link", { name: /Move the release script to Node, *Paused/ }).tap();
+    await page.getByRole("link", { name: /Move the release script to Node\s*,\s*Paused/ }).tap();
     await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport({ ratio: 1 });
     await expectFits(page);
   });
