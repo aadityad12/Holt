@@ -2,6 +2,7 @@ import {
   CHAT_MAX_USER_MESSAGE_BYTES,
   chatEffortSchema,
   fullAccessProblem,
+  isActiveSessionStatus,
   isInboxId,
   limitPermission,
   pullKeyParts,
@@ -10,7 +11,8 @@ import {
   type ChatPermission,
   type SessionDto,
 } from "@holt/shared";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiResponseError,
@@ -22,6 +24,9 @@ import {
 } from "../api.js";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { AttachButton, AttachmentList, useAttachments } from "./AttachmentComposer.js";
+import { Blockers, blockersOf } from "./Blockers.js";
+import { canRest } from "./session-status.js";
+import { useFitInput } from "../chat/fit-input.js";
 import { isSendKey } from "../chat/send-key.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
@@ -32,6 +37,8 @@ import { useProjects } from "../use-projects.js";
 import { keepIssue } from "../scout/layout.js";
 import { LoadError } from "./LoadError.js";
 
+/** The style sheet keeps it lower on a small screen. */
+const MESSAGE_MAX_PX = 480;
 const LAST_PROJECT = "holt-last-project";
 
 function lastProject(): string | null {
@@ -73,6 +80,7 @@ export function NewChatPage({
   catalog,
   onCatalogRefresh,
   sessions = [],
+  maxSessions = Infinity,
   onPreference,
   onStarted,
   onUnauthorized,
@@ -82,6 +90,8 @@ export function NewChatPage({
   catalog: ChatModelsResponse | null;
   onCatalogRefresh?: (value: ChatModelsResponse) => void;
   sessions?: readonly SessionDto[];
+  /** How many may be active at the same time. */
+  maxSessions?: number | undefined;
   onPreference: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
@@ -124,12 +134,15 @@ export function NewChatPage({
       ? navState.prefillNote
       : null,
   );
-  const [message, setMessage] = useState(() => prefill ?? readDraft());
   const [selected, setSelected] = useState<ChatModelChoice | null>(() =>
     choiceOfState(navState?.modelChoice),
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** What the server said is in the way. */
+  const [blockers, setBlockers] = useState<readonly SessionDto[]>([]);
+  /** Stopped here, whatever the list still says. */
+  const [stopped, setStopped] = useState<readonly string[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
   // As `isSendKey`: by touch, Enter is a new line.
   const touch = useMediaQuery("(pointer: coarse)");
@@ -146,13 +159,51 @@ export function NewChatPage({
     repoOnly && allProjects !== null
       ? allProjects.filter(({ repo }) => repo !== null)
       : allProjects;
-  const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
+  const [projectId, setProjectId] = useState(
+    // What comes from elsewhere is about no project unless its link names one.
+    () => search.get("project") ?? (prefill === null ? lastProject() : null),
+  );
   // Asked for by the link that led here.
   const [openAdding] = useState(() => navState?.newProject === true);
   const [adding, setAdding] = useState(openAdding);
   const project = projects?.find(({ id }) => id === projectId);
   /** What a chat may do depends on its repository, which is still to be chosen. */
   const unchosen = repoOnly && project === undefined;
+  // Each project keeps its own draft, and so does a chat without one.
+  const place =
+    (projects === null && !projectsFailed ? projectId : project?.id) ?? (repoOnly ? "scout" : "");
+  const [message, setMessage] = useState(() => prefill ?? readDraft(place));
+  const typed = useRef(false);
+  const shownPlace = useRef(place);
+  useLayoutEffect(() => {
+    if (shownPlace.current === place) return;
+    const from = shownPlace.current;
+    shownPlace.current = place;
+    setError("");
+    setBlockers([]);
+    if (prefill !== null) return;
+    const kept = readDraft(place);
+    if (typed.current && kept === "") {
+      // Written before its project was chosen: it goes along.
+      writeDraft(from, "");
+      writeDraft(place, message);
+    } else {
+      typed.current = false;
+      setMessage(kept);
+    }
+    // Only when the place changes, not with each letter.
+  }, [place]);
+  const box = useFitInput(input, message, MESSAGE_MAX_PX);
+  const active = sessions.filter(
+    ({ id, status }) => isActiveSessionStatus(status) && !stopped.includes(id),
+  );
+  /** Those that take every place there is, when none of them can make room by resting. */
+  const taking = (found: SessionDto[], places: number): SessionDto[] =>
+    found.length - found.filter(canRest).length < places ? [] : found;
+  const inFolder =
+    project?.repo === null ? active.filter((session) => session.project?.id === project.id) : [];
+  const folderTaken = taking(inFolder, 1);
+  const inTheWay = folderTaken.length > 0 ? folderTaken : taking(active, maxSessions);
   // The owner's choice holds for the project it was made in, and is not kept anywhere.
   const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
   // The owner's own pull request is like a pick: they chose to work on it, whoever's project it is.
@@ -257,6 +308,14 @@ export function NewChatPage({
     setModelsAttempt((value) => value + 1);
   };
 
+  /** What comes from elsewhere is no draft: on the way back it is still as the owner left it. */
+  const keepHandOver = () => {
+    if (prefill === null) return;
+    navigate(
+      { ...location, search: project === undefined ? "" : `?project=${project.id}` },
+      { replace: true, state: { ...navState, prefillMessage: message } },
+    );
+  };
   const canSubmit =
     !busy &&
     choice != null &&
@@ -264,6 +323,7 @@ export function NewChatPage({
     (projects !== null || projectsFailed) &&
     !adding &&
     !unchosen &&
+    inTheWay.length === 0 &&
     !attachments.hasFailed &&
     (message.trim() !== "" || attachments.items.length > 0);
 
@@ -282,6 +342,7 @@ export function NewChatPage({
           }
           setBusy(true);
           setError("");
+          setBlockers([]);
           void (async () => {
             const uploaded = await attachments.waitForUploads();
             if (!uploaded.ok) {
@@ -329,13 +390,14 @@ export function NewChatPage({
                 ).catch(() => undefined);
               }
               // Unless another message was begun meanwhile, on this page opened again.
-              if (prefill === null && readDraft() === message) writeDraft("");
+              if (prefill === null && readDraft(place) === message) writeDraft(place, "");
               void onStarted();
               navigate(sessionWorkPath(session));
             } catch (failure: unknown) {
               if (failure instanceof UnauthorizedError) onUnauthorized();
               else {
                 setBusy(false);
+                setBlockers(blockersOf(failure));
                 setError(
                   failure instanceof ApiResponseError && failure.detail
                     ? failure.detail
@@ -387,7 +449,7 @@ export function NewChatPage({
           </label>
           <textarea
             id="new-chat-message"
-            ref={input}
+            ref={box}
             className="chat-input"
             placeholder={
               repoOnly
@@ -399,8 +461,9 @@ export function NewChatPage({
             value={message}
             readOnly={busy}
             onChange={(event) => {
+              typed.current = true;
               setMessage(event.target.value);
-              if (prefill === null) writeDraft(event.target.value);
+              if (prefill === null) writeDraft(place, event.target.value);
             }}
             onKeyDown={(event) => {
               if (!isSendKey(event)) return;
@@ -494,6 +557,13 @@ export function NewChatPage({
             </button>
           </div>
         ) : null}
+        {inTheWay.length > 0 && blockers.length === 0 ? (
+          <p className="field-hint" role="status">
+            {folderTaken.length > 0
+              ? "This folder has one chat at a time. Go on in that one, or stop it to start another."
+              : `Every place is taken: ${inTheWay.length} are active. Stop one to start another.`}
+          </p>
+        ) : null}
         {error !== "" ? (
           <p className="error-text" role="alert">
             {error}
@@ -508,6 +578,19 @@ export function NewChatPage({
                 : "Unable to load your projects. This chat will start without one."
             }
             onRetry={retryProjects}
+          />
+        ) : null}
+        {inTheWay.length > 0 || blockers.length > 0 ? (
+          <Blockers
+            sessions={inTheWay.length > 0 ? inTheWay : blockers}
+            action={inTheWay.length > 0 ? "Stop" : "Stop and send"}
+            onOpen={keepHandOver}
+            onStopped={(id) => {
+              void onStarted();
+              flushSync(() => setStopped((ids) => [...ids, id]));
+              if (inTheWay.length === 0) input.current?.form?.requestSubmit();
+            }}
+            onUnauthorized={onUnauthorized}
           />
         ) : null}
       </form>

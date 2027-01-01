@@ -24,10 +24,10 @@ import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
 import { SessionApprovals } from "./SessionApprovals.js";
 import {
+  chatState,
   formatRuntime,
   formatSessionEndDetail,
   providerLabel,
-  SESSION_STATUS_LABELS,
   SessionRuntime,
 } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./usage-format.js";
@@ -230,7 +230,7 @@ export function WorkView({
             <dl className="status-grid">
               <div className="status-item">
                 <dt>State</dt>
-                <dd data-status={session.status}>{SESSION_STATUS_LABELS[session.status]}</dd>
+                <dd data-status={session.status}>{chatState(session).label}</dd>
               </div>
               <div className="status-item">
                 <dt>Mode</dt>

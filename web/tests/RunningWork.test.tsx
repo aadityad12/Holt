@@ -373,7 +373,9 @@ describe("ChatView, ChatPage, PrimaryNav, and SessionRow integration", () => {
               id: SESSION_ID,
               to: `/work/${SESSION_ID}/chat`,
               title: "Make DuckDB's least() and greatest()",
-              state: "active",
+              state: "ready",
+              label: "Ready",
+              kind: "ok",
               runningWork: true,
             },
           ]}
@@ -391,7 +393,7 @@ describe("ChatView, ChatPage, PrimaryNav, and SessionRow integration", () => {
     );
 
     const navLink = screen.getByRole("link", {
-      name: "Make DuckDB's least() and greatest(), command running",
+      name: "Make DuckDB's least() and greatest(), Ready, command running",
     });
     expect(navLink.querySelector(".work-spinner")).not.toBeNull();
     expect(screen.getByText("Running: make release")).toBeTruthy();

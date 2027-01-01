@@ -5,7 +5,8 @@ import { canonicalItemKey } from "../pick-helpers.js";
 import { projectPagePath } from "../use-projects.js";
 import { ChevronRightIcon } from "./icons.js";
 import { LoadError } from "./LoadError.js";
-import { activeSessionsFirstWaiting, isUnderWay, needsOwner, SessionRow } from "./SessionRow.js";
+import { activeSessionsFirstWaiting, isUnderWay, SessionRow } from "./SessionRow.js";
+import { needsOwner } from "./session-status.js";
 
 const RECENT_ENDED_LIMIT = 5;
 
@@ -31,7 +32,7 @@ export interface WorkSessionsListProps {
   onRetry: () => void;
 }
 
-/** Running sessions by project, by name; those without a project last. */
+/** Active sessions by project, by name; those without a project last. */
 function byProject(
   sessions: readonly SessionDto[],
 ): { project: ProjectRef | null; sessions: SessionDto[] }[] {
@@ -254,7 +255,7 @@ export function WorkSessionsList({
                           : project.repo}
                     </p>
                   </div>
-                  {running === 0 ? null : <span className="session-state">{running} running</span>}
+                  {running === 0 ? null : <span className="session-state">{running} active</span>}
                 </article>
               );
             })}

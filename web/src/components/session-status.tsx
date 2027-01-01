@@ -1,14 +1,5 @@
-import type { SessionDto, SessionStatus } from "@holt/shared";
+import { isActiveSessionStatus, type SessionDto } from "@holt/shared";
 import { useEffect, useState } from "react";
-
-export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
-  pending_attach: "Waiting to be opened",
-  starting: "Starting",
-  running: "Running",
-  waiting: "Waiting for you",
-  exited: "Ended",
-  ended: "Ended",
-};
 
 /** Its work was cut without the owner asking for it, and goes on when they say so. */
 export function isPaused(
@@ -25,12 +16,61 @@ export function isPaused(
 export const isIdle = (session: Pick<SessionDto, "can_continue" | "end_reason">): boolean =>
   session.can_continue === true && session.end_reason === "idle";
 
-export function sessionStatusLabel(
-  session: Pick<SessionDto, "status" | "can_continue" | "end_reason" | "paused">,
-): string {
-  if (isPaused(session)) return "Paused";
-  return isIdle(session) ? "Idle" : SESSION_STATUS_LABELS[session.status];
+/** Where a chat or terminal stands, in the order of the lists: what waits for the owner first. */
+const CHAT_STATES = ["waiting", "paused", "working", "ready", "ended"] as const;
+
+export interface ChatState {
+  state: (typeof CHAT_STATES)[number];
+  label: string;
+  /** Its colour, wherever it is shown. */
+  kind: "warn" | "busy" | "ok" | "ended";
 }
+
+type StateOf = Pick<
+  SessionDto,
+  "status" | "agent_state" | "can_continue" | "end_reason" | "paused"
+>;
+
+/** The one answer to what a session does now, for every list and the chat's own header. */
+export function chatState(session: StateOf): ChatState {
+  const waiting = (label: string): ChatState => ({ state: "waiting", label, kind: "warn" });
+  const working = (label: string): ChatState => ({ state: "working", label, kind: "busy" });
+  if (session.paused != null) return { state: "paused", label: "Paused", kind: "warn" };
+  if (!isActiveSessionStatus(session.status)) {
+    return isPaused(session)
+      ? { state: "ended", label: "Paused", kind: "warn" }
+      : { state: "ended", label: isIdle(session) ? "Idle" : "Ended", kind: "ended" };
+  }
+  if (session.status === "pending_attach") return waiting("Waiting to be opened");
+  switch (session.agent_state) {
+    case "waiting":
+      return waiting("Needs approval");
+    case "working":
+      return working("Working");
+    case "idle":
+      return { state: "ready", label: "Ready", kind: "ok" };
+    case "starting":
+      return working("Starting");
+    default:
+      // A terminal says less.
+      return session.status === "waiting"
+        ? waiting("Waiting for you")
+        : working(session.status === "starting" ? "Starting" : "Running");
+  }
+}
+
+export const byState = (a: StateOf, b: StateOf): number =>
+  CHAT_STATES.indexOf(chatState(a).state) - CHAT_STATES.indexOf(chatState(b).state);
+
+/** Holt lets such a chat rest by itself when its place is needed. */
+export const canRest = (session: StateOf & Pick<SessionDto, "parent_id" | "work">): boolean =>
+  session.parent_id == null && chatState(session).state === "ready" && !session.work?.length;
+
+/** The agent does nothing more until the owner opens or answers it. */
+export const waitsForOwner = ({ state }: Pick<ChatState, "state">): boolean =>
+  state === "waiting" || state === "paused";
+
+export const needsOwner = (session: StateOf): boolean => waitsForOwner(chatState(session));
 
 const PAUSE_REASON_LABELS: Record<string, string> = {
   approval: "A request was not answered",

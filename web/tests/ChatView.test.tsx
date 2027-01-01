@@ -319,6 +319,17 @@ describe("ChatView", () => {
     expect(css).toContain("@media (max-width: 640px)");
   });
 
+  it("copies an answer with a button that has a name and no words", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    setup([{ type: "assistant_text", text: "Use **SQLite**." }]);
+    const copy = screen.getByRole("button", { name: "Copy message" });
+    expect(copy.textContent).toBe("");
+    fireEvent.click(copy);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("Use **SQLite**.");
+    expect(await screen.findByRole("button", { name: "Copied message" })).toBeTruthy();
+  });
+
   it("renders note events, model attribution, live streaming deltas, and clears stream on final text", () => {
     const { container, sockets } = setup([
       { type: "note", text: "Started on o/r#7" },

@@ -391,11 +391,11 @@ a {
   text-decoration: none;
 }
 
-.nav-session[data-state="ended"]:not(.active) {
+.nav-session[data-kind="ended"]:not(.active) {
   color: var(--muted);
 }
 
-.nav-session[data-state="waiting"] {
+.nav-session[data-kind="warn"] {
   font-weight: 650;
 }
 
@@ -422,11 +422,15 @@ a {
   margin-inline: calc((1.25rem - 0.875rem) / 2);
 }
 
-.nav-session[data-state="active"] .nav-session-dot {
+.nav-session[data-kind="busy"] .nav-session-dot {
   background: var(--accent);
 }
 
-.nav-session[data-state="waiting"] .nav-session-dot {
+.nav-session[data-kind="ok"] .nav-session-dot {
+  background: var(--green);
+}
+
+.nav-session[data-kind="warn"] .nav-session-dot {
   background: var(--amber);
 }
 
@@ -1539,7 +1543,7 @@ a {
     text-transform: uppercase;
   }
 
-  .nav-session[data-state="waiting"] .nav-session-state {
+  .nav-session[data-kind="warn"] .nav-session-state {
     color: var(--amber);
   }
 
@@ -1599,16 +1603,16 @@ a {
   }
 
   /* A command that runs is longer than a state: it stands under the title. */
-  .session-row:has(> .session-state--work) {
+  .session-row:has(.session-state--work) {
     flex-wrap: wrap;
     gap: 0.5rem;
   }
 
-  .session-row:has(> .session-state--work) > .session-row-main {
+  .session-row:has(.session-state--work) > .session-row-main {
     flex-basis: 100%;
   }
 
-  .session-row > .session-state--work {
+  .session-row:has(.session-state--work) > .session-row-states {
     max-width: 100%;
   }
 
@@ -2808,14 +2812,17 @@ button.page-tab {
   font-weight: 600;
 }
 
-.session-state[data-status="running"],
-.session-state[data-status="starting"] {
+.session-state[data-kind="busy"] {
   background: var(--accent-bg);
   color: var(--accent);
 }
 
-.session-state[data-status="waiting"],
-.session-state[data-status="pending_attach"] {
+.session-state[data-kind="ok"] {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.session-state[data-kind="warn"] {
   background: var(--amber-bg);
   color: var(--amber);
 }

@@ -54,12 +54,8 @@ import {
 import { LoadError } from "./components/LoadError.js";
 import { HoltMark, SearchIcon } from "./components/icons.js";
 import type { NavSession } from "./components/PrimaryNav.js";
-import {
-  activeSessionsFirstWaiting,
-  inRail,
-  isUnderWay,
-  needsOwner,
-} from "./components/SessionRow.js";
+import { activeSessionsFirstWaiting, inRail, isUnderWay } from "./components/SessionRow.js";
+import { chatState, needsOwner } from "./components/session-status.js";
 import { NewChatPage } from "./components/NewChatPage.js";
 import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
 import type { ProjectPage } from "./components/ProjectPage.js";
@@ -219,8 +215,7 @@ function navSessionsOf(
     title:
       session.title ??
       (session.key === null ? "Chat" : (titles.get(canonicalItemKey(session.key)) ?? session.key)),
-    state: !isUnderWay(session) ? "ended" : needsOwner(session) ? "waiting" : "active",
-    ...(session.paused == null ? {} : { paused: true }),
+    ...chatState(session),
     ...(hasWork(session) ? { runningWork: true } : {}),
   }));
 }
@@ -413,6 +408,7 @@ function WorkPage({
         inScout={app === "scout"}
         relatedPull={related.find(({ state }) => state === "open") ?? related[0]}
         onDrop={(key) => postAction({ key, action: "unpair" })}
+        listed={session}
         {...(onSessionsChanged === undefined ? {} : { onSessionsChanged })}
         {...(onPullsChanged === undefined ? {} : { onPullsChanged })}
       />
@@ -591,7 +587,7 @@ function AppShell({
   onApplyUpdate,
   banner,
 }: Omit<AppProps, "initialEntries">) {
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, search } = useLocation();
   const { preference, setPreference } = useTheme();
   const [syncState, setSyncState] = useState<SyncState>("syncing");
   const [status, setStatus] = useState<StatusResponse | null>(null);
@@ -915,12 +911,9 @@ function AppShell({
   const paletteChats = useMemo((): PaletteChat[] => {
     const all = sessions?.sessions ?? [];
     const apps = new Map(all.map((session) => [session.id, chatApp(session)]));
-    return navSessionsOf(all, titles, all.length).map(({ id, to, title, state }) => ({
-      id,
-      to,
-      title,
-      state,
-      app: apps.get(id) ?? "chat",
+    return navSessionsOf(all, titles, all.length).map((chat) => ({
+      ...chat,
+      app: apps.get(chat.id) ?? "chat",
     }));
   }, [sessions, titles]);
 
@@ -1083,11 +1076,13 @@ function AppShell({
   );
   const newChat = (scoutOnly: boolean) => (
     <NewChatPage
-      key={scoutOnly ? "scout" : "holt"}
+      // A link to another project opens it afresh.
+      key={`${scoutOnly ? "scout" : "holt"} ${new URLSearchParams(search).get("project") ?? ""}`}
       repoOnly={scoutOnly}
       catalog={chatModels}
       onCatalogRefresh={setChatModels}
       sessions={sessions?.sessions ?? []}
+      maxSessions={sessions?.max_sessions}
       onPreference={handleChangeChatPreference}
       onStarted={() => {
         refreshPulls();

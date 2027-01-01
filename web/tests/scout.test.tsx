@@ -191,7 +191,7 @@ describe("the chats by repository", () => {
     });
     expect(found!.chats.map(({ id, state, replied }) => [id, state, replied])).toEqual([
       ["holt-0000000c", "waiting", false],
-      ["holt-0000000b", "active", false],
+      ["holt-0000000b", "working", false],
       ["holt-0000000a", "ended", true],
     ]);
     expect(found!.chats[0]).toMatchObject({ number: 42, title: "Loader crashes" });

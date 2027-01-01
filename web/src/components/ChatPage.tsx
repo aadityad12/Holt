@@ -7,6 +7,7 @@
  * A chat in a repository (`workspace`) has the code and the issue beside the conversation.
  */
 import {
+  agentStateSchema,
   isActiveSessionStatus,
   SESSION_TITLE_LIMIT,
   type ChatModelsResponse,
@@ -44,8 +45,9 @@ import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
 import { OPENED, useBackCloses, usePhone } from "../phone.js";
 import { useAvailability } from "../use-availability.js";
+import type { ConnectionStatus } from "../terminal/connection.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
-import { isPaused, providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
+import { chatState, providerLabel, SessionRuntime } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./usage-format.js";
 import { WorkBriefing } from "./WorkBriefing.js";
 
@@ -72,6 +74,8 @@ export interface ChatPageProps {
   onUnauthorized: () => void;
   onDrop?: (key: string) => Promise<unknown>;
   onSessionsChanged?: () => Promise<void>;
+  /** The chat as the lists show it, once they do. */
+  listed?: SessionDto | undefined;
   onPullsChanged?: () => void;
   ownerShellEnabled?: boolean | undefined;
   /** The pull request the chat was begun for. */
@@ -200,6 +204,7 @@ export function ChatPage({
   onUnauthorized,
   onDrop,
   onSessionsChanged,
+  listed,
   onPullsChanged,
   ownerShellEnabled: ownerShellProp,
   pull,
@@ -288,16 +293,25 @@ export function ChatPage({
   const phone = usePhone();
   useVisibleHeight();
 
+  /** The newest answer shown, by when it was asked for: an older one that comes later is dropped. */
+  const asked = useRef(0);
+  const shownAnswer = useRef(0);
+  const showSession = useCallback((next: SessionDto) => {
+    shownAnswer.current = ++asked.current;
+    setSession(next);
+  }, []);
   const load = useCallback(() => {
     const { signal } = view.current;
+    const turn = ++asked.current;
     const failed = (show: () => void) => (error: unknown) => {
       if (signal.aborted) return;
       if (error instanceof UnauthorizedError) onUnauthorized();
-      else show();
+      else if (turn > shownAnswer.current) show();
     };
     void fetchSession(sessionId, { signal }).then(
       (body) => {
-        if (signal.aborted) return;
+        if (signal.aborted || turn < shownAnswer.current) return;
+        shownAnswer.current = turn;
         setSession(body.session);
         setTaskKinds(body.evaluation_task_kinds ?? []);
         setOwnerShellFromSession(body.owner_shell_enabled);
@@ -306,6 +320,15 @@ export function ChatPage({
       failed(() => setLoadError("Unable to load the session.")),
     );
   }, [sessionId, onUnauthorized]);
+
+  const sawStatus = useRef(false);
+  const onStatus = (status: ConnectionStatus): void => {
+    const opening = !sawStatus.current && status === "connected";
+    sawStatus.current = true;
+    // Opening the page asked already, and the connection of an ended chat only closes again.
+    if (opening || (status === "disconnected" && !active)) return;
+    load();
+  };
 
   // Usage lives inside the overflow menu; only fetch it when the menu opens.
   useEffect(() => {
@@ -331,16 +354,19 @@ export function ChatPage({
     const controller = new AbortController();
     view.current = controller;
     load();
-    if (!hasInitialCatalog) {
-      void fetchChatModels({ signal: controller.signal }).then(
-        (body) => {
-          if (!controller.signal.aborted) setCatalog(body);
-        },
-        () => undefined,
-      );
-    }
     return () => controller.abort();
-  }, [load, hasInitialCatalog]);
+  }, [load]);
+  useEffect(() => {
+    if (hasInitialCatalog) return undefined;
+    const controller = new AbortController();
+    void fetchChatModels({ signal: controller.signal }).then(
+      (body) => {
+        if (!controller.signal.aborted) setCatalog(body);
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [hasInitialCatalog]);
 
   const slug = session?.slug;
   useEffect(() => {
@@ -375,6 +401,18 @@ export function ChatPage({
     if (!active && !hasWork) return undefined;
     return startVisibilityInterval(load, SESSION_POLL_MS);
   }, [active, hasWork, load]);
+
+  // The lists hear of a change here as soon as the chat does. Before the history arrives it says
+  // `starting`, whatever the agent does.
+  const agentNow = agentStateSchema.safeParse(liveState.agent).data;
+  const behind =
+    listed !== undefined &&
+    liveState.connection === "connected" &&
+    agentNow !== "starting" &&
+    agentNow !== listed.agent_state;
+  useEffect(() => {
+    if (behind) void onSessionsChanged?.();
+  }, [behind, agentNow, onSessionsChanged]);
 
   const closeMenu = (): void => {
     setMenuOpen(false);
@@ -451,31 +489,21 @@ export function ChatPage({
   const title = session?.title ?? pickTitle ?? itemKey ?? "Chat";
   const confirmFiles = cleanupError === "confirm deletion of the files in this chat's workspace";
 
-  const showWorkHeader =
-    hasWork &&
-    !(
-      liveState.connection === "reconnecting" ||
-      liveState.agent === "waiting" ||
-      liveState.agent === "working" ||
-      liveState.agent === "error"
-    );
-
-  const [state, kind] =
+  const { label: state, kind } =
     session !== null && (!active || session.paused != null)
-      ? [sessionStatusLabel(session), isPaused(session) ? "warn" : "ended"]
+      ? chatState(session)
       : liveState.connection === "reconnecting"
-        ? ["Reconnecting", "warn"]
+        ? { label: "Reconnecting", kind: "warn" }
         : liveState.connection !== "connected"
-          ? ["Connecting", "neutral"]
-          : liveState.agent === "waiting"
-            ? ["Needs approval", "warn"]
-            : liveState.agent === "working"
-              ? ["Working", "busy"]
-              : liveState.agent === "idle"
-                ? ["Ready", "ok"]
-                : liveState.agent === "error"
-                  ? ["Error", "error"]
-                  : ["Starting", "neutral"];
+          ? { label: "Connecting", kind: "neutral" }
+          : liveState.agent === "error"
+            ? { label: "Error", kind: "error" }
+            : chatState({
+                status: agentNow === undefined ? "ended" : "running",
+                agent_state: agentNow,
+                end_reason: null,
+              });
+  const showWorkHeader = hasWork && ["ok", "ended", "neutral"].includes(kind);
 
   // Until the history arrives, the controls show what the session was started with.
   const provider = catalog?.providers.find((group) => group.provider === session?.provider);
@@ -702,7 +730,7 @@ export function ChatPage({
                     run(
                       postStopSession(sessionId),
                       (body) => {
-                        setSession(body.session);
+                        showSession(body.session);
                         void onSessionsChanged?.();
                       },
                       setActionError,
@@ -783,7 +811,7 @@ export function ChatPage({
                         run(
                           postStopSession(sessionId),
                           (body) => {
-                            setSession(body.session);
+                            showSession(body.session);
                             void onSessionsChanged?.();
                           },
                           setActionError,
@@ -947,7 +975,7 @@ export function ChatPage({
             session={session}
             insertDraft={quotedDraft}
             onWorkStopped={(next) => {
-              setSession(next);
+              showSession(next);
               void onSessionsChanged?.();
             }}
             notice={
@@ -959,7 +987,7 @@ export function ChatPage({
               load();
               void onSessionsChanged?.();
             }}
-            onStatus={load}
+            onStatus={onStatus}
             onLiveState={setLiveState}
             onTurnFinished={() => {
               changes.reload();
@@ -1122,7 +1150,7 @@ export function ChatPage({
               run(
                 patchSessionTitle(session.id, renameTitle),
                 ({ session: renamed }) => {
-                  setSession(renamed);
+                  showSession(renamed);
                   setSheet(null);
                   void onSessionsChanged?.();
                 },

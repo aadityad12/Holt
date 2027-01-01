@@ -1,6 +1,7 @@
 /** Scout's chats by the repository they work in. Which chats are Scout's: `shell/app-model.ts`. */
 import { pullKeyParts, type ProjectDto, type PullDto, type SessionDto } from "@holt/shared";
-import { inRail, isUnderWay, needsOwner } from "../components/SessionRow.js";
+import { inRail, isUnderWay } from "../components/SessionRow.js";
+import { byState, chatState, type ChatState } from "../components/session-status.js";
 import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
 import { chatApp } from "../shell/app-model.js";
 
@@ -16,13 +17,12 @@ export function repoOfSession(
 
 export const isScoutChat = (session: SessionDto): boolean => chatApp(session) === "scout";
 
-export interface ScoutChat {
+export interface ScoutChat extends ChatState {
   id: string;
   to: string;
   title: string;
   /** Of the issue, when it began with one. */
   number: number | null;
-  state: "waiting" | "active" | "ended";
   runningWork: boolean;
   /** Somebody waits for the owner on the pull request it led to. */
   replied: boolean;
@@ -64,8 +64,6 @@ export function chatOfPull(pull: PullDto, sessions: readonly SessionDto[]): Sess
   return all.find(isUnderWay) ?? all[0];
 }
 
-const RANK = { waiting: 0, active: 1, ended: 2 };
-
 /** Pinned repositories first, in the order they were pinned; then those with the newest chats. */
 export function groupByRepo({
   sessions,
@@ -90,7 +88,8 @@ export function groupByRepo({
     return group;
   };
   for (const repo of pinned) groupOf(repo).pinned = true;
-  for (const session of [...sessions].sort((a, b) => b.started_at.localeCompare(a.started_at))) {
+  const newestFirst = [...sessions].sort((a, b) => b.started_at.localeCompare(a.started_at));
+  for (const session of newestFirst.sort(byState)) {
     const repo = repoOfSession(session);
     if (repo === null || !isScoutChat(session) || !inRail(session)) continue;
     groupOf(repo).chats.push({
@@ -102,7 +101,7 @@ export function groupByRepo({
           ? "Chat"
           : (titles.get(canonicalItemKey(session.key)) ?? session.key)),
       number: session.key === null ? null : (pullKeyParts(session.key)?.number ?? null),
-      state: !isUnderWay(session) ? "ended" : needsOwner(session) ? "waiting" : "active",
+      ...chatState(session),
       runningWork: (session.work?.length ?? 0) > 0,
       replied: pullsOfSession(session, pulls).some(
         ({ state, turn }) => state === "open" && turn === "you",
@@ -115,7 +114,6 @@ export function groupByRepo({
     if (project.chat_mode === "own" && !groups.has(slot(project.repo))) continue;
     groupOf(project.repo).projectId = project.id;
   }
-  for (const { chats } of groups.values()) chats.sort((a, b) => RANK[a.state] - RANK[b.state]);
   const all = [...groups.values()];
   return [
     ...all.filter((group) => group.pinned),

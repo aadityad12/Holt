@@ -718,7 +718,9 @@ export class SessionManager {
     try {
       reserved = db
         .transaction(() => {
-          if (this.atCapacity()) return false;
+          // A folder in use is refused below: another place would not help.
+          const inFolder = folder === undefined ? [] : this.activeIn(folder);
+          if (this.atCapacity() && inFolder.length === 0) return false;
           if (row !== undefined) {
             const claimable = db
               .prepare(
@@ -764,7 +766,7 @@ export class SessionManager {
               "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, 'starting', ?, ?, ?, ?)",
           ).run(
             id,
-            storedTitle(line),
+            storedTitle(line.replace(/^> /, "")),
             request.request_id,
             request.message,
             mode,
@@ -1187,7 +1189,8 @@ export class SessionManager {
     const repo = key.slice(0, key.indexOf("#"));
     const slot = canonicalItemKey(key);
     let detail = { key, mode, provider: provider.name };
-    await this.makeRoom();
+    // Not for an item that has its session already: that start is refused.
+    if (this.activeOn(key, slug) === undefined) await this.makeRoom();
     const active = this.activeOn(key, slug);
     if (active !== undefined || this.starting.has(slot)) {
       const held = active === undefined ? "it is starting" : active;
@@ -1896,8 +1899,7 @@ export class SessionManager {
       }
     } catch (error) {
       if (row.key !== null) this.options.registry.release(row.key, id);
-      if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE")
-        return busy();
+      if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") return busy();
       throw error;
     }
     try {

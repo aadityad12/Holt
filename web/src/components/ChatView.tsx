@@ -44,6 +44,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
+import { useFitInput } from "../chat/fit-input.js";
 import { isSendKey } from "../chat/send-key.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
 import { ApprovalCard } from "./ApprovalCard.js";
@@ -54,11 +55,13 @@ import {
   useAttachments,
 } from "./AttachmentComposer.js";
 import { DiffView } from "./DiffView.js";
+import { Blockers, blockersOf } from "./Blockers.js";
 import { HelperRow, isHelperNote } from "./HelperRow.js";
 import { isPeerNote, PeerMessage } from "./PeerMessage.js";
 import {
   CheckIcon,
   ChevronDownIcon,
+  CopyIcon,
   ChevronRightIcon,
   CrossIcon,
   SendIcon,
@@ -115,12 +118,6 @@ const FOLLOW_PX = 80;
 /** Not every browser has it. */
 const fontsOf = () => document.fonts as FontFaceSet | undefined;
 const INPUT_MAX_PX = 160;
-
-/** As tall as its words, up to a few lines. */
-function fitInput(element: HTMLTextAreaElement): void {
-  element.style.height = "auto";
-  element.style.height = `${Math.min(element.scrollHeight, INPUT_MAX_PX)}px`;
-}
 
 const UTF8_ENCODER = new TextEncoder();
 const textBytes = (text: string): number => UTF8_ENCODER.encode(text).length;
@@ -418,6 +415,7 @@ const CopyMessageButton = memo(function CopyMessageButton({ text }: { text: stri
       type="button"
       className="chat-copy-btn"
       aria-label={copied ? "Copied message" : "Copy message"}
+      title={copied ? "Copied" : "Copy"}
       onClick={() => {
         void navigator.clipboard?.writeText(text).then(
           () => {
@@ -428,7 +426,7 @@ const CopyMessageButton = memo(function CopyMessageButton({ text }: { text: stri
         );
       }}
     >
-      {copied ? "Copied" : "Copy"}
+      {copied ? <CheckIcon /> : <CopyIcon />}
     </button>
   );
 });
@@ -665,7 +663,12 @@ export function ChatView({
   const [continueChoice, setContinueChoice] = useState<ChatModelChoice | null>(null);
   const [switchingTo, setSwitchingTo] = useState<ChatModelChoice | null>(null);
   const [sending, setSending] = useState(false);
-  const [problem, setProblem] = useState("");
+  const [{ text: problem, blocked }, setProblemState] = useState<{
+    text: string;
+    /** What kept it from going on, and how that was asked for. */
+    blocked?: { sessions: SessionDto[]; withText: boolean; goOn: boolean };
+  }>({ text: "" });
+  const setProblem = useCallback((text: string) => setProblemState({ text }), []);
   const [away, setAway] = useState(false);
   const setDraft = useCallback(
     (value: string) => {
@@ -864,33 +867,7 @@ export function ChatView({
   }, [toLatest]);
 
   // The composer grows with what is typed, up to a few lines.
-  useEffect(() => {
-    if (input.current !== null) fitInput(input.current);
-  }, [draft]);
-
-  // And again when its width changes, as the words then wrap elsewhere. A ref, as the box comes
-  // and goes. Only a new width counts: the height set here is a change of size too.
-  const watchInput = useCallback((element: HTMLTextAreaElement | null) => {
-    input.current = element;
-    if (element === null || typeof ResizeObserver === "undefined") return undefined;
-    let width = element.clientWidth;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      // In the next frame, so that the observer's own delivery changes no size.
-      frame = requestAnimationFrame(() => {
-        if (element.clientWidth === width) return;
-        fitInput(element);
-        width = element.clientWidth;
-      });
-    });
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      input.current = null;
-    };
-  }, []);
+  const watchInput = useFitInput(input, draft, INPUT_MAX_PX);
 
   const blocks = useMemo(() => toBlocks(toItems(events)), [events]);
   const modelState = liveModelState ?? initialModelState;
@@ -960,11 +937,13 @@ export function ChatView({
       }
     } catch (failure: unknown) {
       if (failure instanceof UnauthorizedError) return unauthorized();
-      setProblem(
-        failure instanceof ApiResponseError && failure.detail
-          ? failure.detail
-          : "The chat could not be continued.",
-      );
+      setProblemState({
+        text:
+          failure instanceof ApiResponseError && failure.detail
+            ? failure.detail
+            : "The chat could not be continued.",
+        blocked: { sessions: blockersOf(failure), withText: text !== "", goOn },
+      });
     } finally {
       setSending(false);
     }
@@ -1153,6 +1132,16 @@ export function ChatView({
             <p className="chat-error" role="alert">
               {problem}
             </p>
+          )}
+          {blocked === undefined || blocked.sessions.length === 0 ? null : (
+            <Blockers
+              sessions={blocked.sessions}
+              action="Stop and continue"
+              onStopped={() =>
+                void continueWith(blocked.withText ? draft.trim() : "", blocked.goOn)
+              }
+              onUnauthorized={unauthorized}
+            />
           )}
           {tooBig ? (
             <p className="chat-error" role="alert">

@@ -8,7 +8,7 @@ import { ChatPage } from "../src/components/ChatPage.js";
 import { ChatView } from "../src/components/ChatView.js";
 import { LimitsPage } from "../src/components/LimitsPage.js";
 import { PrimaryNav } from "../src/components/PrimaryNav.js";
-import { needsOwner } from "../src/components/SessionRow.js";
+import { needsOwner } from "../src/components/session-status.js";
 import { WorkSessionsList } from "../src/components/WorkSessionsList.js";
 import { activeSessionForKey } from "../src/pick-helpers.js";
 import type { SocketLike } from "../src/terminal/connection.js";
@@ -106,16 +106,18 @@ function chat(shown: SessionDto) {
   const sockets: Socket[] = [];
   const onContinued = vi.fn();
   render(
-    <ChatView
-      sessionId={ID}
-      session={shown}
-      onContinued={onContinued}
-      socketFactory={() => {
-        const socket = new Socket();
-        sockets.push(socket);
-        return socket;
-      }}
-    />,
+    <MemoryRouter>
+      <ChatView
+        sessionId={ID}
+        session={shown}
+        onContinued={onContinued}
+        socketFactory={() => {
+          const socket = new Socket();
+          sockets.push(socket);
+          return socket;
+        }}
+      />
+    </MemoryRouter>,
   );
   return { sockets, onContinued };
 }
@@ -227,6 +229,40 @@ describe("the Stop of an alert", () => {
   });
 });
 
+describe("a chat that finds no place to go on", () => {
+  const posted = (calls: Call[]) => calls.filter(({ method }) => method === "POST");
+
+  it("says what takes it, and goes on once one of those is stopped", async () => {
+    const other = session({ id: "holt-00000002", title: "Other", status: "running" });
+    let full = true;
+    const calls = server(({ url }) => {
+      if (url.endsWith(`${other.id}/stop`)) {
+        full = false;
+        return [200, { session: { ...other, status: "ended" } }];
+      }
+      return full
+        ? [409, { error: "2 sessions are active already", blockers: [other] }]
+        : [200, { session: session({ status: "running" }) }];
+    });
+    const { sockets } = chat(paused("approval"));
+    act(() => sockets[0]!.end());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("2 sessions are active already");
+    expect(screen.getByRole("link", { name: "Other" }).getAttribute("href")).toBe(
+      `/work/${other.id}/chat`,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop and continue: Other" }));
+    await waitFor(() => expect(posted(calls)).toHaveLength(3));
+    expect(posted(calls).map(({ url }) => url)).toEqual([
+      `/api/sessions/${ID}/continue`,
+      `/api/sessions/${other.id}/stop`,
+      `/api/sessions/${ID}/continue`,
+    ]);
+    expect(posted(calls)[2]!.body, "as it was asked for").toEqual(posted(calls)[0]!.body);
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Other" })).toBeNull());
+  });
+});
+
 describe("in the lists", () => {
   it("puts a paused chat under Waiting for you, and an idle one with the recent ones", () => {
     render(
@@ -258,7 +294,9 @@ describe("in the lists", () => {
       <MemoryRouter>
         <PrimaryNav
           apps={[]}
-          sessions={[{ id: ID, to: "/x", title: "Fix", state: "waiting", paused: true }]}
+          sessions={[
+            { id: ID, to: "/x", title: "Fix", state: "paused", label: "Paused", kind: "warn" },
+          ]}
           themeSwitch={null}
         />
       </MemoryRouter>,

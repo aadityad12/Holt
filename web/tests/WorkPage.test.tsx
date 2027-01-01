@@ -329,15 +329,15 @@ describe("work sessions list (/work)", () => {
       within(sidebar)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toEqual(["Notes, running"]);
+    ).toEqual(["Notes, Running"]);
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
     fireEvent.change(screen.getByRole("searchbox", { name: /^Jump to/ }), {
       target: { value: "chats" },
     });
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "Fix the crashScout",
-      "NotesChat",
-      "x/y#1Scout",
+      "Fix the crash, Waiting for youScout",
+      "Notes, RunningChat",
+      "x/y#1, RunningScout",
       "x/y#2Scout",
     ]);
   });

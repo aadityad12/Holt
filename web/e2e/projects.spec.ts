@@ -163,8 +163,8 @@ test("Work and Dashboard keep waiting sessions accessible at 360px", async ({ pa
   await page.setViewportSize({ width: 360, height: 740 });
   await mockProjects(page, false);
   await page.goto("/dashboard");
-  const working = page.getByRole("region", { name: /Working now/ });
-  await working.getByRole("button", { name: /Working now/ }).click();
+  const working = page.getByRole("region", { name: /Under way/ });
+  await working.getByRole("button", { name: /Under way/ }).click();
   await expect(working.getByRole("link", { name: /Choose a test runner/ })).toBeVisible();
   await expect(working.getByRole("link", { name: /Update the search docs/ })).toBeHidden();
   await working.getByRole("link", { name: "Open Work" }).click();

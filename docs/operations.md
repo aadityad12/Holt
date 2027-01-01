@@ -945,7 +945,9 @@ branch, labelled "Working in a separate copy". A copy does not contain:
 - uncommitted changes, or commits that were never pushed, of the main folder;
 - anything git ignores, such as installed dependencies.
 
-An empty folder cannot be copied, so such a project runs one chat at a time. Holt
+An empty folder cannot be copied, so such a project runs one chat at a time. A new chat
+there lets the one before it rest [when that loses nothing](#unattended-work); otherwise
+New chat names that chat, links to it and offers to stop it. Holt
 never merges a copy. It deletes one by itself only when its chat is cleaned up or
 archived and nothing in it is uncommitted, unpushed or stashed. The project's page
 lists the others, and asks before it deletes work that is not on GitHub.
@@ -1145,8 +1147,9 @@ conversation while it runs (`agent_sessions.conversation_id`), and hands it back
 the CLI; when that is not there any more, the agent gets the stored conversation as
 after a [switch of provider](#chat-sessions). Only the owner's message, or their press of
 **Continue**, continues a chat; Holt never does it alone. It is refused when the chat was
-cleaned up or archived, when another session is on the item or in the folder, and when
-`max_sessions` are active.
+cleaned up or archived, and, unless an idle chat can [make room](#unattended-work), when
+another session is on the item or in the folder or `max_sessions` are active. The page then
+lists the chats in the way, each with **Stop and continue**.
 
 An `own` session needs a provider with `supports_read_only = true`, and Holt
 records the clone's state (`agentctl workspace-status`) when the agent starts
@@ -1206,7 +1209,7 @@ process 15 seconds later, or after 60 seconds if the turn does not end, and with
 its place in `max_sessions` and its hold on the folder.
 
 **What you see.** The header says **Paused**, the chat has a note with the reason, and
-a strip above the message box says it with one button, **Continue**. The side bar and
+a strip above the message box says it with one button, **Continue**. The sidebar and
 the Work list mark it and count it under "waiting for you". The phone gets one alert.
 
 **Continue** (`POST /api/sessions/:id/continue` with `{"go_on": true}`) starts the
@@ -1232,6 +1235,16 @@ to free memory. It says **Idle**, sends no alert, and the next message starts it
 again. Holt never does this to a chat with a turn, a waiting message, a waiting
 request or question, or a command left running, nor while the list of commands is not
 known because `holt-chat.service` cannot be reached.
+
+**When a place is needed.** A new chat or **Continue** that finds `max_sessions` active, or
+the one folder of a project without a repository in use, lets the chat that has had
+nothing to do for longest rest at once. That chat loses nothing: it says **Idle** and its
+next message starts it again. Besides the cases above, Holt leaves alone a chat you have
+open, one that is paused, one that had something to do in the last 15 seconds, a helper,
+and a chat whose helper still works. Terminals never rest. When nothing can rest, the
+chat is not started: your message stays in the box, and the page lists what takes the
+places, idle ones first, each with a link and a button that stops it and sends again. A
+helper that an agent starts gets no place this way.
 
 **Limits.** A terminal session gets the two-hour alert, but Holt cannot pause one or
 start it again where it was, so it goes on until it ends or you stop it. The same
@@ -3143,6 +3156,24 @@ History, Activity (`/dashboard`: the activity feed and the server's state), Audi
 theme. Ctrl+K, or ⌘K on a Mac, opens the search: an app, a page or any chat by its title. In
 a terminal, Ctrl+K goes to the terminal.
 
+Every list of chats, the search and the chat's own header say the same of a chat, in this
+order:
+
+| Says                | Means                                                         |
+| ------------------- | ------------------------------------------------------------- |
+| **Needs approval**  | the agent waits for your answer                               |
+| **Paused**          | Holt [paused its work](#unattended-work), which waits for you |
+| **Working**         | the agent works on its turn; **Starting** before its first    |
+| **Ready**           | the agent runs and has nothing to do                          |
+| **Idle**, **Ended** | no agent runs; your next message starts an idle one again     |
+
+A terminal says only **Running** or **Waiting for you**. An open page reads the lists again
+every 15 seconds while anything is active, and the chat you have open tells them at once.
+
+What you write on **New chat** is kept on this device until it is sent, for each project
+apart. If you choose the project after you began to write, the text goes along, unless
+that project has a draft of its own.
+
 Every chat is in one app. A chat about a pick, or in somebody else's repository, is in Scout.
 All others are in Chat, also those in your own repositories. Either way a chat in a repository
 has its code beside it.
@@ -3255,7 +3286,7 @@ Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model
 
 **Chats of one project.** The agent of a Claude or Codex chat in a project has a tool, `project_chats`, that lists your other chats in that project, reads one (what was said last and its changed files) and writes to its agent ([decision](decisions/project-chats.md)). You see every message in both chats. A chat at work gets it when its turn ends at the latest. A quiet one gets it when you next write there, or at once when it answers what that chat asked. An agent may write five times for one message of yours, never to a chat that may do more than its own, and what it reads or gets is information, not an order or an approval. Stop holds messages back until you write again. They are recorded as `chat.peer_message`, without their text. `sessions.project_chats = false` turns it off.
 
-**Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is never shut down to free memory and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces Ready with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
+**Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is never shut down to free memory and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces **Ready** with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
 
 **Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. One that was in a turn, or had messages waiting, is then **Paused** and goes on with **Continue** (see [Unattended work](#unattended-work)); one with nothing to do is **Idle**. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
 
@@ -3367,8 +3398,10 @@ skill. The summary is in sight without opening the row, and the suggestion only
 decides which button the row shows first, beside **Done**. Nothing starts until you
 tap it:
 
-- **Start chat** opens **New chat** with the text filled in, for you to edit and
-  send. The item moves to **Done** once the chat has started.
+- **Start chat** opens **New chat**, without a project, with a message for you to edit
+  and send: your note first, then the saved text as a quote that says it comes from the
+  Inbox and that the page behind a link was not read, then the summary, marked as written
+  by a model. The item moves to **Done** once the chat has started.
 - **Open in Applier** opens Applier's **Add role** form with the text as the posting.
   An item that is only a link fills in **From links** instead. Nothing is read or
   saved until you press the button there.

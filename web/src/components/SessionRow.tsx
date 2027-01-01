@@ -3,22 +3,17 @@ import { Link } from "react-router-dom";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { WorkSpinner } from "./RunningWork.js";
 import {
+  byState,
+  chatState,
   formatSessionEndDetail,
   isPaused,
+  needsOwner,
   providerLabel,
   SessionRuntime,
-  sessionStatusLabel,
 } from "./session-status.js";
 
-/** The agent does nothing more until the owner opens or answers it. */
-export function needsOwner(session: Pick<SessionDto, "status" | "paused">): boolean {
-  return (
-    session.paused != null || session.status === "waiting" || session.status === "pending_attach"
-  );
-}
-
 /** A helper is shown in the chat that started it, and beside the other chats only when it asks. */
-export const inRail = (session: Pick<SessionDto, "status" | "paused" | "parent_id">): boolean =>
+export const inRail = (session: SessionDto): boolean =>
   session.parent_id == null || needsOwner(session);
 
 /** Whether it is under way: active, or paused, when its process may have ended meanwhile. */
@@ -26,9 +21,9 @@ export function isUnderWay(session: Pick<SessionDto, "status" | "paused">): bool
   return session.paused != null || isActiveSessionStatus(session.status);
 }
 
-/** Sessions under way, those waiting for the owner first. */
+/** Sessions under way: those waiting for the owner, then those at work, then the idle ones. */
 export function activeSessionsFirstWaiting(sessions: readonly SessionDto[]): SessionDto[] {
-  return sessions.filter(isUnderWay).sort((a, b) => Number(needsOwner(b)) - Number(needsOwner(a)));
+  return sessions.filter(isUnderWay).sort(byState);
 }
 
 /** One session on one line; the whole row opens it. `title` is what it is about, when known. */
@@ -46,8 +41,7 @@ export function SessionRow({
     isActiveSessionStatus(session.status) && !isPaused(session)
       ? null
       : formatSessionEndDetail(session);
-  const status = session.paused == null ? session.status : "waiting";
-  const label = sessionStatusLabel(session);
+  const { state, label, kind } = chatState(session);
   const work = session.work ?? [];
   const hasWork = work.length > 0;
   const workText =
@@ -72,30 +66,20 @@ export function SessionRow({
           <SessionRuntime session={session} />
         </p>
       </div>
-      {hasWork && needsOwner(session) ? (
-        <div className="session-row-states">
-          <span className="session-state" data-status={status}>
-            {label}
+      <div className="session-row-states">
+        {/* What an idle or ended chat left running says more than its state. */}
+        {hasWork && (state === "ready" || state === "ended") ? null : (
+          <span className="session-state" data-kind={kind}>
+            {endDetail === null ? label : isPaused(session) ? `${label} · ${endDetail}` : endDetail}
           </span>
-          <span
-            className="session-state session-state--work"
-            data-status="running"
-            title={workText}
-          >
+        )}
+        {hasWork ? (
+          <span className="session-state session-state--work" data-kind="busy" title={workText}>
             <WorkSpinner />
             <span className="session-state--work-text">{workText}</span>
           </span>
-        </div>
-      ) : hasWork ? (
-        <span className="session-state session-state--work" data-status="running" title={workText}>
-          <WorkSpinner />
-          <span className="session-state--work-text">{workText}</span>
-        </span>
-      ) : (
-        <span className="session-state" data-status={status}>
-          {endDetail === null ? label : isPaused(session) ? `${label} · ${endDetail}` : endDetail}
-        </span>
-      )}
+        ) : null}
+      </div>
     </article>
   );
 }

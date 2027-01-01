@@ -26,6 +26,10 @@ function renderNav(
 
 const more = (): HTMLElement => screen.getByRole("button", { name: "More" });
 
+const WAITING = { state: "waiting", label: "Needs approval", kind: "warn" } as const;
+const WORKING = { state: "working", label: "Working", kind: "busy" } as const;
+const ENDED = { state: "ended", label: "Ended", kind: "ended" } as const;
+
 describe("PrimaryNav", () => {
   afterEach(cleanup);
 
@@ -105,14 +109,14 @@ describe("PrimaryNav", () => {
   });
 
   const CHATS: NavSession[] = [
-    { id: "a", to: "/work/holt-00000001/chat", title: "First", state: "waiting" },
-    { id: "b", to: "/work/holt-00000002/chat", title: "Second", state: "active" },
-    { id: "c", to: "/work/holt-00000003/chat", title: "Third", state: "ended" },
+    { id: "a", to: "/work/holt-00000001/chat", title: "First", ...WAITING },
+    { id: "b", to: "/work/holt-00000002/chat", title: "Second", ...WORKING },
+    { id: "c", to: "/work/holt-00000003/chat", title: "Third", ...ENDED },
   ];
 
   it("marks the current place once", () => {
     renderNav("/work/holt-00000002/chat", [], CHATS);
-    expect(current()).toEqual(["Second, running"]);
+    expect(current()).toEqual(["Second, Working"]);
     cleanup();
     // Too old to be listed: Work is where it is.
     renderNav("/work/holt-0000000f/chat", [], CHATS);
@@ -204,16 +208,17 @@ describe("PrimaryNav on a phone", () => {
   });
 
   const CHATS: NavSession[] = [
-    { id: "a", to: "/work/holt-00000001/chat", title: "First", state: "waiting" },
-    { id: "b", to: "/work/holt-00000002/chat", title: "Second", state: "active" },
-    { id: "c", to: "/work/holt-00000003/chat", title: "Third", state: "ended" },
+    { id: "a", to: "/work/holt-00000001/chat", title: "First", ...WAITING },
+    { id: "b", to: "/work/holt-00000002/chat", title: "Second", ...WORKING },
+    { id: "c", to: "/work/holt-00000003/chat", title: "Third", ...ENDED },
   ];
   const PAUSED: NavSession = {
     id: "d",
     to: "/work/holt-00000004/chat",
     title: "Fourth",
-    state: "waiting",
-    paused: true,
+    state: "paused",
+    label: "Paused",
+    kind: "warn",
   };
   const chats = () => screen.getByRole("button", { name: /^Chats/ });
   const sheet = () => screen.queryByRole("group", { name: "Chats" });
@@ -227,8 +232,8 @@ describe("PrimaryNav on a phone", () => {
     const links = within(sheet()!).getAllByRole("link");
     expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
       ["Work and projects", "/work"],
-      ["Firstwaiting for you", CHATS[0]!.to],
-      ["Secondrunning", CHATS[1]!.to],
+      ["FirstNeeds approval", CHATS[0]!.to],
+      ["SecondWorking", CHATS[1]!.to],
       ["Third", CHATS[2]!.to],
     ]);
     fireEvent.click(links[2]!);
@@ -246,7 +251,7 @@ describe("PrimaryNav on a phone", () => {
     renderNav("/picks", [], [PAUSED]);
     expect(within(chats()).getByLabelText("1 active, 1 waiting for you")).toBeTruthy();
     fireEvent.click(chats());
-    expect(within(sheet()!).getByRole("link", { name: /Fourth/ }).textContent).toBe("Fourthpaused");
+    expect(within(sheet()!).getByRole("link", { name: /Fourth/ }).textContent).toBe("FourthPaused");
   });
 
   it("searches in the sheet without opening the keyboard first, and forgets it on close", () => {

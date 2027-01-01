@@ -6,45 +6,8 @@ import { useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { CloseIcon, FolderIcon, PlusIcon, RailIcon, SearchIcon } from "../components/icons.js";
 import type { NavSession } from "../components/PrimaryNav.js";
-import { WorkSpinner } from "../components/RunningWork.js";
-
-function stateLabel({ state, paused, runningWork }: NavSession): string {
-  return [
-    paused === true ? "paused" : state === "waiting" ? "waiting for you" : "",
-    runningWork === true ? "command running" : state === "active" ? "running" : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
-}
-
-function ChatRow({ session, current }: { session: NavSession; current: boolean }) {
-  const state = stateLabel(session);
-  const showDot = session.state === "waiting" || session.state === "active";
-  return (
-    <li>
-      <Link
-        to={session.to}
-        className={`shell-row${current ? " active" : ""}`}
-        data-state={session.state}
-        aria-current={current ? "page" : undefined}
-        title={session.title}
-      >
-        {session.runningWork === true ? (
-          <WorkSpinner />
-        ) : showDot ? (
-          <span className="shell-dot" data-state={session.state} aria-hidden="true" />
-        ) : null}
-        <span className="shell-row-title">{session.title}</span>
-        {session.paused === true ? (
-          <span className="shell-tag" aria-hidden="true">
-            Paused
-          </span>
-        ) : null}
-        {state === "" ? null : <span className="visually-hidden">, {state}</span>}
-      </Link>
-    </li>
-  );
-}
+import { waitsForOwner } from "../components/session-status.js";
+import { ChatRow } from "./ChatRow.js";
 
 export function ChatSidebar({
   sessions,
@@ -68,8 +31,8 @@ export function ChatSidebar({
           return words.every((word) => lower.includes(word));
         });
 
-  const waiting = filtered.filter((s) => s.state === "waiting");
-  const rest = filtered.filter((s) => s.state !== "waiting");
+  const waiting = filtered.filter(waitsForOwner);
+  const rest = filtered.filter((s) => !waitsForOwner(s));
 
   if (closed) {
     return (

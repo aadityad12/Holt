@@ -2019,7 +2019,6 @@ a.chat-key:hover {
 
 .new-chat-composer .chat-input {
   width: 100%;
-  resize: vertical;
   min-height: 5.5rem;
   max-height: 45vh;
 }
@@ -2214,6 +2213,40 @@ a.chat-key:hover {
   }
 }
 
+/* What takes the places a chat needs. */
+.blockers {
+  display: grid;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.blockers ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.blockers li {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+}
+
+.blockers a {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blockers :is(.session-state, .btn-secondary) {
+  flex: none;
+}
+
 /* Above the message box: the work is paused, or the agent is off. */
 .pause-strip {
   display: flex;
@@ -2253,7 +2286,22 @@ a.chat-key:hover {
   margin-top: 0.25rem;
 }
 
-.chat-copy-btn,
+/* Quiet, as it is under every answer; its margins keep the large touch area out of the text. */
+.chat-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  margin: -0.25rem -0.5rem -0.5rem 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
 .safe-md-copy,
 .chat-queue-clear {
   padding: 0.15rem 0.5rem;
@@ -2266,6 +2314,10 @@ a.chat-key:hover {
 }
 
 @media (max-width: 799px), (pointer: coarse) {
+  .chat-copy-btn {
+    margin: -0.5rem -0.875rem -0.75rem 0;
+  }
+
   .chat-copy-btn,
   .safe-md-copy,
   .chat-queue-clear,

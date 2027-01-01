@@ -321,6 +321,33 @@ describe("a chat in a project", () => {
     });
   });
 
+  it("takes its title from the first line, without the mark of a quote", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s);
+      const made = await b.start(opening({ message: "> An article about caches\n\nSaved." }));
+      expect(made.title).toBe("An article about caches");
+    });
+  });
+
+  it("names the folder, and not the full list, when both are in the way", async () => {
+    await withSessions(
+      async (s) => {
+        const b = boot(s);
+        const made = await b.projects.create({ name: "Pantry" }, OWNER);
+        if (!made.ok) throw new Error(made.error);
+        const project_id = made.project.id;
+        const first = await b.start(opening({ project_id }));
+        await b.start(opening());
+        expect(await b.manager.startGeneral(opening({ project_id }), OWNER)).toMatchObject({
+          ok: false,
+          status: 409,
+          blockers: [{ id: first.id }],
+        });
+      },
+      { sessions: { max_sessions: 2 } },
+    );
+  });
+
   it("holds one chat at a time when the project has no repository", async () => {
     await withSessions(async (s) => {
       const b = boot(s);

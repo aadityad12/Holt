@@ -578,9 +578,7 @@ export class ChatService implements ChatBackend {
 
   rest(id: string, quietMs: number): Promise<void> | undefined {
     const quietFor = this.quietFor(id);
-    return quietFor === undefined || quietFor < quietMs
-      ? undefined
-      : this.end(this.live.get(id)!);
+    return quietFor === undefined || quietFor < quietMs ? undefined : this.end(this.live.get(id)!);
   }
 
   /** Whether a turn has begun that did not come to its end. A restart of Holt reads it. */

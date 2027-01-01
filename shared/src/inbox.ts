@@ -176,23 +176,35 @@ export function isLinkOnlyText(text: string, url: string | null): boolean {
   return parsed !== null && parsed.href === url;
 }
 
-/** Formats an inbox item's captured text and optional note for prefilling New chat or Applier. */
-export function buildInboxChatDraft(item: {
-  text: string;
-  note: string;
-  url: string | null;
-}): string {
-  const parts: string[] = [];
-  const main = item.text.trim();
-  if (main !== "") parts.push(main);
-  if (item.url !== null && !main.includes(item.url)) {
-    parts.push(item.url);
+/** Marked line by line, so that none of it reads as the owner's own words. */
+const quoted = (text: string): string =>
+  text
+    .split(/\r\n|[\n\r\u2028\u2029]/)
+    .map((line) => `> ${line}`.trimEnd())
+    .join("\n");
+
+/**
+ * The message of a chat about an inbox item: the owner's note as their request, then what was
+ * captured, as a quote that says where it comes from. Holt never opens a saved link.
+ */
+export function buildInboxChatDraft(
+  item: Pick<InboxEntry, "text" | "note" | "url" | "summary_status" | "summary_text">,
+): string {
+  const text = item.text.trim();
+  const captured = item.url === null || text.includes(item.url) ? text : `${text}\n${item.url}`;
+  const source =
+    item.url === null
+      ? "Saved in my Inbox."
+      : text === "" || text === item.url
+        ? "Saved in my Inbox. Only the link was saved: the page behind it was not read."
+        : "Saved in my Inbox. The page behind the link was not read.";
+  const parts = [item.note.trim(), quoted(captured.trim()), source];
+  if (item.summary_status === "ready" && item.summary_text) {
+    parts.push(
+      `Summary that my Inbox made, written by a model:\n\n${quoted(item.summary_text.trim())}`,
+    );
   }
-  const note = item.note.trim();
-  if (note !== "") {
-    parts.push(`Note: ${note}`);
-  }
-  return parts.join("\n\n");
+  return parts.filter((part) => part !== "").join("\n\n");
 }
 
 /** Combines Web Share Target GET query parameters into a clean prefill string for the capture box. */

@@ -429,11 +429,15 @@
   background: var(--muted);
 }
 
-.shell-dot[data-state="waiting"] {
+.shell-dot[data-kind="ok"] {
+  background: var(--green);
+}
+
+.shell-dot[data-kind="warn"] {
   background: var(--amber);
 }
 
-.shell-dot[data-state="active"] {
+.shell-dot[data-kind="busy"] {
   background: var(--accent);
 }
 
@@ -445,6 +449,19 @@
   background: var(--surface-alt);
   color: var(--muted);
   flex-shrink: 0;
+}
+
+.shell-tag[data-kind="ok"] {
+  color: var(--green);
+}
+
+.shell-tag[data-kind="busy"] {
+  color: var(--accent);
+}
+
+.shell-tag[data-kind="warn"] {
+  background: var(--amber-bg);
+  color: var(--amber);
 }
 
 .sidebar-footer {

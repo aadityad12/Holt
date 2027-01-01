@@ -21,7 +21,8 @@ import { ActivityFeed, ActivityLog } from "./ActivityFeed.js";
 import { DashboardHeader } from "./DashboardHeader.js";
 import { LoadError } from "./LoadError.js";
 import { ScoutNotConnected } from "./ScoutNotConnected.js";
-import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./SessionRow.js";
+import { activeSessionsFirstWaiting, SessionRow } from "./SessionRow.js";
+import { needsOwner } from "./session-status.js";
 
 function formatUptime(seconds: number): string {
   if (seconds < 60) {
@@ -111,7 +112,7 @@ export function DashboardPage({
             <h2 id="working-heading" className="feed-section-title">
               {waiting.length === working.length ? (
                 <>
-                  Working now <span className="feed-section-count">{working.length}</span>
+                  Under way <span className="feed-section-count">{working.length}</span>
                 </>
               ) : (
                 <button
@@ -124,7 +125,7 @@ export function DashboardPage({
                   <svg className="working-now-chevron" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M6 4l4 4-4 4" />
                   </svg>
-                  Working now <span className="feed-section-count">{working.length}</span>
+                  Under way <span className="feed-section-count">{working.length}</span>
                 </button>
               )}
             </h2>

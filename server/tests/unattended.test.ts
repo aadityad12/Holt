@@ -877,6 +877,14 @@ describe("a place that is needed", () => {
     });
   });
 
+  it("is not taken for a pick that has its chat already", async () => {
+    await withUnattended(async (s) => {
+      const ids = await full(s);
+      expect(await start(s, "a/a#1")).toMatchObject({ ok: false, status: 409 });
+      expect(states(s, ids)).toEqual(["running", "running", "running"]);
+    });
+  });
+
   it("is not taken from a chat where that could lose something, and the refusal names them", async () => {
     await withUnattended(async (s) => {
       const ids = await full(s);
@@ -922,7 +930,9 @@ describe("a place that is needed", () => {
     [
       "the work is paused",
       (s: Setup) =>
-        void s.h.db.prepare("UPDATE agent_sessions SET paused_reason = 'time', paused_at = ''").run(),
+        void s.h.db
+          .prepare("UPDATE agent_sessions SET paused_reason = 'time', paused_at = ''")
+          .run(),
     ],
   ])("is not taken while %s", async (_why, occupy) => {
     await withUnattended(async (s) => {
