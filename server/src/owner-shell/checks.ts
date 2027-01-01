@@ -149,7 +149,7 @@ export class OwnerShellChecks {
       return refused(
         403,
         "stale_sign_in",
-        `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code from the box (holt-admin pair) to open the owner shell.`,
+        `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code from the box (holt pair) to open the owner shell.`,
       );
     }
     const found = this.targets(target);

@@ -111,7 +111,7 @@ describe("holt-admin pair", () => {
     const code = PRINTED_CODE.exec(result.stdout)?.[1] ?? "";
     expect(code).not.toBe("");
     expect(result.stdout).toContain(`Open ${ORIGIN}/pair on the device and enter the code.`);
-    expect(result.stdout).toMatch(/works once, for 5 minutes, until \d{4}-\d\d-\d\dT/);
+    expect(result.stdout).toContain("Pairing code (works once, for 5 minutes):");
 
     const rows = withDb(root, (db) => db.prepare("SELECT * FROM pairing_codes").all()) as {
       code_hash: string;

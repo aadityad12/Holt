@@ -628,7 +628,7 @@ describe("auth request classification helpers", () => {
 
   it("says where the code comes from, and one thing for a wrong, used or expired code", () => {
     const page = renderPairPage();
-    expect(page).toContain("<code>sudo -u holt holt-admin pair</code>");
+    expect(page).toContain("<code>holt pair</code>");
     expect(page).toContain("A code works once, for 5 minutes.");
     const script = buildPairScript();
     expect(script).toContain(

@@ -241,7 +241,7 @@ export function renderPairPage(): string {
 <details id="new-code">
 <summary>Need a new code?</summary>
 <p>On the computer running Holt, open a terminal and run</p>
-<code>sudo -u holt holt-admin pair</code>
+<code>holt pair</code>
 <p>Keep the code private. Enter it here on the device you want to pair.</p>
 </details>
 <form id="pair" method="post" action="/api/pair">

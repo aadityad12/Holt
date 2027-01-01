@@ -25,7 +25,7 @@ export const providerStatusSchema = z.object({
   label: z.string(),
   state: providerReadinessStateSchema,
   detail: z.string().max(300).optional(),
-  /** What the owner runs as the agent user to sign in. */
+  /** What the owner runs on the host to sign in. */
   sign_in_command: z.string().max(100).optional(),
   checked_at: z.iso.datetime(),
   models_count: z.number().int().nonnegative(),

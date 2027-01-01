@@ -122,7 +122,7 @@ export const sandboxOf = (level) =>
   level === "read" ? { type: "readOnly", networkAccess: false } : sandboxPolicy();
 
 export const NOT_SIGNED_IN =
-  "Codex is not signed in on this server. Sign in once as the agent user: `sudo -u agent -H /opt/holt/agent-cli/bin/codex login --device-auth`.";
+  "Codex is not signed in on this server. On the host, run `holt providers login codex`.";
 
 /** Normalizes `model/list`. Efforts Holt does not offer (`ultra` starts sub-agents) are left out. */
 export function parseCodexModels(data) {

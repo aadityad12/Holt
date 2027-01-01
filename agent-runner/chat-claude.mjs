@@ -34,7 +34,7 @@ import {
 } from "./chat-common.mjs";
 
 export const NOT_SIGNED_IN =
-  "Claude is not signed in on this server. Sign in once as the agent user: `sudo -u agent -i`, then `claude auth login`.";
+  "Claude is not signed in on this server. On the host, run `holt providers login claude`.";
 
 /**
  * Whether the CLI's own words, from a failed turn or its stderr, say that it has no sign-in it can

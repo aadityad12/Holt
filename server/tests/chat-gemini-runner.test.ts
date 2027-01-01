@@ -446,7 +446,7 @@ describe("agent-runner/chat-gemini.mjs", () => {
   it("reports a clear sign-in message on auth error", async () => {
     const dir = makeTempDir();
     await expect(startDriver(dir, { scenario: { authError: true } })).rejects.toThrow(
-      /agy login --no-browser/,
+      /holt providers login gemini/,
     );
   });
 

@@ -880,7 +880,7 @@ function runPair(io: CliIo, { grant, qr }: PairArgs): number {
     const minutes = Math.round(PAIRING_CODE_TTL_MS / 60_000);
     const code = formatPairingCode(created.code);
     io.stdout.write(
-      `Pairing code (works once, for ${minutes} minutes, until ${created.expiresAt}):\n\n` +
+      `Pairing code (works once, for ${minutes} minutes):\n\n` +
         `    ${code}\n\n` +
         (grant.scope === "usage:push"
           ? `It pairs a device named "${grant.deviceLabel}" that may only upload usage counts.\n` +

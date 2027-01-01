@@ -31,11 +31,11 @@ const PROGRAMS: Readonly<Record<ProviderKind, string>> = {
   gemini: "agy",
 };
 
-/** What the owner runs, as the agent user, to sign a CLI in. */
+/** What the owner runs on the host to sign a CLI in (deploy/files/holt). */
 export const SIGN_IN_COMMANDS: Readonly<Record<ProviderKind, string>> = {
-  claude: "claude auth login",
-  codex: "codex login --device-auth",
-  gemini: "agy login --no-browser",
+  claude: "holt providers login claude",
+  codex: "holt providers login codex",
+  gemini: "holt providers login gemini",
 };
 
 const CLI_NAMES: Readonly<Record<ProviderKind, string>> = {
@@ -323,7 +323,7 @@ export class ProviderReadinessService {
 
 /** Why a state stops a chat; undefined for `ready` and `unknown`, which never do. */
 function reasonFor(state: ProviderReadinessState, kind: ProviderKind): string | undefined {
-  const signIn = `Run on the host: sudo -u agent -i, then ${SIGN_IN_COMMANDS[kind]}`;
+  const signIn = `On the host, run: ${SIGN_IN_COMMANDS[kind]}`;
   switch (state) {
     case "not_installed":
       return `${CLI_NAMES[kind]} is not installed on this host.`;

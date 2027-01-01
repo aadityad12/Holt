@@ -30,7 +30,7 @@ export { classifyToolCall };
 export const GEMINI_GUARD = "/usr/local/lib/holt/gemini/run-guard";
 export const ACP_ARGS = ["acp", "--stdio", "--disable-telemetry"];
 export const NOT_SIGNED_IN =
-  "Antigravity (agy) is not signed in on this server. Sign in once as the agent user: `sudo -u agent -H /opt/holt/agent-cli/bin/agy login --no-browser`.";
+  "Antigravity (agy) is not signed in on this server. On the host, run `holt providers login gemini`.";
 
 const RPC_TIMEOUT_MS = 30_000;
 const SESSION_ID_RE = /^holt-[0-9a-f]{8}$/;

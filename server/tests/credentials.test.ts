@@ -486,7 +486,7 @@ describe("checkCredentials", () => {
     expect(post[0]?.url).toBe("http://127.0.0.1:2586/holt-topic");
     expect(header(post[0]?.init ?? {}, "Authorization")).toBe(`Bearer ${NTFY}`);
     expect(post[0]?.url).not.toContain(NTFY);
-    expect(post[0]?.init.body).toBe("holt credentials check");
+    expect(post[0]?.init.body).toBe("Test alert from Holt. Alerts reach this phone.");
     const refused = await runCheck({ publish: 403 }, true);
     expect(named(refused.report, "ntfy-publish").detail).toContain("publish 403 (expected 200)");
   });

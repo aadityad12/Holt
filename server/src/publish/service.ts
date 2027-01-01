@@ -380,7 +380,7 @@ export class PublishService {
       return {
         ok: false,
         status: 403,
-        reason: `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code from the box (holt-admin pair) to publish.`,
+        reason: `This sign-in is older than ${hours} hours. Pair this browser again with a fresh pairing code from the box (holt pair) to publish.`,
       };
     }
     const info = this.session(request.session_id);

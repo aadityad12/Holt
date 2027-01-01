@@ -598,7 +598,7 @@ async function publishNtfy(
         "Content-Type": "text/plain",
         "User-Agent": "holt",
       },
-      body: "holt credentials check",
+      body: "Test alert from Holt. Alerts reach this phone.",
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),

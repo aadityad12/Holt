@@ -140,7 +140,7 @@ describe("Claude without a sign-in", () => {
 
   it("tells how to sign in as the agent", () => {
     expect(claude.NOT_SIGNED_IN).toContain("not signed in on this server");
-    expect(claude.NOT_SIGNED_IN).toContain("`sudo -u agent -i`, then `claude auth login`");
+    expect(claude.NOT_SIGNED_IN).toContain("`holt providers login claude`");
   });
 
   // As Claude Code 2.1.358 prints them.

@@ -102,8 +102,8 @@ describe("ProviderReadinessService", () => {
     expect(list[1]).toMatchObject({
       kind: "codex",
       label: "Codex",
-      detail: "Not signed in. Run on the host: sudo -u agent -i, then codex login --device-auth",
-      sign_in_command: "codex login --device-auth",
+      detail: "Not signed in. On the host, run: holt providers login codex",
+      sign_in_command: "holt providers login codex",
       checked_at: "2030-01-01T00:00:00.000Z",
     });
     expect(list[2]?.detail).toBe("Gemini CLI (agy) is not installed on this host.");
@@ -179,7 +179,7 @@ describe("ProviderReadinessService", () => {
     expect(readiness.unavailableReason("claude")).toBeUndefined();
     await readiness.list();
     expect(readiness.unavailableReason("claude")).toBe(
-      "Not signed in. Run on the host: sudo -u agent -i, then claude auth login",
+      "Not signed in. On the host, run: holt providers login claude",
     );
     clock.now += PROBE_CACHE_MS;
     expect(readiness.unavailableReason("claude")).toBeUndefined();
@@ -190,8 +190,8 @@ describe("ProviderReadinessService", () => {
     readiness.markSignInExpired("claude");
     expect(await statusOf("claude")).toMatchObject({
       state: "sign_in_expired",
-      detail: "Sign-in expired. Run on the host: sudo -u agent -i, then claude auth login",
-      sign_in_command: "claude auth login",
+      detail: "Sign-in expired. On the host, run: holt providers login claude",
+      sign_in_command: "holt providers login claude",
     });
     // The CLI still says it is signed in: asking it again does not clear this.
     clock.now += PROBE_CACHE_MS;
