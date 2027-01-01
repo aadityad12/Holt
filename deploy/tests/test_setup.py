@@ -1064,7 +1064,7 @@ class WholeSetupTest(SetupCase):
         # LaTeX no, start, the login is mine, k, firewall works, Claude, go on, pair.
         code, out, err = self.in_terminal("\n\n\nk\n\n1\n\n\n")
         self.assertEqual(code, 0, err)
-        self.assertIn("Nothing has changed yet. Press Enter to start, or Ctrl-C to leave.", err)
+        self.assertIn("This run has changed nothing yet. Press Enter to start, or Ctrl-C to leave.", err)
         self.assertIn("Press Enter to generate your 5-minute pairing code and QR code...", err)
         for word in ("disableBypassPermissionsMode", "disableAutoMode", "holt", "agent", "ntfy", "firewall"):
             self.assertIn(word, out)
@@ -1083,6 +1083,8 @@ class WholeSetupTest(SetupCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.calls("tailscale up") + self.calls("systemd-run") + self.calls("--pty"), [])
         self.assertRegex(out, r"firewall +on already")
+        self.assertIn("== Holt 0.3.0 is installed ==\n\nSetup looks at each part again, and changes only what is missing.\n", out)
+        self.assertNotIn("What setup will change", out)
 
     def test_yes_asks_nothing_and_lists_what_needs_a_person(self) -> None:
         self.put("ss", LAN)
@@ -1092,6 +1094,12 @@ class WholeSetupTest(SetupCase):
                      "sudo again"):
             self.assertIn(text, result.stdout)
         self.assertEqual(self.calls("holt-admin") + self.calls("--pty"), [])
+
+    def test_says_how_to_run_it_again(self) -> None:
+        body = "RESUME=''; parse_arguments --latex; echo \"$RESUME\""
+        self.assertEqual(self.run_setup(body).stdout, f"sudo {self.release}/deploy/setup.sh --latex\n")
+        installed = f'SCRIPT_DIR="$APP_DIR/deploy"; HOLT_COMMAND=/bin/sh; {body}'
+        self.assertEqual(self.run_setup(installed).stdout, "holt setup --latex\n")
 
     def test_needs_a_terminal_without_yes(self) -> None:
         result = self.run_setup("main")
@@ -1112,7 +1120,7 @@ class WholeSetupTest(SetupCase):
             os.close(master)
             os.close(slave)
         self.assertEqual(process.returncode, 130, err)
-        self.assertIn("Nothing has changed yet", err)
+        self.assertIn("This run has changed nothing yet", err)
         self.assertIn("run this again", out)
         self.assertEqual(self.calls("provision") + self.calls("install"), [])
 
@@ -1213,6 +1221,19 @@ class GetHoltTest(unittest.TestCase):
         self.assertEqual(self.log.read_text(), "")
         self.assertEqual(list(self.work.iterdir()), [])
 
+    def test_for_an_upgrade_it_names_the_latest_and_saves_the_two_files(self) -> None:
+        result = self.get("--repo", "you/Holt", "--print-latest")
+        self.assertEqual((result.returncode, result.stdout), (0, "0.3.0\n"), result.stderr)
+        self.assertNotIn(self.NAME, self.log.read_text())
+        kept = self.tmp / "kept"
+        kept.mkdir()
+        result = self.get("--repo", "you/Holt", "--version", "0.3.0", "--save", str(kept))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(file.name for file in kept.iterdir()), [f"{self.NAME}.tar.gz", f"{self.NAME}.tar.gz.sha256"])
+        self.assertNotIn("setup", self.log.read_text())
+        self.assertEqual(list(self.work.iterdir()), [])
+        self.assertIn("is not a folder", self.get("--repo", "you/Holt", "--save", str(kept / "none")).stderr)
+
     def test_hands_on_the_exit_status_and_cleans_up(self) -> None:
         result = self.get("--repo", "you/Holt", SETUP_EXIT="7")
         self.assertEqual(result.returncode, 7)
@@ -1286,7 +1307,10 @@ cd {self.far} && PATH={self.tmp}/far-bin:/usr/bin:/bin exec sh -c "${{args[1]}}"
         far_bin = self.tmp / "far-bin"
         far_bin.mkdir()
         (far_bin / "sudo").write_text(f'#!/bin/bash\necho "sudo ${{1##*/}}" >>{self.log}\nexec "$@"\n')
-        (far_bin / "tailscale").write_text("#!/bin/bash\necho '{\"Self\": {\"DNSName\": \"holt.example.ts.net.\"}}'\n")
+        (far_bin / "tailscale").write_text(f"""#!/bin/bash
+if [[ $* == "serve status" ]]; then [[ -e {self.tmp}/not-served ]] || echo "|-- proxy unix:/run/holt/web.sock"
+else echo '{{"Self": {{"DNSName": "holt.example.ts.net."}}}}'; fi
+""")
         for path in far_bin.iterdir():
             path.chmod(0o755)
 
@@ -1376,6 +1400,13 @@ cd {self.far} && PATH={self.tmp}/far-bin:/usr/bin:/bin exec sh -c "${{args[1]}}"
         self.assertEqual(log.count("tty=yes"), 1)
         self.assertIn("https://holt.example.ts.net", result.stdout)
         self.assertFalse((self.far / ".cache" / "holt-setup").exists())
+
+    def test_gives_no_address_while_holt_is_not_served_there(self) -> None:
+        (self.tmp / "not-served").touch()
+        result = self.remote("me@box", "--archive", str(self.archive()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("holt.example.ts.net", result.stdout)
+        self.assertIn("The lines above say what is left to do on me@box", result.stdout)
 
     def test_a_damaged_archive_is_not_sent(self) -> None:
         archive = self.archive()

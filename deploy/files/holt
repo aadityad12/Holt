@@ -20,7 +20,7 @@ usage() {
 usage: holt <command>
 
   setup [options]            set up Holt, or go on with a setup that stopped
-  doctor                     check Holt, the walls between its users, and the sign-ins
+  doctor [--verbose]         check Holt, the walls between its users, and the sign-ins
   status                     show the Holt service and its Tailscale address
   logs [options]             show the last lines of Holt's log (options of journalctl)
 
@@ -32,9 +32,10 @@ usage: holt <command>
   providers login <name>     sign in to claude, codex or gemini
   notifications [--show-password] [--no-qr]
                              set up alerts on your phone (ntfy)
+  notifications --test       send a test alert
 
   add latex                  add the LaTeX compiler, for Applier's resumes (about 580 MB)
-  upgrade <release file>     change to another version of Holt
+  upgrade [release file]     change to the latest version of Holt, or to the one in a file
   help                       this text
 
 It asks for your sudo password when a command needs it.
@@ -92,11 +93,17 @@ provider_name() {
   esac
 }
 
-# show_provider KIND: one line with its state. False when Holt could not find out.
-show_provider() {
-  local answer state=unknown label
+provider_state() {
+  local answer state=unknown
   answer=$(cd / && sudo -u agent "$AGENTCTL" provider-status "$1" 2>/dev/null) || answer=''
   [[ ! $answer =~ \"state\":\ *\"([a-z_]+)\" ]] || state=${BASH_REMATCH[1]}
+  printf '%s\n' "$state"
+}
+
+# show_provider KIND: one line with its state. False when Holt could not find out.
+show_provider() {
+  local state label
+  state=$(provider_state "$1")
   case $state in
   ready) label="Ready" ;;
   signed_out) label="Sign in required" ;;
@@ -141,14 +148,35 @@ cmd_providers() {
   claude | codex | gemini) ;;
   *) usage_error "there is no provider '$2': use claude, codex or gemini" ;;
   esac
+  if [[ $(provider_state "$2") == not_installed ]]; then
+    [[ $2 != gemini ]] ||
+      die "Gemini's program (agy) is not installed here. Holt does not install it: $APP_DIR/deploy/README.md says how, under \"Gemini is optional\""
+    die "$(provider_name "$2") is not installed here: 'holt setup' installs it"
+  fi
   provider_login "$2" || rc=$?
   echo
   show_provider "$2" || true
   return "$rc"
 }
 
+# The check prints a line for each of its hundreds of tests. What failed is what counts.
+check_walls() {
+  local out rc=0
+  echo "This takes a minute, and may ask for your sudo password."
+  out=$("$APP_DIR/deploy/verify-boundary.sh") || rc=$?
+  grep '^FAIL' <<<"$out" || true
+  printf '%s passed, %s failed, %s skipped\n' "$(grep -c '^PASS' <<<"$out" || true)" \
+    "$(grep -c '^FAIL' <<<"$out" || true)" "$(grep -c '^SKIP' <<<"$out" || true)"
+  return "$rc"
+}
+
 cmd_doctor() {
-  local failed=0 skipped=0
+  local failed=0 skipped=0 walls=check_walls
+  case $* in
+  '') ;;
+  --verbose | -v) walls=$APP_DIR/deploy/verify-boundary.sh ;;
+  *) usage_error "usage: holt doctor [--verbose]" ;;
+  esac
   echo "== Holt =="
   holt_admin check || failed=1
   echo
@@ -158,14 +186,14 @@ cmd_doctor() {
     echo "WARNING: not checked. These checks look at the owner's own login, so root cannot run"
     echo "them. Run 'holt doctor' as yourself, without sudo."
   else
-    "$APP_DIR/deploy/verify-boundary.sh" || failed=1
+    "$walls" || failed=1
   fi
   echo
   echo "== Providers =="
   show_providers || failed=1
   echo
   if ((failed)); then
-    echo "Something needs a look: see the lines above, and docs/troubleshooting.md."
+    echo "Something needs a look: see the lines above, and $APP_DIR/docs/troubleshooting.md."
   elif ((skipped)); then
     echo "No problem found, but not everything was checked."
   else
@@ -220,16 +248,32 @@ print_password() {
 
 hide_password() {
   printf '\nThe password stays hidden. To see it: holt notifications --show-password\n'
+  printf 'To try it once the phone is set up:    holt notifications --test\n'
   exit 0
+}
+
+send_test_alert() {
+  local out
+  out=$(holt_admin credentials check --send-test 2>&1) || true
+  if [[ $out == *"PASS ntfy-publish"* ]]; then
+    echo "Sent. The phone should show it in a few seconds."
+    return
+  fi
+  grep -v '^PASS\|^SKIP' <<<"$out" >&2 || true
+  die "the test alert could not be sent"
 }
 
 cmd_notifications() {
   local show=0 qr=1 topic dns server code color=no answer=''
+  if [[ $* == --test ]]; then
+    send_test_alert
+    return
+  fi
   while (($#)); do
     case $1 in
     --show-password) show=1 ;;
     --no-qr) qr=0 ;;
-    *) usage_error "usage: holt notifications [--show-password] [--no-qr]" ;;
+    *) usage_error "usage: holt notifications [--show-password] [--no-qr] | --test" ;;
     esac
     shift
   done
@@ -278,6 +322,42 @@ EOF
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || hide_password
   fi
   print_password
+  can_ask || return 0
+  printf '\nOnce the phone is set up, press Enter to send it a test alert (n to skip): '
+  read -r answer || answer=n
+  [[ $answer != [nN]* ]] || return 0
+  send_test_alert
+}
+
+# --- upgrade -----------------------------------------------------------------
+
+# Without a file: the latest release, fetched and checked by the script that gets the first one.
+cmd_upgrade() {
+  local get=$APP_DIR/deploy/get-holt.sh have latest answer folder rc=0
+  if (($#)); then
+    as_root "$APP_DIR/deploy/upgrade.sh" "$@"
+    return
+  fi
+  have=$(head -n1 "$APP_DIR/RELEASE" 2>/dev/null) || have=''
+  [[ -n $have ]] || die "this Holt does not come from a release, so 'holt upgrade' needs a release file"
+  latest=$("$get" --print-latest) || return 1
+  # shellcheck source=/dev/null
+  if ! (. "$APP_DIR/deploy/install-common.sh" && version_lt "$have" "$latest"); then
+    echo "Holt $have is installed, and the latest release is $latest: there is nothing to do."
+    return
+  fi
+  echo "This changes Holt $have to $latest. Holt is away for a few minutes, and your chats go on."
+  echo "If anything fails, Holt $have comes back with its data."
+  can_ask || die "run it in a terminal, as it asks before it starts"
+  printf 'Go on? [Y/n] '
+  read -r answer || answer=n
+  [[ -z $answer || $answer == [yY] || $answer == [yY][eE][sS] ]] || return 0
+  folder=$(umask 077 && mktemp -d /var/tmp/holt-upgrade.XXXXXX)
+  # shellcheck disable=SC2064 # the folder of now
+  trap "rm -rf '$folder'" EXIT
+  "$get" --version "$latest" --save "$folder"
+  as_root "$APP_DIR/deploy/upgrade.sh" "$folder/holt-$latest-linux-x64.tar.gz" || rc=$?
+  return "$rc"
 }
 
 # --- main --------------------------------------------------------------------
@@ -288,10 +368,7 @@ main() {
   case $name in
   help | -h | --help) usage ;;
   setup) as_root "$APP_DIR/deploy/setup.sh" "$@" ;;
-  doctor)
-    no_arguments doctor "$@"
-    cmd_doctor
-    ;;
+  doctor) cmd_doctor "$@" ;;
   status)
     no_arguments status "$@"
     cmd_status
@@ -312,10 +389,7 @@ main() {
     [[ $# == 1 && $1 == latex ]] || usage_error "usage: holt add latex"
     as_root "$APP_DIR/deploy/install.sh" --latex
     ;;
-  upgrade)
-    (($#)) || usage_error "usage: holt upgrade <release file> (docs/upgrade.md)"
-    as_root "$APP_DIR/deploy/upgrade.sh" "$@"
-    ;;
+  upgrade) cmd_upgrade "$@" ;;
   *) usage_error "there is no command '$name'" ;;
   esac
 }

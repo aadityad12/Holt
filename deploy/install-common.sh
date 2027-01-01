@@ -192,7 +192,7 @@ start_holt() {
 # run_provision DEPLOY_DIR LATEX OWNER: the release's own provision.sh, every step of it.
 # Local socket activation stays off until the caller starts holt itself.
 run_provision() {
-  HOLT_LATEX=$2 HOLT_OWNER=$3 HOLT_LOCAL_SOCKET_START=no HOLT_ONLY='' \
+  HOLT_GUIDED=yes HOLT_LATEX=$2 HOLT_OWNER=$3 HOLT_LOCAL_SOCKET_START=no HOLT_ONLY='' \
     HOLT_SKIP_FIREWALL=${HOLT_SKIP_FIREWALL:-no} "$1/provision.sh"
 }
 

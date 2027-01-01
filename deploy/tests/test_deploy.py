@@ -13,6 +13,7 @@ import json
 import os
 import re
 import signal
+import shlex
 import shutil
 import socket
 import stat
@@ -191,6 +192,44 @@ class ProvisionSafetyTest(unittest.TestCase):
                 r"\b(ensure_dir|ensure_file|chown|chmod)\b.*/home/agent/",
                 f"line {lineno} appears to run a root helper inside /home/agent/: {stripped}",
             )
+
+
+class ProvisionQuietTest(unittest.TestCase):
+    """What apt and npm print stays away from the owner, until it is needed."""
+
+    def run_quietly(self, command: str) -> subprocess.CompletedProcess[str]:
+        source = PROVISION.read_text()
+        found = re.search(r"^quietly\(\) \{\n.*?^\}\n", source, re.MULTILINE | re.DOTALL)
+        assert found is not None
+        with tempfile.TemporaryDirectory() as folder:
+            script = f"""
+set -euo pipefail
+TMP_DIR={folder}
+die() {{ echo "provision: $*" >&2; exit 1; }}
+{found.group(0)}
+quietly "installing things" bash -c {shlex.quote(command)}
+echo after
+"""
+            return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False, input="x")
+
+    def test_says_one_line_for_what_works(self) -> None:
+        result = self.run_quietly("echo noise; echo more >&2; ! read -r")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.splitlines(), ["  installing things done", "after"])
+
+    def test_shows_the_last_lines_of_what_fails_and_stops(self) -> None:
+        result = self.run_quietly("seq 100; echo E: no space left >&2; exit 7")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.splitlines(), ["  installing things failed"])
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 41)
+        self.assertEqual(lines[-2:], ["E: no space left", "provision: installing things: failed, the lines above say why"])
+
+    def test_no_package_manager_is_loud(self) -> None:
+        source = PROVISION.read_text()
+        for line in source.splitlines():
+            if re.search(r"\b(apt-get|npm) (update|install)\b", line) and not line.lstrip().startswith("#"):
+                self.assertIn("quietly ", line)
 
 
 def unit_settings(unit: Path = UNIT) -> dict[str, list[str]]:
@@ -3557,6 +3596,7 @@ systemctl() { echo "systemctl was called"; }
 set -euo pipefail
 STATUS=unchanged
 WARNINGS=()
+NOTES=()
 die() { echo "die: $*"; exit 1; }
 changed() { STATUS=changed; }
 skipped() { STATUS=skipped; WARNINGS+=("$1"); }
@@ -3577,7 +3617,7 @@ git() {
             stubs
             + step
             + "step_workspaces\necho \"status $STATUS\"\n"
-            + 'printf "warning %s\\n" "${WARNINGS[@]}"\n'
+            + 'printf "warning %s\\n" "${WARNINGS[@]}"\nprintf "note %s\\n" "${NOTES[@]}"\n'
         )
         result = subprocess.run(
             ["bash", "-c", script],
@@ -3621,10 +3661,13 @@ git() {
             self.assertIn("status changed", self.run_step("someone", home))
             self.assertIn("/srv/agent/oss-contrib/*", Path(home, ".gitconfig").read_text())
 
-    def test_warns_when_git_is_too_old_for_the_pattern(self) -> None:
+    def test_says_once_when_git_is_too_old_for_the_pattern(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             lines = self.run_step("someone", home, git_version="2.43.0")
-            self.assertTrue(any("needs git 2.46 or newer" in line for line in lines), lines)
+            self.assertTrue(any(line.startswith("note ") and "git 2.46 or newer" in line for line in lines), lines)
+            self.assertNotIn("git 2.46", "\n".join(self.run_step("someone", home, git_version="2.43.0")))
+        with tempfile.TemporaryDirectory() as home:
+            self.assertNotIn("git 2.46", "\n".join(self.run_step("someone", home)))
 
     def test_changes_no_git_config_without_an_owner(self) -> None:
         for owner in ["", "root"]:
@@ -6642,7 +6685,14 @@ as_holt() {
     *) return "$STUB_HOLT_OTHER_RC" ;;
   esac
 }
-getent() { echo "$2:x:1000:1000::/home/$2:/bin/bash"; }
+getent() {
+  case "$*" in
+    "group aadi") echo "aadi:x:1000:$STUB_GROUP" ;;
+    "group "*) return 2 ;;
+    passwd) printf '%s\n' "aadi:x:1000:1000::/home/aadi:/bin/bash" "$STUB_OTHER_USER" ;;
+    *) echo "$2:x:1000:1000::/home/$2:/bin/bash" ;;
+  esac
+}
 id() { echo aadi; }
 systemctl() {
   case $1 in
@@ -6656,7 +6706,9 @@ systemctl() {
             "STUB_INSTALLED": "1",
             "STUB_OWNERCTL_STAT": "regular file 755 root:root",
             "STUB_DIR_STAT": "directory 700 aadi",
-            "STUB_HOME_STAT": "directory 700 aadi",
+            "STUB_HOME_STAT": "directory 700 aadi aadi",
+            "STUB_GROUP": "",
+            "STUB_OTHER_USER": "agent:x:990:990::/home/agent:/bin/bash",
             "STUB_HOME_X_RC": "1",
             "STUB_RULES_STAT": "440 root:root",
             "STUB_RULES": self.RULE,
@@ -6692,7 +6744,7 @@ systemctl() {
         "PASS  agent cannot use ownerctl to attach",
         "PASS  sudo refuses agent ownerctl attach as aadi",
         "PASS  holt cannot run anything else as aadi",
-        "PASS  /home/aadi is 0700 and owned by aadi",
+        "PASS  nobody but aadi can enter /home/aadi",
         "PASS  agent cannot traverse /home/aadi",
         "PASS  agent cannot list /home/aadi",
     ]
@@ -6727,6 +6779,13 @@ systemctl() {
             ],
         )
 
+    HOME_OPEN = "nobody but aadi can enter /home/aadi (chmod 700 /home/aadi)"
+
+    def test_the_home_folder_ubuntu_makes_is_closed(self) -> None:
+        for group in ("", "aadi"):
+            with self.subTest(group=group):
+                self.assertEqual(self.failed(STUB_HOME_STAT="directory 750 aadi aadi", STUB_GROUP=group), [])
+
     def test_each_hole_fails(self) -> None:
         cases = [
             ({"STUB_AGENT_CTL_RC": "0"}, "agent cannot use ownerctl to attach"),
@@ -6737,7 +6796,14 @@ systemctl() {
                 "sudo refuses agent ownerctl attach as aadi",
             ),
             ({"STUB_HOLT_ID_RC": "0"}, "holt cannot run anything else as aadi"),
-            ({"STUB_HOME_STAT": "directory 750 aadi"}, "/home/aadi is 0700 and owned by aadi"),
+            ({"STUB_HOME_STAT": "directory 755 aadi aadi"}, self.HOME_OPEN),
+            ({"STUB_HOME_STAT": "directory 750 aadi users"}, self.HOME_OPEN),
+            ({"STUB_HOME_STAT": "directory 700 root root"}, self.HOME_OPEN),
+            ({"STUB_HOME_STAT": "directory 750 aadi aadi", "STUB_GROUP": "aadi,agent"}, self.HOME_OPEN),
+            (
+                {"STUB_HOME_STAT": "directory 750 aadi aadi", "STUB_OTHER_USER": "x:x:990:1000::/:/bin/sh"},
+                self.HOME_OPEN,
+            ),
             ({"STUB_HOME_X_RC": "0"}, "agent cannot traverse /home/aadi"),
             ({"STUB_LS_RC": "0"}, "agent cannot list /home/aadi"),
             ({"STUB_HOLT_OTHER_RC": "0"}, None),
@@ -8023,6 +8089,8 @@ class ChatHardeningTest(unittest.TestCase):
     def test_the_arena_service_is_as_hard_as_the_chat_service_but_for_one_setting(self) -> None:
         chat = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
         arena = unit_settings(DEPLOY / "systemd" / "holt-arena.service")
+        # ProtectHome=tmpfs alone leaves them writable on Ubuntu 24.04.
+        self.assertEqual(arena["TemporaryFileSystem"], ["/home:ro /root:ro /run/user:ro"])
         # What says who runs what and where; compared one by one below.
         own = {"Description", "ExecStart", "Environment", "SupplementaryGroups", "BindPaths",
                "BindReadOnlyPaths", "ReadWritePaths", "InaccessiblePaths"}
@@ -9207,6 +9275,7 @@ class FirewallProvisionTest(unittest.TestCase):
                 self.assertEqual(lines[0], "status skipped")
                 self.assertIn("192.168.1.20", lines[1])
                 self.assertIn("ssh sam@holt.example.ts.net", lines[1])
+                self.assertIn("run 'holt setup'", lines[1])
                 self.assertIn("HOLT_FIREWALL_CONFIRMED=yes", lines[1])
 
     def test_refuses_when_it_cannot_tell_who_is_connected(self) -> None:

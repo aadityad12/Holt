@@ -30,6 +30,8 @@ ProtectSystem=strict
 # A run gets a home of its own. Claude and Codex renew the sign-in they share with chats in
 # these two folders, which provision.sh makes; everything else here is only read.
 ProtectHome=tmpfs
+# systemd 255 (Ubuntu 24.04) leaves those empty folders writable for everybody.
+TemporaryFileSystem=/home:ro /root:ro /run/user:ro
 BindReadOnlyPaths=/home/agent
 BindPaths=-/home/agent/.claude -/home/agent/.codex
 # Codex's managed requirements in Arena, seen as the system's Codex configuration by this

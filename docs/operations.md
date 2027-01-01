@@ -2316,7 +2316,7 @@ and `/icons/holt-512-maskable.png`. The manifest and other app files require a s
 Pair a browser:
 
 ```bash
-sudo -u holt holt-admin pair      # prints a one-time code, valid 5 minutes
+holt pair      # prints a one-time code, valid 5 minutes
 ```
 
 Open `<public_origin>/pair` on the device and enter the code. Five wrong codes
@@ -2324,16 +2324,16 @@ within a minute lock pairing for 10 minutes. Only hashes of codes and cookies
 are stored. A session ends after 30 idle days or 90 days in all.
 
 ```bash
-sudo -u holt holt-admin sessions      # id, device, scope, created, last seen
-sudo -u holt holt-admin revoke <id>   # sign one browser out now
-sudo -u holt holt-admin revoke --all  # sign every browser out
+holt sessions      # id, device, scope, created, last seen
+holt revoke <id>   # sign one browser out now
+holt revoke --all  # sign every browser out
 ```
 
 Every session has a scope. Browsers get `full`. A laptop that uploads its
 usage counts (#36) is paired with a `usage:push` code:
 
 ```bash
-sudo -u holt holt-admin pair --scope usage:push --label laptop
+holt pair --scope usage:push --label laptop
 ```
 
 The label chosen here, not one the device sends, names the session and becomes
@@ -2457,7 +2457,7 @@ explanation and a link to the local address when it is enabled.
    deleted when it was made. Open `https://holt.internal:844/healthz` as your
    desktop login: it should show `{"ok":true}` with no certificate warning.
 
-4. Run `sudo -u holt holt-admin pair` and enter the new code at
+4. Run `holt pair` and enter the new code at
    `https://holt.internal:844/pair`. The local browser needs its own pairing.
    Use the exact address, including HTTPS and port 844. The browser must
    connect directly from the owner login, so bypass any browser proxy for
@@ -3263,10 +3263,10 @@ Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model
 
 A chat can run on Codex, or move between Claude Code and Codex, from the model picker. It uses the agent user's own ChatGPT sign-in through the unmodified `codex` CLI; Holt asks the CLI only what kind of account is signed in and never reads, copies or stores a token. An API key sign-in is refused. No change to `/etc/holt/config.toml` is needed: the `[providers.codex]` table of the example is enough.
 
-**Sign in once**, as the agent user:
+**Sign in once**, on the host:
 
 ```sh
-sudo -u agent -H /opt/holt/agent-cli/bin/codex login --device-auth
+holt providers login codex
 ```
 
 **Modes.** `pair` and `draft` only. An `own` chat refuses Codex at start and as a switch, and the picker says why: nothing in Codex takes away its ability to edit.
@@ -3289,7 +3289,7 @@ This is what Codex itself asks. At **Can edit** Holt answers for you when the co
 **Check on the box** after `sudo deploy/provision.sh` and `sudo systemctl restart holt-chat`:
 
 1. `sudo deploy/verify-boundary.sh` passes: the installed files, the `/etc/codex` bind, the guard refusing a push, and `bwrap` making a sandbox for `agent`.
-2. `sudo -u agent -H /opt/holt/agent-cli/bin/codex login status` says it is signed in with ChatGPT.
+2. `holt providers` shows Codex as ready.
 3. Start a `draft` chat and switch it to Codex. This is the only check that runs inside `holt-chat.service`'s own hardening (`RestrictAddressFamilies`, `NoNewPrivileges`, the namespaces): the chat tries a write outside the clone in the sandbox before its first turn and is refused if the sandbox cannot start or does not hold.
 4. In that chat ask it to run `git push`: **Holt guard** must refuse it.
 

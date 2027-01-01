@@ -40,6 +40,10 @@ if [[ $1 == -u ]]; then
     kind=${!#}; [[ ! -e $S/$kind ]] || cat "$S/$kind"
     [[ ! -e $S/status-fails ]] ;;
   "holt holt-admin check") [[ ! -e $S/check-fails ]] ;;
+  "holt holt-admin credentials check --send-test")
+    echo "PASS ntfy: health 200"
+    [[ ! -e $S/alert-fails ]] || { echo "FAIL ntfy-publish: publish 403 (expected 200)"; exit 1; }
+    echo "PASS ntfy-publish: published" ;;
   esac
 else exec "$@"; fi""",
     "runuser": 'echo "$SECRET"; echo "$SECRET" >&2; [[ ! -e $S/login-fails ]] || exit 7',
@@ -63,7 +67,13 @@ class HoltCase(unittest.TestCase):
             self.executable(self.bin / name, name, body)
         for name in ("setup.sh", "install.sh", "upgrade.sh"):
             self.executable(self.app / "deploy" / name, name, "true")
-        self.executable(self.app / "deploy" / "verify-boundary.sh", "verify-boundary.sh", "[[ ! -e $S/walls-fail ]]")
+        self.executable(self.app / "deploy" / "verify-boundary.sh", "verify-boundary.sh",
+                        'echo "PASS  one"; echo "PASS  two"; echo "SKIP  three"; echo; '
+                        '[[ ! -e $S/walls-fail ]] || { echo "FAIL  four"; exit 1; }')
+        shutil.copy(DEPLOY / "install-common.sh", self.app / "deploy")
+        self.executable(self.app / "deploy" / "get-holt.sh", "get-holt.sh",
+                        'case $1 in --print-latest) [[ -e $S/latest ]] && cat "$S/latest" ;; '
+                        '*) [[ ! -e $S/download-fails ]] || exit 1; : >"$4/holt-$2-linux-x64.tar.gz" ;; esac')
         self.put("calls", "")
         self.put("tailscale", json.dumps({"Self": {"DNSName": "holt.example.ts.net."}}))
         for kind in ("claude", "codex", "gemini"):
@@ -150,9 +160,9 @@ class CommandLineTest(HoltCase):
     def test_a_wrong_command_line_is_refused_with_64_and_runs_nothing(self) -> None:
         for args in [
             ("frobnicate",), ("",), ("--frob",), ("pair; id",), ("$(id)",), ("doctor", "x"), ("status", "x"),
-            ("sessions", "x"), ("revoke",), ("upgrade",), ("add",), ("add", "word"), ("add", "latex", "x"),
+            ("sessions", "x"), ("revoke",), ("add",), ("add", "word"), ("add", "latex", "x"),
             ("providers", "logout"), ("providers", "login"), ("providers", "login", "claude", "x"),
-            ("notifications", "--password"),
+            ("notifications", "--password"), ("notifications", "--test", "x"), ("doctor", "--verbose", "x"),
         ]:
             with self.subTest(args=args):
                 result = self.holt(*args)
@@ -273,10 +283,66 @@ class ProvidersTest(HoltCase):
 
     def test_a_failed_sign_in_shows_the_state_and_keeps_its_exit_status(self) -> None:
         self.put("login-fails", "")
-        self.provider("gemini", "not_installed")
+        self.provider("gemini", "signed_out")
         result = self.holt("providers", "login", "gemini")
         self.assertEqual(result.returncode, 7)
-        self.assertRegex(result.stdout, r"Gemini \(Antigravity\) +Not installed")
+        self.assertRegex(result.stdout, r"Gemini \(Antigravity\) +Sign in required")
+
+    def test_a_program_that_is_not_there_is_named_and_not_started(self) -> None:
+        for kind, hint in (("gemini", "deploy/README.md"), ("codex", "'holt setup' installs it")):
+            with self.subTest(kind=kind):
+                self.provider(kind, "not_installed")
+                result = self.holt("providers", "login", kind)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(hint, result.stderr)
+                self.assertEqual(self.calls("runuser"), [])
+
+
+class UpgradeTest(HoltCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.app / "RELEASE").write_text("0.3.0\n")
+        self.put("latest", "0.3.1\n")
+
+    def test_fetches_the_latest_release_and_upgrades_to_it(self) -> None:
+        self.executable(self.app / "deploy" / "upgrade.sh", "upgrade.sh", '[[ -f $1 ]] || exit 9; stat -c %a "${1%/*}"; exit 5')
+        code, out = self.in_terminal("upgrade", wait_for="Go on? [Y/n] ", answer=b"\n")
+        self.assertEqual(code, 5, out)
+        self.assertIn("This changes Holt 0.3.0 to 0.3.1.", self.before)
+        latest, fetch, sudo, upgrade = self.calls()
+        self.assertEqual(latest, "get-holt.sh --print-latest")
+        found = re.fullmatch(r"get-holt.sh --version 0.3.1 --save (/var/tmp/holt-upgrade\.\w+)", fetch)
+        assert found is not None
+        self.assertEqual(upgrade, f"upgrade.sh {found[1]}/holt-0.3.1-linux-x64.tar.gz")
+        self.assertEqual(sudo, f"sudo APP/deploy/{upgrade}")
+        self.assertIn("\n700\n", out)
+        self.assertFalse(Path(found[1]).exists())
+
+    def test_a_no_or_a_failed_download_changes_nothing(self) -> None:
+        for answer in (b"n\n", b"x\n", b"\x04", b"\x03"):
+            with self.subTest(answer=answer):
+                self.in_terminal("upgrade", wait_for="Go on? [Y/n] ", answer=answer)
+                self.assertEqual(self.calls(), ["get-holt.sh --print-latest"])
+        self.put("download-fails", "")
+        code, _ = self.in_terminal("upgrade", wait_for="Go on? [Y/n] ", answer=b"y\n")
+        self.assertEqual((code, self.calls("sudo")), (1, []))
+
+    def test_says_when_there_is_nothing_newer(self) -> None:
+        for latest in ("0.3.0", "0.2.9", "0.3.0-rc1"):
+            with self.subTest(latest=latest):
+                self.put("latest", latest + "\n")
+                result = self.holt("upgrade")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"Holt 0.3.0 is installed, and the latest release is {latest}", result.stdout)
+                self.assertEqual(self.calls(), ["get-holt.sh --print-latest"])
+
+    def test_starts_nothing_without_a_terminal_a_release_or_an_answer(self) -> None:
+        self.assertIn("in a terminal", self.holt("upgrade").stderr)
+        (self.state / "latest").unlink()
+        self.assertEqual(self.holt("upgrade").returncode, 1)
+        (self.app / "RELEASE").unlink()
+        self.assertIn("needs a release file", self.holt("upgrade").stderr)
+        self.assertEqual(self.calls(), [])
 
 
 class DoctorTest(HoltCase):
@@ -291,6 +357,15 @@ class DoctorTest(HoltCase):
         )
         self.assertIn("Sign in required", result.stdout)
         self.assertIn("All checks passed.", result.stdout)
+
+    def test_shows_what_failed_and_counts_the_rest(self) -> None:
+        self.assertIn("2 passed, 0 failed, 1 skipped\n", self.holt("doctor").stdout)
+        self.put("walls-fail", "")
+        out = self.holt("doctor").stdout
+        self.assertIn("FAIL  four\n2 passed, 1 failed, 1 skipped\n", out)
+        self.assertNotIn("PASS  one", out)
+        for flag in ("--verbose", "-v"):
+            self.assertIn("PASS  one\nPASS  two\nSKIP  three\n", self.holt("doctor", flag).stdout)
 
     def test_any_failed_check_fails_it_and_the_others_still_run(self) -> None:
         for broken in ("check-fails", "walls-fail", "status-fails"):
@@ -338,10 +413,11 @@ class NotificationsTest(HoltCase):
     def test_on_a_terminal_only_a_yes_reveals_the_password(self) -> None:
         for answer in (b"y\n", b"Y\n", b"yes\n", b"YES\n", b"Yes\n"):
             with self.subTest(answer=answer):
-                code, out = self.in_terminal("notifications", wait_for=self.PROMPT, answer=answer)
+                code, out = self.in_terminal("notifications", wait_for=self.PROMPT, answer=answer + b"\n")
                 self.assertEqual(code, 0, out)
                 self.assertNotIn(PASSWORD, self.before)
                 self.assertIn(f"Password: {PASSWORD}", out)
+                self.assertIn("Sent. The phone should show it", out)
         # Enter, a no, anything else, Ctrl-C and Ctrl-D.
         for key in (b"\n", b"n\n", b"no\n", b"yep\n", b"y n\n", b"*\n", b"\x03", b"\x04"):
             with self.subTest(key=key):
@@ -350,6 +426,20 @@ class NotificationsTest(HoltCase):
                 self.assertNotIn(PASSWORD, out)
                 self.assertIn("The password stays hidden", out)
                 self.assertEqual(self.calls("password"), [])
+
+    def test_sends_a_test_alert_only_when_asked(self) -> None:
+        self.holt("notifications", "--show-password")
+        self.assertEqual(self.calls("send-test"), [])
+        code, out = self.in_terminal("notifications", "--show-password", wait_for="(n to skip): ", answer=b"n\n")
+        self.assertEqual((code, self.calls("send-test")), (0, []), out)
+        result = self.holt("notifications", "--test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ["sudo -u holt holt-admin credentials check --send-test"])
+        self.assertIn("Sent.", result.stdout)
+        self.put("alert-fails", "")
+        result = self.holt("notifications", "--test")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "FAIL ntfy-publish: publish 403 (expected 200)\nholt: the test alert could not be sent\n")
 
     def test_goes_on_without_a_qr_code(self) -> None:
         self.assertNotIn("QR", self.holt("notifications", "--no-qr").stdout)

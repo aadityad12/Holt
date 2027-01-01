@@ -124,7 +124,7 @@ one folder. The command refuses a parser file that anyone else can write.
 On the mini PC, make a one-time code for a device that may only upload usage:
 
 ```bash
-sudo -u holt holt-admin pair --scope usage:push --label laptop
+holt pair --scope usage:push --label laptop
 ```
 
 The label is 1 to 40 letters, digits, `.`, `_` or `-`. It becomes the `source`
@@ -137,7 +137,7 @@ holt usage pair https://holt.example.ts.net/pair
 
 It asks for the code, so the code stays out of your shell history. You can also
 pass it as a second argument. The code works once, for 5 minutes. A code made
-by plain `holt-admin pair` (a browser code) does not work here, and stays
+by plain `holt pair` (a browser code) does not work here, and stays
 unused.
 
 The session secret is never printed. On macOS it goes into the login keychain

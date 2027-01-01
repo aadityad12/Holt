@@ -171,6 +171,7 @@ parse_arguments() {
     die "--tailscale-login: '$LOGIN' does not look like a Tailscale login, such as you@example.com or you@github"
   if [[ -z $RESUME ]]; then
     RESUME="sudo $SCRIPT_DIR/setup.sh"
+    [[ $SCRIPT_DIR != "$APP_DIR/deploy" || ! -x $HOLT_COMMAND ]] || RESUME="holt setup"
     for word in ${all[@]+"${all[@]}"}; do RESUME+=" $(printf '%q' "$word")"; done
   fi
 }
@@ -574,9 +575,14 @@ EOF
 }
 
 stage_plan() {
-  local offer=", after a question"
+  local offer=", after a question" have
   ((!YES)) || offer=''
-  print_plan "$offer"
+  if have=$(release_version "$APP_DIR"); then
+    heading "Holt $have is installed"
+    echo "Setup looks at each part again, and changes only what is missing."
+  else
+    print_plan "$offer"
+  fi
   if [[ -z $LATEX ]]; then
     echo
     echo "Optional: the LaTeX compiler, about 580 MB. Only Applier's resumes need it, and"
@@ -592,7 +598,7 @@ stage_plan() {
   if ((YES)); then
     echo "Starting, as --yes says."
   else
-    ask "Nothing has changed yet. Press Enter to start, or Ctrl-C to leave. "
+    ask "This run has changed nothing yet. Press Enter to start, or Ctrl-C to leave. "
   fi
 }
 
@@ -601,7 +607,7 @@ stage_plan() {
 # early_provision STEPS: those steps of provision.sh, under the lock that install.sh takes.
 early_provision() (
   take_lock
-  HOLT_OWNER=$OWNER "$SCRIPT_DIR/provision.sh" --only "$1"
+  HOLT_GUIDED=yes HOLT_OWNER=$OWNER "$SCRIPT_DIR/provision.sh" --only "$1"
 )
 
 connect_tailscale() {
@@ -1006,11 +1012,9 @@ stage_install() {
   local confirmed=no skip_fw=no
   ((!FIREWALL_CONFIRMED)) || confirmed=yes
   [[ $FIREWALL != skipped ]] || skip_fw=yes
-  HOLT_FIREWALL_CONFIRMED=$confirmed HOLT_SKIP_FIREWALL=$skip_fw \
+  HOLT_GUIDED=yes HOLT_FIREWALL_CONFIRMED=$confirmed HOLT_SKIP_FIREWALL=$skip_fw \
     "$RELEASE_DIR/deploy/install.sh" "${arguments[@]}" </dev/null ||
     die "the install stopped: the lines above say why. $(resume_text)"
-  echo
-  say "the install is done. Setup now goes on with the steps listed above."
 }
 
 # --- one provider ------------------------------------------------------------
@@ -1096,7 +1100,7 @@ stage_provider() {
     *) printf 'Holt could not confirm the sign-in to %s (%s).\n' "$(provider_name "$kind")" "$state" ;;
     esac
   done
-  ((ready)) || todo "Sign in to a provider: run this again, or see docs/operations.md"
+  ((ready)) || todo "Sign in to a provider: holt providers login claude (or codex)"
 }
 
 # --- the end -----------------------------------------------------------------
@@ -1136,7 +1140,7 @@ check_boundary() {
   echo "Checking the walls between the users. This takes a minute, and may ask for the sudo"
   echo "password of $OWNER."
   if ((YES)) && ! as_owner sudo -n true 2>/dev/null; then
-    todo "Check the walls between the users: $APP_DIR/deploy/verify-boundary.sh"
+    todo "Check the walls between the users: holt doctor"
     return
   fi
   out=$(mktemp)
@@ -1146,7 +1150,7 @@ check_boundary() {
   rm -f "$out"
   if ((status)); then
     [[ $FIREWALL != skipped ]] || echo "The checks of the firewall fail while it is off."
-    todo "Look at the failed boundary checks (docs/troubleshooting.md): $APP_DIR/deploy/verify-boundary.sh"
+    todo "Look at the failed checks above, with $APP_DIR/docs/troubleshooting.md. To run them again: holt doctor"
   fi
 }
 
@@ -1251,7 +1255,7 @@ EOF
     echo "    holt add latex       add the LaTeX compiler, for Applier's resumes"
   echo "    holt help            everything else"
   echo
-  echo "To connect OSS Scout, which finds issues to work on: docs/install.md, \"Connect OSS Scout\""
+  echo "To connect OSS Scout, which finds issues to work on: $APP_DIR/docs/install.md, \"Connect OSS Scout\""
 }
 
 stage_finish() {

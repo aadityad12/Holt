@@ -9,7 +9,7 @@ serving `https://<box>.<tailnet>.ts.net` (replace `<box>` with your mini PC's
 Tailscale host name, such as `holt`, and `<tailnet>` with your tailnet).
 Connect each device to Tailscale. On Android, install the ntfy app, connect it
 to `https://<box>.<tailnet>.ts.net:8443` with the `phone` user (whose password
-was printed by `provision.sh`), subscribe to your Holt topic (see
+`holt notifications` shows), subscribe to your Holt topic (see
 [Phone notifications (ntfy)](../deploy/README.md#phone-notifications-ntfy)),
 set **Battery** to **Unrestricted** for both ntfy and Tailscale, and turn on
 Tailscale's **Always-on VPN** so notifications arrive without delay. See
@@ -21,7 +21,7 @@ control check. Run box commands on the mini PC. Use a fresh pairing code for
 each device:
 
 ```bash
-sudo -u holt holt-admin pair
+holt pair
 ```
 
 The one-time code expires after five minutes. Open `/pair` on the device, enter
@@ -30,8 +30,8 @@ the code, and fill in **Name for this device** (`mac-chrome`, `mac-safari`, or
 devices and revoke one, run:
 
 ```bash
-sudo -u holt holt-admin sessions
-sudo -u holt holt-admin revoke <id>
+holt sessions
+holt revoke <id>
 ```
 
 Choose the ID matching the device name and last-seen time. Revocation signs

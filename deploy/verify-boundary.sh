@@ -1437,6 +1437,14 @@ check_agent_hooks
 
 # --- the owner shell (#17) ---------------------------------------------------
 # begin check_owner_shell
+# only_member GROUP USER: nobody else is in the group, and it is nobody else's first group.
+only_member() {
+  local gid members
+  IFS=: read -r _ _ gid members < <(getent group "$1") || return 1
+  [[ -n $gid && (-z $members || $members == "$2") ]] &&
+    ! getent passwd | awk -F: -v gid="$gid" -v user="$2" '$4 == gid && $1 != user { found = 1 } END { exit !found }'
+}
+
 # agent can never reach the owner's shell, and holt can run exactly one command
 # as the owner: ownerctl attach. The first checks hold whether the shell is on or
 # off; those of what is installed are skipped while it is off.
@@ -1444,7 +1452,7 @@ check_owner_shell() {
   local ownerctl=/usr/local/libexec/holt/ownerctl
   local rules_file=/etc/sudoers.d/holt-ownerctl
   local dir=/srv/holt/owner-tmux unit=holt-owner-shell
-  local owner home rules out installed=0
+  local owner home rules out installed=0 kind mode user group
   # The user the installed rule names. With the shell off, you.
   owner=$(sudo sed -n 's/^holt ALL=(\([a-z_][a-z0-9_-]*\)) NOPASSWD:.*/\1/p' "$rules_file" 2>/dev/null | head -n1)
   if sudo test -e "$rules_file"; then installed=1; fi
@@ -1465,10 +1473,13 @@ check_owner_shell() {
     fail "sudo refuses agent ownerctl attach as $owner"
   fi
   expect_fail "holt cannot run anything else as $owner" as_holt sudo -n -u "$owner" id
-  if [[ $(sudo stat -c '%F %a %U' "$home" 2>/dev/null) == "directory 700 $owner" ]]; then
-    pass "$home is 0700 and owned by $owner"
+  # Ubuntu makes a home folder 0750, for a group of the same name that holds nobody else.
+  read -r kind mode user group < <(sudo stat -c '%F %a %U %G' "$home" 2>/dev/null)
+  if [[ "$kind $user" == "directory $owner" ]] &&
+    { [[ $mode == 700 ]] || { [[ $mode =~ ^7[0-7]0$ ]] && only_member "$group" "$owner"; }; }; then
+    pass "nobody but $owner can enter $home"
   else
-    fail "$home is 0700 and owned by $owner"
+    fail "nobody but $owner can enter $home (chmod 700 $home)"
   fi
   expect_fail "agent cannot traverse $home" as_agent_test -x "$home"
   if ! out=$(as_agent env LC_ALL=C ls "$home" 2>&1) && grep -q 'Permission denied' <<<"$out"; then

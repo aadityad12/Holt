@@ -26,6 +26,8 @@ usage: bash get-holt.sh [options] [setup options]
   --dir <folder>        where to unpack it for the time of the setup (default: /var/tmp)
   --dry-run             show what would be downloaded and run, and do nothing
   --verify-only         download and check the release, then delete it again
+  --save <folder>       download and check the release, and only put its two files there
+  --print-latest        print the version of the latest release, and do nothing
   --resume-command <text>
                         the command that setup shows for running this again
   -h, --help            this text
@@ -109,11 +111,11 @@ check_download() (
 )
 
 main() {
-  local version='' repo=${HOLT_REPO:-} dir=/var/tmp dry_run=0 verify_only=0 resume='' word
+  local version='' repo=${HOLT_REPO:-} dir=/var/tmp dry_run=0 verify_only=0 print_latest=0 save='' resume='' word
   local all=("$@")
   while (($#)); do
     case $1 in
-    --version | --repo | --dir | --resume-command)
+    --version | --repo | --dir | --save | --resume-command)
       [[ -n ${2:-} ]] || die "$1 takes a value"
       case $1 in
       --version)
@@ -123,6 +125,7 @@ main() {
         ;;
       --repo) repo=$2 ;;
       --dir) dir=$2 ;;
+      --save) save=$2 ;;
       *) resume=$2 ;;
       esac
       shift 2
@@ -133,6 +136,10 @@ main() {
       ;;
     --verify-only)
       verify_only=1
+      shift
+      ;;
+    --print-latest)
+      print_latest=1
       shift
       ;;
     -h | --help)
@@ -155,6 +162,7 @@ main() {
     die "--repo: '$repo' is not a repository as owner/name"
   [[ -d $dir && -w $dir ]] || die "--dir: $dir is not a folder that can be written to"
   dir=$(cd "$dir" && pwd)
+  [[ -z $save || (-d $save && -w $save) ]] || die "--save: $save is not a folder that can be written to"
   [[ $(uname -sm) == "Linux x86_64" ]] || die "Holt runs on Ubuntu on x86-64, and this machine is $(uname -sm)"
 
   trap cleanup EXIT
@@ -162,6 +170,10 @@ main() {
   WORK=$(mktemp -d "$dir/holt-download.XXXXXX")
   [[ -n $version ]] || version=$(latest_version "$repo")
   [[ $version =~ $VERSION_PATTERN ]] || die "not a version: '$version'"
+  if ((print_latest)); then
+    printf '%s\n' "$version"
+    return
+  fi
 
   local name=holt-$version-linux-x64 url as_root=(sudo)
   url=https://github.com/$repo/releases/download/v$version
@@ -185,6 +197,10 @@ main() {
   check_download "$WORK" "$name.tar.gz"
   say "the checksum matches"
   ((!verify_only)) || return 0
+  if [[ -n $save ]]; then
+    mv -f "$WORK/$name.tar.gz" "$WORK/$name.tar.gz.sha256" "$save/"
+    return
+  fi
 
   tar --no-same-owner -xzf "$WORK/$name.tar.gz" -C "$WORK"
   rm -f "$WORK/$name.tar.gz"

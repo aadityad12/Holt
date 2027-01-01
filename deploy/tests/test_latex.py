@@ -303,7 +303,7 @@ step_latex
             folder = Path(name)
             first = self.run_step(folder)
             self.assertIn(
-                "apt install --no-install-recommends texlive-latex-extra texlive-fonts-recommended cm-super", first
+                "apt install LaTeX (about 580 MB) --no-install-recommends texlive-latex-extra texlive-fonts-recommended cm-super", first
             )
             self.assertIn("dir /usr/local/lib/holt/latex-root root root 755", first)
             self.assertIn("file program root root 0755", first)

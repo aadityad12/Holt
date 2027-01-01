@@ -4,15 +4,25 @@ This is for a Holt that [install.sh](install.md) set up.
 
 ## Upgrade
 
-Download the new `holt-<version>-linux-x64.tar.gz` and its `.sha256` into one
-folder on the machine, then:
+On the machine, as your own user:
+
+```bash
+holt upgrade
+```
+
+It finds the latest release, says what it will change and asks before it starts.
+It downloads the release and checks it against its `.sha256`.
+
+**From 0.2.3 or older**, which has no `holt` command, or for a particular release:
+download its `holt-<version>-linux-x64.tar.gz` and `.sha256` into one folder on the
+machine, then:
 
 ```bash
 sudo /opt/holt/app/deploy/upgrade.sh holt-<version>-linux-x64.tar.gz
 ```
 
-It checks the file against its `.sha256` and its name before it stops anything,
-and refuses an older version than the one installed. Then it:
+Either way, it checks the file against its `.sha256` and its name before it stops
+anything, and refuses an older version than the one installed. Then it:
 
 1. stops Holt (open pages lose their connection for a minute or two);
 2. backs the database up into `/var/lib/holt/backups`;

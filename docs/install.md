@@ -16,7 +16,7 @@ There are two ways in:
 Both need a [published release](https://github.com/aadityad12/Holt/releases) with a
 Linux archive and checksum, or a source checkout on Ubuntu 24.04.
 
-> Releases up to 0.2.2 do not include the guided setup, and their `install.sh`
+> Releases up to 0.2.3 do not include the guided setup, and their `install.sh`
 > differs from what this page describes. Until a newer release is out, use
 > [a source build](getting-started.md#build-from-source-instead), or follow the
 > `docs/install.md` inside the release you downloaded.
@@ -63,6 +63,8 @@ deletes the folder when setup ends.
 | `--dir <folder>`      | Unpack there for the time of setup (`/var/tmp`) |
 | `--dry-run`           | Show what would be downloaded and run, and stop |
 | `--verify-only`       | Download and check the release, then delete it  |
+| `--save <folder>`     | Download and check it, and only keep the files  |
+| `--print-latest`      | Print the version of the latest release         |
 
 Other options go on to `setup.sh`, for example `bash get-holt.sh --latex`.
 
@@ -131,29 +133,30 @@ provider sign-in and pairing on the list for you.
 The install puts `/usr/local/bin/holt` on the machine. Run it as your own user. It
 holds no rights of its own and runs each job through `sudo`.
 
-| Command                                        | What it does                                                       |
-| ---------------------------------------------- | ------------------------------------------------------------------ |
-| `holt setup`                                   | Guided setup again, or go on with one that stopped                 |
-| `holt doctor`                                  | `holt-admin check`, `verify-boundary.sh` and the provider sign-ins |
-| `holt status`                                  | The `holt` service and `tailscale serve status`                    |
-| `holt logs`                                    | The last 50 lines of the log; takes `journalctl` options           |
-| `holt pair`                                    | A pairing code, with a QR code on a terminal                       |
-| `holt sessions`                                | List the paired devices                                            |
-| `holt revoke <id>` or `--all`                  | Sign a device out                                                  |
-| `holt providers`                               | Which providers are signed in                                      |
-| `holt providers login <claude\|codex\|gemini>` | Sign in, as the `agent` user                                       |
-| `holt notifications`                           | Set up alerts on your phone                                        |
-| `holt add latex`                               | Add the LaTeX compiler                                             |
-| `holt upgrade <release file>`                  | Change to another version ([upgrade.md](upgrade.md))               |
-| `holt help`                                    | This list                                                          |
+| Command                                        | What it does                                              |
+| ---------------------------------------------- | --------------------------------------------------------- |
+| `holt setup`                                   | Guided setup again, or go on with one that stopped        |
+| `holt doctor`                                  | Check Holt, the walls between its users, and the sign-ins |
+| `holt status`                                  | The `holt` service and `tailscale serve status`           |
+| `holt logs`                                    | The last 50 lines of the log; takes `journalctl` options  |
+| `holt pair`                                    | A pairing code, with a QR code on a terminal              |
+| `holt sessions`                                | List the paired devices                                   |
+| `holt revoke <id>` or `--all`                  | Sign a device out                                         |
+| `holt providers`                               | Which providers are signed in                             |
+| `holt providers login <claude\|codex\|gemini>` | Sign in, as the `agent` user                              |
+| `holt notifications`                           | Set up alerts on your phone                               |
+| `holt add latex`                               | Add the LaTeX compiler                                    |
+| `holt upgrade`                                 | Change to the latest release ([upgrade.md](upgrade.md))   |
+| `holt help`                                    | This list                                                 |
 
-Run `holt doctor` without `sudo`: as root it skips the boundary checks.
+Run `holt doctor` without `sudo`: as root it skips the boundary checks. Of those it
+shows what failed and how many passed; `--verbose` shows every line.
 
 `holt notifications` prints the ntfy server URL, the topic, the username `phone`,
 the steps for Android and iPhone, and a QR code in the terminal. The QR code holds
 the server and topic only: the password is in no QR code or URL. To see the
-password, pass `--show-password` or press Enter when asked at a terminal.
-`--no-qr` leaves the code out.
+password, pass `--show-password` or answer `y` when asked at a terminal.
+`--no-qr` leaves the code out. `holt notifications --test` sends a test alert.
 
 ## Run `install.sh` yourself
 
@@ -219,14 +222,11 @@ says what to do.
 
 Each of these needs you in a browser or at an account.
 
-1. **Log the agents in**, once each, as the `agent` user. Each prints a link to
-   open in your browser:
+1. **Sign in to a provider.** One is enough. It prints a link to open in your
+   browser:
 
    ```bash
-   sudo -u agent -i
-   claude auth login
-   codex login --device-auth
-   exit
+   holt providers login claude    # or codex
    ```
 
 2. **Sign your browser in.** On the machine:
@@ -240,8 +240,8 @@ Each of these needs you in a browser or at an account.
    code within 5 minutes. For more devices, use **System → Devices** in the
    browser you just paired.
 
-3. **Close your home folder** to other users, if it is not already, so the
-   `agent` user cannot read it. Ubuntu 24.04 makes new home folders `0750`:
+3. **Close your home folder** if other users can look into it. The `0750` that
+   Ubuntu gives a new home folder is closed enough, as its group holds only you:
 
    ```bash
    chmod 700 ~
@@ -250,10 +250,10 @@ Each of these needs you in a browser or at an account.
 4. **Check the walls between the users:**
 
    ```bash
-   /opt/holt/app/deploy/verify-boundary.sh
+   holt doctor
    ```
 
-   Every line should say `PASS` or `SKIP`. A `SKIP` is something you did not
+   Nothing should have failed. A skipped check is for something you did not
    turn on. [troubleshooting.md](troubleshooting.md) explains the `FAIL` lines
    that are common on a new machine.
 

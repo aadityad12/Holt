@@ -53,7 +53,7 @@ install. If you already use Antigravity, review the
 
 ### Run the guided setup
 
-> The guided setup is new. Releases up to 0.2.2 do not include it. Until a newer
+> The guided setup is new. Releases up to 0.2.3 do not include it. Until a newer
 > [release](https://github.com/aadityad12/Holt/releases) is out, use
 > [a source build](#build-from-source-instead).
 
@@ -120,11 +120,11 @@ holt providers                     # which providers are signed in
 holt providers login <claude|codex>
 holt notifications                 # set up alerts on your phone
 holt add latex                     # add the LaTeX compiler
-holt upgrade <release file>        # change to another version
+holt upgrade                       # change to the latest release
 holt setup                         # run setup again, or go on with one that stopped
 ```
 
-`holt help` lists them all. Releases up to 0.2.2 do not include this command.
+`holt help` lists them all. Releases up to 0.2.3 do not include this command.
 
 ### Build from source instead
 
@@ -179,8 +179,8 @@ provider is signed in, with the command to run on the host.
    tailnet with the owner's account. That device must not be a
    [subnet router or exit node](operations.md#who-counts-as-the-owner).
 2. In the browser you already paired, open **System → Devices** and press
-   **Pair a device**. You do not need to go back to the host.
-3. Scan the QR code with the phone's camera, check the code and press **Pair**.
+   **Pair a device**, then **Show QR code**. You do not need to go back to the host.
+3. Scan it with the phone's camera, check the code and press **Pair**.
    Or open the address shown and type the code. It works once, for 5 minutes.
 4. Open the same chat from **Chats** and send a follow-up.
 

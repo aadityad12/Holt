@@ -43,7 +43,7 @@ checking and stopping it.
 `holt setup`, `holt doctor`, `holt status`, `holt logs`, `holt pair`,
 `holt sessions`, `holt revoke`, `holt providers`,
 `holt providers login <claude|codex|gemini>`, `holt notifications`,
-`holt add latex` and `holt upgrade <release file>`. `holt help` explains them, and
+`holt add latex` and `holt upgrade`. `holt help` explains them, and
 so does [docs/install.md](../docs/install.md#the-holt-command). `setup`,
 `add latex` and `upgrade` run the scripts in `/opt/holt/app/deploy`.
 
@@ -242,11 +242,8 @@ sudo deploy/provision.sh
 # 2. Confirm idempotency (nothing should print "changed")
 sudo deploy/provision.sh
 
-# 3. Log the agent CLIs in, once each, as the agent user
-sudo -u agent -i
-claude auth login
-codex login --device-auth
-exit
+# 3. Sign in to a provider, one is enough
+holt providers login claude    # or codex
 ```
 
 Run `deploy/verify-boundary.sh` last, after Holt is installed and started
@@ -285,7 +282,7 @@ use Gemini:
 
 1. Install `agy` as `/opt/holt/agent-cli/bin/agy`, owned by `root` and not writable
    by group or others, so that `agent` can run it but not change it.
-2. Sign in as `agent`: `sudo -u agent -i`, then `agy login --no-browser`.
+2. Sign in: `holt providers login gemini`.
 3. Uncomment `[providers.gemini]` in `/etc/holt/config.toml` and run
    `sudo systemctl restart holt`.
 
@@ -320,8 +317,8 @@ Tag every subnet router and exit node on your tailnet (for example
 announcing routes or allowed to carry more than its own addresses, because it
 can forward other hosts' traffic as itself.
 
-Then run `deploy/verify-boundary.sh`, and sign a browser in:
-`sudo -u holt holt-admin pair --qr`, then scan the code or open
+Then run `deploy/verify-boundary.sh`, and sign a browser in: `holt pair`, then
+scan the code or open
 `https://<box>.<tailnet>.ts.net/pair`. Pair further devices from **System →
 Devices** in that browser. See `docs/operations.md` for sessions, revocation and
 the on-box test checklist.
@@ -330,8 +327,8 @@ the on-box test checklist.
 
 `holt notifications` prints what the phone needs: the server URL, the topic, the
 username and a terminal QR code of the topic's address. The password is in no QR
-code or URL; it is shown only with `--show-password` or after you press Enter at
-the prompt. The password file stays readable by root only. The rest of this section
+code or URL; it is shown only with `--show-password` or after a `y` at the prompt.
+`holt notifications --test` sends a test alert. The password file stays readable by root only. The rest of this section
 is the same by hand.
 
 ntfy runs on the box on `127.0.0.1:2586` and is reachable only over Tailscale at

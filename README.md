@@ -38,7 +38,7 @@ You need:
 
 Read the [firewall warning](docs/getting-started.md#read-this-before-you-change-the-host) first. Then run the [guided setup](docs/getting-started.md#run-the-guided-setup). It checks the machine, installs Holt, connects a provider and pairs your first browser. Start it from either end.
 
-> Releases up to 0.2.2 include neither script below. Until a newer [release](https://github.com/aadityad12/Holt/releases) is out, [build from source](docs/getting-started.md#build-from-source-instead).
+> Releases up to 0.2.3 include neither script below. Until a newer [release](https://github.com/aadityad12/Holt/releases) is out, [build from source](docs/getting-started.md#build-from-source-instead).
 
 **On the Ubuntu machine**, as your own user:
 

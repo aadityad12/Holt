@@ -439,11 +439,12 @@ show_plan() {
   printf '\n%s\n' "$(remote_command)"
 }
 
-# Prints https://<machine>.<tailnet>.ts.net, or nothing. Asked over the open connection.
+# Prints https://<machine>.<tailnet>.ts.net, or nothing while Holt is not served there.
+# Asked over the open connection.
 holt_url() {
   local name
   # shellcheck disable=SC2016 # it expands on the machine, not here
-  name=$("${SSH[@]}" "$TARGET" "$(in_sh 'rm -rf "$1"; tailscale status --json | /usr/bin/python3 -I -c "import json, sys; print(\"holt-probe dns=\" + (json.load(sys.stdin).get(\"Self\") or {}).get(\"DNSName\", \"\").rstrip(\".\"))"' "$REMOTE_DIR")" 2>/dev/null </dev/null) || return 0
+  name=$("${SSH[@]}" "$TARGET" "$(in_sh 'rm -rf "$1"; tailscale serve status 2>/dev/null | grep -q /run/holt/web.sock || exit 0; tailscale status --json | /usr/bin/python3 -I -c "import json, sys; print(\"holt-probe dns=\" + (json.load(sys.stdin).get(\"Self\") or {}).get(\"DNSName\", \"\").rstrip(\".\"))"' "$REMOTE_DIR")" 2>/dev/null </dev/null) || return 0
   name=$(probed "$name" dns)
   [[ ! $name =~ ^[a-z0-9.-]+$ ]] || printf 'https://%s\n' "$name"
 }

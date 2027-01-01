@@ -579,6 +579,8 @@ next_steps() {
     return
   fi
   echo "Holt $(release_version "$APP_DIR") is installed and running."
+  # Guided setup (deploy/setup.sh) goes on with these steps itself.
+  [[ ${HOLT_GUIDED:-no} != yes ]] || return 0
   echo
   echo "Still to do by hand. Each needs you in a browser or at an account, which a"
   echo "script cannot do for you (docs/install.md has the details):"
@@ -591,8 +593,8 @@ next_steps() {
   [[ -z $SERVE_TODO ]] || echo "  $((n++)). $SERVE_TODO"
   home=$(open_owner_home)
   [[ -z $home ]] || echo "  $((n++)). Close your home folder to the other users of this machine: chmod 700 $home"
-  echo "  $((n++)). Log the agents in: sudo -u agent -i, run claude and codex once each (and agy if installed), then exit"
-  echo "  $((n++)). Sign this browser in: sudo -u holt holt-admin pair, then open $origin/pair"
+  echo "  $((n++)). Sign in to a provider, one is enough: holt providers login claude (or codex)"
+  echo "  $((n++)). Pair a browser: holt pair, then open $origin/pair"
   echo "  $((n++)). Check the walls between the users: $APP_DIR/deploy/verify-boundary.sh"
   if [[ $LATEX != yes ]]; then
     echo

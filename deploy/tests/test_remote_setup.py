@@ -74,7 +74,8 @@ printf 'get-holt' >>{self.log}; printf ' [%s]' "$@" >>{self.log}; echo >>{self.l
 END
 """)
         self.stub(self.far_bin / "sudo", 'exec "$@"')
-        self.stub(self.far_bin / "tailscale", "echo '{\"Self\": {\"DNSName\": \"holt.example.ts.net.\"}}'")
+        self.stub(self.far_bin / "tailscale", """[[ $* != "serve status" ]] || { echo "|-- proxy unix:/run/holt/web.sock"; exit; }
+echo '{"Self": {"DNSName": "holt.example.ts.net."}}'""")
 
     def stub(self, path: Path, body: str) -> None:
         path.write_text(f"#!/bin/bash\n{body}\n")

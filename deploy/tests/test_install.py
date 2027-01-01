@@ -1303,7 +1303,7 @@ class ProvisionNtfyServeTest(unittest.TestCase):
 
 
 class NextStepsTest(unittest.TestCase):
-    def steps(self, todo: str = "", latex: str = "no", mode: int = 0o700, ufw: str = "active") -> str:
+    def steps(self, todo: str = "", latex: str = "no", mode: int = 0o700, ufw: str = "active", guided: str = "") -> str:
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder, "home")
             home.mkdir()
@@ -1316,9 +1316,13 @@ tailscale_origin() {{ echo https://holt.example.ts.net; }}
 getent() {{ echo "sam:x:1000:1000::{home}:/bin/bash"; }}
 ufw() {{ echo "Status: {ufw}"; }}
 """
-            result = bash(common(stubs) + function(INSTALL, "open_owner_home") + function(INSTALL, "next_steps") + "next_steps")
+            result = bash(common(stubs) + function(INSTALL, "open_owner_home") + function(INSTALL, "next_steps") + f"HOLT_GUIDED={guided} next_steps")
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
+
+    def test_leaves_the_list_to_the_guided_setup(self) -> None:
+        self.assertIn("holt providers login claude", self.steps())
+        self.assertEqual(self.steps(guided="yes"), "\nHolt 0.1.0 is installed and running.\n")
 
     def test_lists_serve_only_while_it_is_still_to_do(self) -> None:
         self.assertNotIn("tailscale serve", self.steps())
@@ -1373,10 +1377,10 @@ class RunProvisionTest(unittest.TestCase):
     def test_runs_every_step_whatever_the_caller_has_in_its_environment(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder, "provision.sh")
-            script.write_text('#!/bin/sh\necho "$HOLT_LATEX $HOLT_OWNER [$HOLT_ONLY] $HOLT_FIREWALL_CONFIRMED"\n')
+            script.write_text('#!/bin/sh\necho "$HOLT_LATEX $HOLT_OWNER [$HOLT_ONLY] $HOLT_FIREWALL_CONFIRMED $HOLT_GUIDED"\n')
             script.chmod(0o755)
             result = bash(common("export HOLT_ONLY=packages HOLT_FIREWALL_CONFIRMED=yes") + f"run_provision {folder} no sam")
-            self.assertEqual(result.stdout, "no sam [] yes\n")
+            self.assertEqual(result.stdout, "no sam [] yes yes\n")
 
 
 class ProvisionLatexTest(unittest.TestCase):

@@ -44,8 +44,8 @@ first.
   shows a timer that is still waiting.
 - **The SSH connection of `remote-setup.sh` ended.** Run it again with the same
   arguments. If the firewall is on by now, give the machine's Tailscale name.
-- **"run deploy/upgrade.sh".** Setup does not upgrade. Use
-  [upgrade.sh](upgrade.md).
+- **"run deploy/upgrade.sh".** Setup does not upgrade. Run
+  [`holt upgrade`](upgrade.md).
 - **"is from before the guided setup".** That release has no `setup.sh`. Choose a
   newer one, or [build from source](getting-started.md#build-from-source-instead).
 
@@ -153,7 +153,7 @@ checks still fail, run `sudo /opt/holt/app/deploy/provision.sh` again and check
 for `/usr/bin/bwrap` (Holt leaves machines with an existing `bwrap` profile
 alone). See [operations.md, "Codex chats"](operations.md#codex-chats).
 
-**`FAIL /home/<you> is 0700 and owned by <you>`.** Run `chmod 700 ~`.
+**`FAIL nobody but <you> can enter /home/<you>`.** Run `chmod 700 ~`.
 
 **`FAIL ufw is on…`, `FAIL tailscale Funnel is off` or `FAIL the box's own tailnet
 name is known`.** Tailscale is not logged in yet. Log in, run the installer again
@@ -166,20 +166,14 @@ publishing its socket (see [Port 443](#port-443-is-in-use-or-funnel-is-on), and
 ## Providers
 
 **System → Providers** shows each chat provider, and **Check** asks again. On the
-host, `holt providers` shows the same sign-in states and
-`holt providers login <claude|codex|gemini>` signs one in. Or run the sign-in
-commands as the `agent` user:
+host, `holt providers` shows the same states.
 
-```bash
-sudo -u agent -i
-```
-
-| State                  | What to do                                                                                             |
-| ---------------------- | ------------------------------------------------------------------------------------------------------ |
-| **Sign in required**   | Run `claude auth login`, `codex login --device-auth` or `agy login --no-browser`, then press **Check** |
-| **Sign-in expired**    | A chat was refused for want of a sign-in. Sign in again with the same command, then press **Check**    |
-| **Not installed**      | For Claude Code or Codex, run `sudo /opt/holt/app/deploy/provision.sh`. For Gemini, see below          |
-| **Status unavailable** | Holt could not tell. A chat may still work. See below                                                  |
+| State                  | What to do                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| **Sign in required**   | On the host, run `holt providers login <claude\|codex\|gemini>`, then press **Check**               |
+| **Sign-in expired**    | A chat was refused for want of a sign-in. Sign in again with the same command, then press **Check** |
+| **Not installed**      | For Claude Code or Codex, run `holt setup`. For Gemini, see below                                   |
+| **Status unavailable** | Holt could not tell. A chat may still work. See below                                               |
 
 **Gemini shows Not installed.** Holt does not install the Antigravity CLI. Either
 [install it](../deploy/README.md#gemini-is-optional), or comment out
@@ -220,11 +214,11 @@ newer code.
 **A scanned code did not pair.** Scanning only fills in the form. Press **Pair**.
 
 **"This browser was added from another browser".** Only a browser paired with a
-code made on the host can add browsers. Use that browser, or run
-`sudo -u holt holt-admin pair --qr` on the host.
+code made on the host can add browsers. Use that browser, or run `holt pair` on
+the host.
 
-**"Too many codes were made in the last hour".** A browser can make five codes an
-hour, cancelled and replaced ones included. Wait, or make one on the host.
+**"Too many codes were made here in the last hour".** A browser can make five codes
+an hour, cancelled and replaced ones included. Wait, or run `holt pair` on the host.
 
 **"This browser may not add a device".** Its sign-in may have ended. Pair it
 again, then retry.
@@ -232,8 +226,8 @@ again, then retry.
 **"Too many failed attempts".** Wait 10 minutes, then make a new code.
 
 **Owner shell or Publish says the sign-in is older than 12 hours.** Pairing from
-another browser does not renew it. Pair this browser with a code from
-`sudo -u holt holt-admin pair`.
+another browser does not renew it. Pair this browser with a code from `holt pair`
+on the host.
 
 ## Upgrades
 

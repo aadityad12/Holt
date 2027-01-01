@@ -107,6 +107,8 @@ STATUS=unchanged
 NEED_APT_UPDATE=0
 APT_UPDATED_ONCE=0
 WARNINGS=()
+# What is fine as it is, and good to know.
+NOTES=()
 # Set by step_bridge when agent-chat-broker changed: a running holt-chat.service
 # keeps the old one until it restarts, and a restart ends the chat sessions.
 CHAT_BROKER_CHANGED=0
@@ -299,16 +301,43 @@ is_installed() {
   dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'
 }
 
+# quietly WHAT COMMAND...: says "WHAT" and keeps what COMMAND prints to itself, unless it
+# fails. apt and dpkg print hundreds of lines, in which the lines for the owner get lost.
+quietly() {
+  local what=$1 log=$TMP_DIR/output ticker='' code=0
+  shift
+  printf '  %s ' "$what"
+  # A sign of life, since it can take minutes. It ends with this script, however that ends.
+  if [[ -t 1 ]]; then
+    while sleep 3 >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do printf .; done &
+    ticker=$!
+  fi
+  "$@" >"$log" 2>&1 </dev/null || code=$?
+  if [[ -n $ticker ]]; then
+    kill "$ticker" 2>/dev/null || true
+    wait "$ticker" 2>/dev/null || true
+  fi
+  if ((code)); then
+    echo "failed"
+    tail -n 40 "$log" >&2
+    die "$what: failed, the lines above say why"
+  fi
+  echo "done"
+}
+
 apt_update_if_needed() {
   if ((NEED_APT_UPDATE)); then
-    apt-get update -qq
+    quietly "reading the package lists" apt-get update -qq
     NEED_APT_UPDATE=0
     APT_UPDATED_ONCE=1
   fi
 }
 
+# apt_get_install WHAT PACKAGE...
 apt_get_install() {
-  apt-get install -y -qq \
+  local what=$1
+  shift
+  quietly "installing $what" apt-get install -y -qq \
     -o Dpkg::Options::=--force-confdef \
     -o Dpkg::Options::=--force-confold \
     "$@"
@@ -322,7 +351,11 @@ apt_install() {
   if ((${#missing[@]})); then
     NEED_APT_UPDATE=1
     apt_update_if_needed
-    apt_get_install "${missing[@]}"
+    if ((${#missing[@]} > 1)); then
+      apt_get_install "${#missing[@]} Ubuntu packages" "${missing[@]}"
+    else
+      apt_get_install "${missing[0]}" "${missing[0]}"
+    fi
     changed
   fi
 }
@@ -342,7 +375,7 @@ apt_install_candidate() {
   fi
   [[ -n $candidate && $candidate != "(none)" ]] || die "apt has no candidate for $pkg"
   if [[ $installed != "$candidate" ]]; then
-    apt_get_install "$pkg"
+    apt_get_install "$pkg" "$pkg"
     changed
   fi
 }
@@ -826,7 +859,7 @@ step_firewall() {
       [[ $peers != unknown ]] ||
         why="it is unknown whether somebody is connected over SSH from outside Tailscale ('ss' does not work here), and they could not connect again"
       dns=$(tailscale_dns_name || true)
-      skipped "firewall not turned on: $why. Connect with 'ssh ${OWNER:-<user>}@${dns:-<the Tailscale name of this machine>}' and check that it works, then run this again with 'sudo HOLT_FIREWALL_CONFIRMED=yes $0' (or use deploy/setup.sh)"
+      skipped "firewall not turned on: $why. Connect with 'ssh ${OWNER:-<user>}@${dns:-<the Tailscale name of this machine>}' and check that it works, then run 'holt setup' (or this again, with 'sudo HOLT_FIREWALL_CONFIRMED=yes ${0/app.new/app}')"
       return
     fi
     [[ -z $peers || $peers == unknown ]] ||
@@ -1046,14 +1079,14 @@ step_workspaces() {
   if ! grep -Fqx -- "$pattern" <<<"$current"; then
     "${owner_git[@]}" --add safe.directory "$pattern"
     changed
+    git_version=$(git --version | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
+    if ! dpkg --compare-versions "$git_version" ge 2.46; then
+      NOTES+=("to use git as $OWNER inside an agent's project folder, name that folder once: git config --global --add safe.directory <folder>. git 2.46 or newer does not need this, and this machine has $git_version")
+    fi
   fi
   for rc in "$home/.profile" "$home/.bashrc"; do
     ensure_owner_line "$rc" 'export OSS_CONTRIB_DIR=/srv/agent/oss-contrib'
   done
-  git_version=$(git --version | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
-  if ! dpkg --compare-versions "$git_version" ge 2.46; then
-    WARNINGS+=("git $git_version does not match 'safe.directory = $pattern' (needs git 2.46 or newer): add each clone by name, or install a newer git")
-  fi
 }
 
 # Installs the systemd unit and the holt and holt-admin commands. It does not enable or
@@ -1299,7 +1332,7 @@ step_latex() {
   if ((${#missing[@]})); then
     NEED_APT_UPDATE=1
     apt_update_if_needed
-    apt_get_install --no-install-recommends "${missing[@]}"
+    apt_get_install "LaTeX (about 580 MB)" --no-install-recommends "${missing[@]}"
     changed
   fi
   # The root folder of the service. systemd makes its empty mount points in it.
@@ -1410,7 +1443,7 @@ step_agent_clis() {
     want=${rest#*:}
     have=$(installed_npm_pkg_version "$pkg")
     if [[ $have != "$want" || ! -x $AGENT_CLI_PREFIX/bin/$bin ]]; then
-      /usr/bin/npm install -g --prefix "$AGENT_CLI_PREFIX" \
+      quietly "installing $pkg $want" /usr/bin/npm install -g --prefix "$AGENT_CLI_PREFIX" \
         --no-fund --no-audit --loglevel=error "$pkg@$want"
       chown -R root:agent "$AGENT_CLI_PREFIX"
       chmod 0750 "$AGENT_CLI_PREFIX"
@@ -2047,6 +2080,12 @@ if ((${#WARNINGS[@]})); then
   echo "Needs your attention:"
   printf '  - %s\n' "${WARNINGS[@]}"
 fi
+if ((${#NOTES[@]})); then
+  echo
+  printf 'Note: %s\n' "${NOTES[@]}"
+fi
+# The script that called this one says itself what comes next.
+[[ ${HOLT_GUIDED:-no} != yes ]] || exit 0
 echo
 if ((${#ONLY_STEPS[@]})); then
   echo "Done with these steps only: ${ONLY_STEPS[*]}."
