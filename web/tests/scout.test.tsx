@@ -754,6 +754,8 @@ describe("Scout on a wide screen", () => {
         kind: "text",
       },
     };
+    const taken = await loadSessions();
+    loadSessions = async () => ({ ...taken, max_sessions: 4 });
     await paste("https://github.com/acme/widget/pull/77/files");
     expect(await written()).toBe("Review it.");
     // The owner reads it, and sends it.
