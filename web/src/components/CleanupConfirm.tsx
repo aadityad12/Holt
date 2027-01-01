@@ -11,6 +11,7 @@ export interface CleanupConfirmProps {
   taskKinds?: readonly string[];
   /** Task kind chosen when the session started, prefilled unless changed. */
   initialTaskKind?: string;
+  onCancelAttachments: () => void;
   onCleanup: (body: CleanupRequest) => void;
 }
 
@@ -28,6 +29,7 @@ export function CleanupConfirm({
   error,
   taskKinds = [],
   initialTaskKind = "",
+  onCancelAttachments,
   onCleanup,
 }: CleanupConfirmProps) {
   const taskKindId = useId();
@@ -45,6 +47,34 @@ export function CleanupConfirm({
   const [asked, setAsked] = useState<Asked | null>(null);
   const forceReady = confirmKey === itemKey && itemKey !== "";
   const confirmAttachments = error === "confirm deletion of the attached files for this chat";
+
+  if (confirmAttachments) {
+    return (
+      <div className="card cleanup-card">
+        <div className="cleanup-actions" role="group" aria-label="Confirm attachment deletion">
+          <p role="alert" className="error-text">
+            This chat has attached files. Cleaning up will permanently delete them.
+          </p>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => onCleanup({ ...annotations, deleteFiles: true })}
+          >
+            Delete attached files and clean up
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={busy}
+            onClick={onCancelAttachments}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="card cleanup-card">
@@ -164,21 +194,7 @@ export function CleanupConfirm({
           Force clean up
         </button>
       </form>
-      {confirmAttachments ? (
-        <div className="cleanup-actions" role="group" aria-label="Confirm attachment deletion">
-          <p role="alert" className="error-text">
-            This chat has attached files. Cleaning up will permanently delete them.
-          </p>
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={busy}
-            onClick={() => onCleanup({ ...annotations, deleteFiles: true })}
-          >
-            Delete attached files and clean up
-          </button>
-        </div>
-      ) : error !== undefined && error !== "" ? (
+      {error !== undefined && error !== "" ? (
         <p className="error-text" role="alert">
           {error}
         </p>

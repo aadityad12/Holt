@@ -91,6 +91,22 @@ describe("work page clean up", () => {
     );
   });
 
+  it("cancels attachment deletion without a request and asks again on retry", async () => {
+    const server = serve();
+    open();
+    const warning = { error: "confirm deletion of the attached files for this chat" };
+    await confirmCleanup();
+    await server.reply(answer(409, warning));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(server.posted).toEqual(["{}"]);
+    expect(screen.queryByRole("button", { name: "Delete attached files and clean up" })).toBeNull();
+
+    await confirmCleanup();
+    await server.reply(answer(409, warning));
+    fireEvent.click(screen.getByRole("button", { name: "Delete attached files and clean up" }));
+    expect(server.posted.map((body) => JSON.parse(body))).toEqual([{}, {}, { deleteFiles: true }]);
+  });
+
   it("ends the signed-in view on a 401", async () => {
     const server = serve();
     open();

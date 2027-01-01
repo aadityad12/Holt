@@ -215,7 +215,7 @@ describe("clean up confirmation", () => {
     ["Stop and clean up", "Confirm stop and clean up", { stopFirst: true }],
   ])("asks before it sends %s", (first, confirm, body) => {
     const onCleanup = vi.fn();
-    render(<CleanupConfirm itemKey="o/r#7" onCleanup={onCleanup} />);
+    render(<CleanupConfirm onCancelAttachments={vi.fn()} itemKey="o/r#7" onCleanup={onCleanup} />);
     click(first);
     expect(onCleanup).not.toHaveBeenCalled();
     click("Cancel");
@@ -229,7 +229,14 @@ describe("clean up confirmation", () => {
 
   it("sends the chosen test result and configured task kind with stop and cleanup", () => {
     const onCleanup = vi.fn();
-    render(<CleanupConfirm itemKey="o/r#7" taskKinds={["qa"]} onCleanup={onCleanup} />);
+    render(
+      <CleanupConfirm
+        onCancelAttachments={vi.fn()}
+        itemKey="o/r#7"
+        taskKinds={["qa"]}
+        onCleanup={onCleanup}
+      />,
+    );
     expect(screen.getByText("Unknown", { selector: "span" })).toBeDefined();
     click("Passed");
     expect(screen.getByRole("button", { name: "Passed" }).getAttribute("aria-pressed")).toBe(
@@ -247,7 +254,7 @@ describe("clean up confirmation", () => {
 
   it("requires the exact key before force clean up", () => {
     const onCleanup = vi.fn();
-    render(<CleanupConfirm itemKey="o/r#7" onCleanup={onCleanup} />);
+    render(<CleanupConfirm onCancelAttachments={vi.fn()} itemKey="o/r#7" onCleanup={onCleanup} />);
     const force = screen.getByRole("button", { name: "Force clean up" });
     expect(force.hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText(/Force clean up/), { target: { value: "o/r#7 " } });
