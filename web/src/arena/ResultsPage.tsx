@@ -65,7 +65,7 @@ const FIRST_MATCHES = 10;
 /** What goes on right now: "Opus 5.6 working, Codex testing the result". */
 function RunningMatch({ match, catalog }: { match: ArenaMatchSummaryDto; catalog: Catalog }) {
   const names = setupNames(match.contenders, catalog.recipes);
-  const now = (match.active_runs ?? []).map(
+  const now = match.active_runs.map(
     (run) =>
       `${names.get(setupKey(run)) ?? run.recipe_id} ${run.phase === null ? "running" : PHASES[run.phase].toLowerCase()}`,
   );

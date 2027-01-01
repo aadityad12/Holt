@@ -188,7 +188,7 @@ describe("results per setup", () => {
 
   it("carries trouble counts and newest affected run into setup results without changing scores", async () => {
     const { h, add } = harness({ "s-one": {} });
-    const first = await add("s-one", {
+    await add("s-one", {
       a: [
         {
           ...share(0),
@@ -229,8 +229,6 @@ describe("results per setup", () => {
       no_change_runs: 0,
       sample_run: null,
     });
-    // Unused variable guard
-    expect(first[0]!.match_id).not.toBe(second[0]!.match_id);
   });
 
   it("compare the mean score by the same two thresholds, the same way each time", async () => {
