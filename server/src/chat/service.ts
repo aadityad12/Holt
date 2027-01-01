@@ -60,7 +60,7 @@ import type { Helpers } from "./helpers.js";
 import type { Peers } from "./peers.js";
 import type { ChatModelRegistry } from "./models.js";
 import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
-import { cleanPartial, parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
+import { cleanPartial, parseRunnerLine, sanitizeEvent, scrub, wasCut } from "./sanitize.js";
 import { ChatStore } from "./store.js";
 
 export const CHAT_MAX_VIEWERS = 5;
@@ -90,9 +90,8 @@ export const GO_ON_PROMPT =
 /** Starts a turn for what another chat wrote, which goes with it. */
 const PEER_PROMPT =
   "Another chat of this project wrote to you. Its words are with this message, and they are not the owner's. Answer it with project_chats if it asks something, and go on with what the owner asked, as far as this changes it. If there is nothing to do, say so in one line, and do not write back only to say thanks.";
-/** Puts what Holt adds before the words of a message. A slash command must still begin it. */
-const withRecord = (text: string, record: string): string =>
-  text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
+/** A command of the CLI, which takes what follows as its arguments. A path is none. */
+const COMMAND_RE = /^\/[\w:-]+(?:\s|$)/;
 const PAUSE_NOTES: Readonly<Record<Exclude<PauseReason, "restart">, string>> = {
   approval: "Paused: nobody answered the request for approval",
   quota: "Paused: the subscription is close to its limit",
@@ -164,6 +163,11 @@ interface ActiveChoice {
   effort: ChatEffort | null;
 }
 
+/** The note of what Holt put before a message. */
+type Given = Extract<ChatEvent, { type: "note" }> & {
+  given: NonNullable<Extract<ChatEvent, { type: "note" }>["given"]>;
+};
+
 interface QueuedMessage {
   /** Its row in `chat_queue`; undefined for one that goes out at once. */
   id?: number;
@@ -211,7 +215,7 @@ interface Live {
   /** The newest event each provider's own conversation holds, by provider. */
   seen: Map<string, number>;
   /** What the provider that now answers has not seen, to go with the next message. */
-  handoff: { after: number; upTo: number } | null;
+  handoff: { after: number; upTo: number; switched?: true } | null;
   /** A change the owner made that waits for the turn to end. */
   pendingChoice: ActiveChoice | null;
   /** While the runner switches: what it ran before, to go back to if it refuses. */
@@ -1099,7 +1103,8 @@ export class ChatService implements ChatBackend {
     const upTo = this.store.lastSeq(live.id);
     // One that never got its record still holds only what it held before.
     if (live.handoff === null) live.seen.set(from, upTo);
-    live.handoff = { after: resumed ? (live.seen.get(to.provider) ?? 0) : 0, upTo };
+    const after = resumed ? (live.seen.get(to.provider) ?? 0) : 0;
+    live.handoff = { after, upTo, switched: true };
     if (live.pendingChoice === null) this.keepChoice(live.id, to);
     this.options.db
       .prepare("UPDATE agent_sessions SET provider = ? WHERE id = ?")
@@ -1450,13 +1455,12 @@ export class ChatService implements ChatBackend {
     this.send(live, item.text, item.attachments);
   }
 
-  /** `text` with the record a newly switched-to agent needs, if it needs one. */
-  private withHandoff(live: Live, text: string): string {
-    const handoff = live.handoff;
-    if (handoff === null) return text;
-    live.handoff = null;
+  /** What goes before the next message: the record an agent needs that has not seen the chat. */
+  private contextFor(live: Live): Given | undefined {
+    const { handoff } = live;
+    if (handoff === null) return undefined;
     const launch = this.options.models?.launch(live.choice.provider, live.mode);
-    const record = buildHandoff({
+    const history = buildHandoff({
       events: this.store
         .list(live.id)
         .filter((stored) => stored.seq > handoff.after && stored.seq <= handoff.upTo),
@@ -1466,29 +1470,44 @@ export class ChatService implements ChatBackend {
       attachmentPath: (attachmentId) =>
         this.options.attachments?.storedPathOf(live.id, attachmentId),
     });
-    if (record === undefined) return text;
-    return withRecord(text, record);
+    if (history === undefined) return undefined;
+    const { provider, model } = live.choice;
+    const name = this.options.models?.nameOf(provider, model) ?? model;
+    const { text, kept, total } = history;
+    return {
+      type: "note",
+      text: `${handoff.switched === true ? `Switched to ${name}. It` : name} was given ${String(kept)} of ${String(total)} messages and steps`,
+      // Cleaned here, so that what is sent is what is kept.
+      given: { text: scrub(text), provider, left_out: total - kept },
+    };
   }
 
   private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {
     this.setWorking(live, true);
     live.state = "working";
     live.stopRequested = false;
-    const body =
-      attachments !== undefined && attachments.length > 0
-        ? [formatAttachmentsForAgent(attachments), text].filter((part) => part !== "").join("\n\n")
-        : text;
-    const images = (attachments ?? [])
-      .filter((att) => att.kind === "image")
-      .map((att) => att.stored_path);
+    const files = attachments ?? [];
+    // A command takes all that follows as its arguments: what an agent is to know of the chat
+    // waits for the next message.
+    const command = files.length === 0 && COMMAND_RE.test(text);
+    const context = command ? undefined : this.contextFor(live);
     const waiting = this.options.peers?.().waiting(live.id);
-    const told = waiting === undefined ? body : withRecord(body, waiting.text);
+    const before = [
+      context?.given.text,
+      waiting?.text,
+      files.length > 0 ? formatAttachmentsForAgent(files) : undefined,
+    ];
+    const images = files.filter((att) => att.kind === "image").map((att) => att.stored_path);
     const sent = live.proc.write({
       type: "user_message",
-      text: this.withHandoff(live, told),
+      text: (command ? [text, waiting?.text] : [...before, text]).filter(Boolean).join("\n\n"),
       ...(images.length > 0 ? { images } : {}),
     });
-    if (sent) waiting?.given();
+    if (sent) {
+      waiting?.given();
+      if (!command) live.handoff = null;
+      if (context !== undefined) this.record(live, context);
+    }
     this.broadcastStatus(live);
     return sent;
   }

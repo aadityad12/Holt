@@ -195,7 +195,7 @@ describe("attachment helpers and sanitization", () => {
         id === "att_0123456789abcdef01234567"
           ? `${CHAT_ATTACHMENTS_ROOT}/holt-1234abcd/${id}.pdf`
           : undefined,
-    });
+    })?.text;
     expect(handoff).toContain("attention.pdf");
     expect(handoff).toContain(
       `${CHAT_ATTACHMENTS_ROOT}/holt-1234abcd/att_0123456789abcdef01234567.pdf`,

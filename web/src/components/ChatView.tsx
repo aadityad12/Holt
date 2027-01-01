@@ -57,6 +57,7 @@ import {
 } from "./AttachmentComposer.js";
 import { DiffView } from "./DiffView.js";
 import { Blockers, blockersOf } from "./Blockers.js";
+import { GivenNote, isGivenNote, saysMore } from "./GivenNote.js";
 import { HelperRow, isHelperNote } from "./HelperRow.js";
 import { isPeerNote, PeerMessage } from "./PeerMessage.js";
 import {
@@ -206,7 +207,12 @@ export function toItems(events: readonly StoredChatEvent[]): Item[] {
         items.push(item);
       }
     } else if (event.type !== "status") {
-      items.push({ kind: "event", stored });
+      const item: EventItem = { kind: "event", stored };
+      // The line of a switch, over the message that followed it, says what was given too.
+      const before = isGivenNote(event) ? items.at(-2) : undefined;
+      if (isGivenNote(event) && before?.kind === "event" && saysMore(event, before.stored.event))
+        items.splice(-2, 1, item);
+      else items.push(item);
     }
   }
   return items;
@@ -456,6 +462,7 @@ const EventRow = memo(function EventRow({
   switch (event.type) {
     case "note": {
       if (isPeerNote(event)) return <PeerMessage note={event} />;
+      if (isGivenNote(event)) return <GivenNote note={event} />;
       const workEnded = parseWorkEndedNote(event.text);
       return (
         <div className="chat-note" role="note">

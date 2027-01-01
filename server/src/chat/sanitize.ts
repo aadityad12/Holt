@@ -133,6 +133,9 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
         ...(safe.message === undefined
           ? {}
           : { message: { ...safe.message, title: clean(safe.message.title, MAX_SHORT_BYTES) } }),
+        ...(safe.given === undefined
+          ? {}
+          : { given: { ...safe.given, text: clean(safe.given.text, CHAT_TEXT_MAX_BYTES) } }),
       };
     case "assistant_text":
       return {
