@@ -387,6 +387,45 @@ describe("clean up: scout data", () => {
 });
 
 describe("clean up: unpair", () => {
+  it("keeps a paired chat intact until a retry confirms attachment deletion", async () => {
+    const revoke = vi.fn(async () => undefined);
+    await withSessions(
+      async (s) => {
+        const { id } = await stopped(s);
+        const copy = "copy-0a1b2c3d";
+        s.clones.copies.set(copy, "o/r");
+        s.h.db
+          .prepare("UPDATE agent_sessions SET kind = 'chat', dir = ? WHERE id = ?")
+          .run(`/srv/agent/oss-contrib/${copy}`, id);
+        s.items.set(SLUG, { key: KEY, slug: SLUG, status: "claimed", pairing: true });
+        const file = `${id}/notes.txt`;
+        s.clones.runner.attachments.set(file, Buffer.from("notes"));
+
+        // Cancel sends no follow-up request. Starting again must ask the same question.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const response = await s.cleanup(id);
+          expect(response.statusCode).toBe(409);
+          expect(errorOf(response)).toBe("confirm deletion of the attached files for this chat");
+          expect(s.clones.copies.has(copy)).toBe(true);
+          expect(exported(s)).toBe(true);
+          expect(revoke).not.toHaveBeenCalled();
+          expect(dispatched(s)).toEqual([]);
+          expect(s.clones.runner.attachments.has(file)).toBe(true);
+          expect(s.rows("cleanup.done")).toHaveLength(0);
+        }
+
+        const confirmed = await s.cleanup(id, { deleteFiles: true });
+        expect(confirmed.statusCode, confirmed.body).toBe(200);
+        expect(s.clones.copies.has(copy)).toBe(false);
+        expect(exported(s)).toBe(false);
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(id);
+        expect(dispatched(s)).toEqual([expect.stringContaining("unpair")]);
+        expect(s.clones.runner.attachments.has(file)).toBe(false);
+      },
+      { revokeHookToken: revoke },
+    );
+  });
+
   it("is sent for a paired item, and not again once the data shows it unpaired", async () => {
     await withSessions(async (s) => {
       const { id } = await stopped(s);

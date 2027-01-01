@@ -310,7 +310,10 @@ export function WorkView({
                 type="button"
                 className="btn-secondary"
                 aria-expanded={cleanupShown}
-                onClick={() => setCleanupShown((value) => !value)}
+                onClick={() => {
+                  setCleanupError("");
+                  setCleanupShown((value) => !value);
+                }}
               >
                 Clean up…
               </button>
@@ -357,6 +360,7 @@ export function WorkView({
           initialTaskKind={session.task_kind ?? ""}
           busy={busy}
           error={cleanupError}
+          onCancelAttachments={() => setCleanupShown(false)}
           onCleanup={(body) => {
             run(
               postCleanup(session.id, body),

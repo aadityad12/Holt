@@ -1101,6 +1101,7 @@ export function ChatPage({
               initialTaskKind={session.task_kind ?? ""}
               busy={busy}
               error={cleanupError}
+              onCancelAttachments={() => setSheet(null)}
               onCleanup={(body) => {
                 run(
                   postCleanup(session.id, body),
