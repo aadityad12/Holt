@@ -96,8 +96,8 @@ Everything shown is in `demo/seed`, as TOML files to read and edit:
 
 | File                  | What it holds                                                    |
 | --------------------- | ---------------------------------------------------------------- |
-| `holt.toml`           | The made-up owner, their Scout repositories and the providers    |
-| `projects.toml`       | Projects                                                         |
+| `holt.toml`           | The made-up owner, their Scout repositories, notes and providers |
+| `projects.toml`       | Projects and their notes                                         |
 | `chats.toml`          | Chats, what was said in them, their Changes, and visitor replies |
 | `files.toml`          | The files in a chat's editor                                     |
 | `picks.toml`          | Scout's dashboard: picks, briefings and pull requests            |

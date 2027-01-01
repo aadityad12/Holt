@@ -3,6 +3,7 @@
  * again (chat/notes.ts, chat/notes-routes.ts). The runners are fake.
  */
 import { contextLimit, type ContextScope, type StartGeneralChatRequest } from "@holt/shared";
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createAudit } from "../src/audit.js";
 import { Helpers } from "../src/chat/helpers.js";
@@ -15,6 +16,7 @@ import { createLogger } from "../src/logger.js";
 import { ProjectService } from "../src/projects/service.js";
 import type { SessionManager } from "../src/sessions/manager.js";
 import { loadProviders } from "../src/sessions/providers.js";
+import { ABOUT as EXPERIENCE, CHECK, fixture as applierFixture } from "./applier-helpers.js";
 import { ORIGIN, overSocket, startFullApp } from "./boundaries/full-app.js";
 import { FakeChatLauncher } from "./chat-helpers.js";
 import { withSessions, type SessionSetup } from "./session-helpers.js";
@@ -292,6 +294,58 @@ describe("which notes a chat is given", () => {
       expect(b.given(helper.id)).toEqual([]);
       b.answer(helper.id);
     });
+  });
+});
+
+it("keeps Applier's facts out of the chats, and the notes out of Applier", async () => {
+  const applier = await applierFixture();
+  const { inject, app } = applier;
+  const { cookie } = await app.pair();
+  const facts = { ...EXPERIENCE, text: `${EXPERIENCE.text}\n\nPLANTED-FACT` };
+  expect((await inject("PUT", "/context", facts)).statusCode).toBe(200);
+  for (const [scope, text] of [
+    ["about", ABOUT],
+    ["work", WORK],
+  ] as const)
+    expect(
+      (
+        await app.inject(
+          { method: "PUT", url: "/api/context", payload: { scope, text, rev: 0 } },
+          cookie,
+        )
+      ).statusCode,
+    ).toBe(200);
+
+  await applier.prepare(await applier.add());
+  const asked = JSON.stringify((await applier.call(0)).sent("document_request"));
+  const all = [asked];
+  applier.answer(await applier.call(0), CHECK);
+  all.push(JSON.stringify((await applier.call(1)).sent("document_request")));
+  expect(all.join()).toContain("PLANTED-FACT");
+  expect(all.join()).not.toMatch(/PLANTED-(ABOUT|WORK)/);
+
+  const started = await app.inject(
+    {
+      method: "POST",
+      url: "/api/sessions",
+      payload: {
+        source: "general",
+        request_id: randomUUID(),
+        provider: "orchard",
+        model: "sonnet",
+        effort: "high",
+        message: "Hello",
+        permission: "edit",
+      },
+    },
+    cookie,
+  );
+  expect(started.statusCode).toBe(201);
+  const { id } = (started.json() as { session: { id: string } }).session;
+  await vi.waitFor(() => {
+    const told = JSON.stringify(app.chat.processes.find((one) => one.id === id)?.written);
+    expect(told).toMatch(/PLANTED-ABOUT.*PLANTED-WORK/);
+    expect(told).not.toContain("PLANTED-FACT");
   });
 });
 
