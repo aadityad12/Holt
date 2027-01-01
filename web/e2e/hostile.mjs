@@ -144,6 +144,7 @@ const issue = {
   messages: [pullMessage("issue-text"), pullMessage("issue-comment")],
   messages_cut: false,
   read_at: "2026-12-03T00:00:00Z",
+  is_pull: false,
 };
 
 export const TRANSCRIPT = `MARK-transcript ${PAYLOAD}`;
@@ -191,6 +192,8 @@ export const hostileBodies = {
   "/api/scout/issues/owner/repo/7": issue,
   "/api/scout/pulls/owner/repo/12": {
     pull,
+    followed: true,
+    commit: "a".repeat(40),
     about,
     messages: [
       pullMessage("pull-comment"),
