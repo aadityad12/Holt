@@ -40,6 +40,10 @@ test("manifest, service worker and private request cache isolation", async ({ pa
   for (const icon of manifest.icons) expect((await request.get(icon.src)).status()).toBe(200);
 
   await page.goto("/");
+  const touch = page.locator('link[rel="apple-touch-icon"]');
+  await expect(touch).toHaveAttribute("href", "/apple-touch-icon.png");
+  await expect(touch).toHaveAttribute("sizes", "180x180");
+  expect((await request.get("/apple-touch-icon.png")).status()).toBe(200);
   await page.evaluate(() => navigator.serviceWorker.ready);
   await expect
     .poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller)))
@@ -75,7 +79,7 @@ test("manifest, service worker and private request cache isolation", async ({ pa
   expect(cacheNames.some((name) => /^holt-shell-[0-9a-f]{12}$/.test(name))).toBe(true);
   const paths = cachedUrls.map((url) => new URL(url).pathname);
   expect(paths).toEqual(
-    expect.arrayContaining(["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png"]),
+    expect.arrayContaining(["/", "/index.html", "/manifest.webmanifest", "/icons/holt-192.png"]),
   );
   expect(paths.some((path) => /^\/assets\/.+\.js$/.test(path))).toBe(true);
   expect(

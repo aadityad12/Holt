@@ -9,6 +9,7 @@ import {
   ArenaIcon,
   InboxIcon,
   MoreIcon,
+  SystemIcon,
   PlusIcon,
   ScoutIcon,
   WorkIcon,
@@ -119,7 +120,13 @@ export function MobileBar({
           aria-expanded={sheet === "more"}
           onClick={() => setSheet((v) => (v === "more" ? null : "more"))}
         >
-          <MoreIcon />
+          {current === "arena" ? (
+            <ArenaIcon />
+          ) : current === "system" ? (
+            <SystemIcon />
+          ) : (
+            <MoreIcon />
+          )}
           <span>More</span>
         </button>
       </nav>

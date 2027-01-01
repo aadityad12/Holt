@@ -21,6 +21,13 @@ const PHONE = "100.64.0.2";
 const OTHER = "100.64.0.3";
 const START = Date.parse("2026-12-01T08:00:00.000Z");
 
+const installIcons = [
+  "apple-touch-icon.png",
+  "icons/holt-192.png",
+  "icons/holt-512.png",
+  "icons/holt-512-maskable.png",
+];
+
 function createFakeWebDist(): { webDistDir: string; outsideFile: string } {
   const base = makeTempDir();
   const webDistDir = join(base, "dist");
@@ -51,6 +58,7 @@ function createFakeWebDist(): { webDistDir: string; outsideFile: string } {
     join(webDistDir, "icons/icon-192.png"),
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
   );
+  for (const path of installIcons) writeFileSync(join(webDistDir, path), "icon:" + path);
   symlinkSync(outsideFile, join(webDistDir, "escape.txt"));
 
   return { webDistDir, outsideFile };
@@ -121,6 +129,22 @@ function expectSecurityHeaders(response: LightMyRequestResponse, label: string):
 }
 
 describe("Server static asset and SPA serving", () => {
+  it("serves only fixed install icons to the owner without a browser session", async () => {
+    await withSignedInStaticApp(async ({ app, request }) => {
+      for (const path of installIcons) {
+        const url = "/" + path;
+        const icon = await request({ url });
+        expect(icon.statusCode).toBe(200);
+        expect(icon.headers["content-type"]).toBe("image/png");
+        expect(icon.body).toBe("icon:" + path);
+        expect((await app.inject({ url, headers: { "x-forwarded-for": OTHER } })).statusCode).toBe(
+          403,
+        );
+      }
+      expect((await request({ url: "/icons/holt-192.png/extra" })).statusCode).toBe(401);
+    });
+  });
+
   it("enforces #6 auth on /, SPA routes, and static assets, redirecting HTML navigations to /pair", async () => {
     await withSignedInStaticApp(async ({ app, request }) => {
       for (const url of [

@@ -247,7 +247,7 @@ describe("Service worker (sw.js)", () => {
         "/",
         "/index.html",
         "/manifest.webmanifest",
-        "/icons/icon-192.png",
+        "/icons/holt-192.png",
         "/assets/index-123.js",
         "/assets/unauthorized.js",
       ],
