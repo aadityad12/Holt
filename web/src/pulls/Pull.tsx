@@ -5,13 +5,8 @@
 import type { PullDetailResponse, PullDto, PullMessage, PullTask } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  ApiResponseError,
-  fetchPull,
-  postPull,
-  postPullUnfollow,
-  UnauthorizedError,
-} from "../api.js";
+import { ApiResponseError, postPull, UnauthorizedError } from "../api.js";
+import { fetchPull, postPullUnfollow } from "../api/pulls.js";
 import { LoadError } from "../components/LoadError.js";
 import type { Place } from "../github/Conversation.js";
 import { PullView } from "../github/PullView.js";

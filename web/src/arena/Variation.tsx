@@ -1,7 +1,7 @@
 /** Setups made without leaving a new match: a model alone, or a copy that differs in one thing. */
 import type { ArenaRecipeDto } from "@holt/shared";
 import { useState } from "react";
-import { createArenaRecipe } from "../api.js";
+import { createArenaRecipe } from "../api/arena.js";
 import { ArenaLink, ErrorText, Segments, useAction, type AuthProps } from "./common.js";
 import { differenceOf, freeName, variationName } from "./difference.js";
 import { useProblem } from "./fields.js";

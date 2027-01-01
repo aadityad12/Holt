@@ -5,7 +5,8 @@
  */
 import type { OwnerShellResponse } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchOwnerShell, UnauthorizedError, type OwnerShellPreflight } from "../api.js";
+import { UnauthorizedError } from "../api.js";
+import { fetchOwnerShell, type OwnerShellPreflight } from "../api/owner-shell.js";
 import type { ConnectionStatus } from "../terminal/connection.js";
 import { TerminalView } from "../terminal/TerminalView.js";
 

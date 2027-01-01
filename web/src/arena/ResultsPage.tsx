@@ -10,7 +10,7 @@ import type {
 } from "@holt/shared";
 import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { fetchArenaResults, removeWaitingArenaMatch } from "../api.js";
+import { fetchArenaResults, removeWaitingArenaMatch } from "../api/arena.js";
 import { LoadError } from "../components/LoadError.js";
 import { relativeTime } from "../relative-time.js";
 import {

@@ -456,12 +456,24 @@ a {
 }
 
 @media (min-width: 641px) {
+  html {
+    scrollbar-gutter: stable;
+  }
+
   .main-content {
     width: 100%;
   }
 
   .main-content--wide {
     max-width: 90rem;
+  }
+
+  .main-content--applier {
+    max-width: 92rem;
+  }
+
+  .main-content--arena {
+    max-width: 76rem;
   }
 }
 

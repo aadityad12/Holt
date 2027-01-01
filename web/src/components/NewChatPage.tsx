@@ -17,7 +17,6 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiResponseError,
   fetchChatModels,
-  patchInboxItem,
   postPull,
   postSession,
   UnauthorizedError,
@@ -34,7 +33,7 @@ import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft } from "../new-chat-draft.js";
 import { useMediaQuery } from "../use-media-query.js";
 import { UsesNotes } from "../context/UsesNotes.js";
-import { useProjects } from "../use-projects.js";
+import { useProjects, type ProjectsState } from "../use-projects.js";
 import { fileOf, handoffOf, toFile } from "../pulls/handoff.js";
 import { keepIssue } from "../scout/layout.js";
 import { LoadError } from "./LoadError.js";
@@ -73,6 +72,7 @@ function choiceOfState(value: unknown): ChatModelChoice | null {
 export function NewChatPage({
   catalog,
   onCatalogRefresh,
+  projectsState,
   sessions = [],
   maxSessions = Infinity,
   onPreference,
@@ -83,6 +83,7 @@ export function NewChatPage({
 }: {
   catalog: ChatModelsResponse | null;
   onCatalogRefresh?: (value: ChatModelsResponse) => void;
+  projectsState?: ProjectsState;
   sessions?: readonly SessionDto[];
   /** How many may be active at the same time. */
   maxSessions?: number | undefined;
@@ -148,7 +149,7 @@ export function NewChatPage({
     failed: projectsFailed,
     put,
     retry: retryProjects,
-  } = useProjects(onUnauthorized);
+  } = useProjects(onUnauthorized, projectsState);
   const projects =
     repoOnly && allProjects !== null
       ? allProjects.filter(({ repo }) => repo !== null)
@@ -371,6 +372,7 @@ export function NewChatPage({
                 ...(project === undefined ? {} : { project_id: project.id }),
               });
               if (inboxItemId.current !== undefined) {
+                const { patchInboxItem } = await import("../api/inbox.js");
                 await patchInboxItem(
                   inboxItemId.current,
                   { status: "done", chat_session_id: session.id },

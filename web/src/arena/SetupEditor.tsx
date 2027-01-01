@@ -7,7 +7,7 @@ import {
   fetchArenaRecipe,
   updateArenaRecipe,
   type ArenaRecipeInput,
-} from "../api.js";
+} from "../api/arena.js";
 import { relativeTime } from "../relative-time.js";
 import type { PageProps } from "./ArenaPage.js";
 import {

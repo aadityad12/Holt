@@ -1,62 +1,17 @@
 import {
-  fileContentSchema,
-  fileListSchema,
-  issueResponseSchema,
-  saveFileResponseSchema,
-  type FileContent,
-  type FileList,
-  type IssueResponse,
-  type SaveFileRequest,
-  type SaveFileResponse,
-  availabilityResponseSchema,
-  type AvailabilityResponse,
-  arenaCreateMatchRequestSchema,
-  arenaCreateTaskRequestSchema,
-  arenaEstimateRequestSchema,
-  arenaEstimateResponseSchema,
-  arenaMatchResponseSchema,
-  arenaMatchesResponseSchema,
-  arenaRecipeDetailResponseSchema,
-  arenaRecipeMutationResponseSchema,
-  arenaRecipesResponseSchema,
-  arenaResultsResponseSchema,
-  arenaRunEvidenceSchema,
-  arenaTaskDetailResponseSchema,
-  arenaTasksResponseSchema,
   actionDispatchResponseSchema,
-  approvalResponseSchema,
-  approvalsResponseSchema,
+  availabilityResponseSchema,
   chatModelsResponseSchema,
   chatPermissionStateSchema,
   cleanupResponseSchema,
   contextNoteResponseSchema,
   contextResponseSchema,
   deleteAttachmentResponseSchema,
-  evaluationsResponseSchema,
-  experimentResponseSchema,
-  experimentsResponseSchema,
-  historyResponseSchema,
-  inboxDeleteResponseSchema,
-  inboxEntryResponseSchema,
-  inboxListResponseSchema,
-  limitMutationResponseSchema,
-  limitsResponseSchema,
-  ownerShellRefusalSchema,
-  ownerShellResponseSchema,
   pendingResponseSchema,
-  projectCopiesResponseSchema,
-  projectErrorSchema,
-  projectOkResponseSchema,
   projectResponseSchema,
   projectsResponseSchema,
-  publishPreviewSchema,
-  pullDetailResponseSchema,
-  pullReviewResponseSchema,
-  pullKeyParts,
   pullResponseSchema,
   pullsResponseSchema,
-  publishResponseSchema,
-  publishTextResponseSchema,
   runAgainResponseSchema,
   runsResponseSchema,
   scoutItemResponseSchema,
@@ -65,30 +20,10 @@ import {
   sessionResponseSchema,
   sessionsResponseSchema,
   statusResponseSchema,
-  transcriptResponseSchema,
   uploadAttachmentResponseSchema,
-  usageByKeyResponseSchema,
-  usageDevicesResponseSchema,
-  usageResponseSchema,
-  usageSessionResponseSchema,
   type ActionDispatchResponse,
+  type AvailabilityResponse,
   type ContextNote,
-  type ArenaCreateMatchRequest,
-  type ArenaCreateTaskRequest,
-  type ArenaEstimateRequest,
-  type ArenaEstimateResponse,
-  type ArenaMatchResponse,
-  type ArenaMatchesResponse,
-  type ArenaRecipeDetailResponse,
-  type ArenaRecipeDto,
-  type ArenaRecipeMutationResponse,
-  type ArenaRecipesResponse,
-  type ArenaResultsResponse,
-  type ArenaRunEvidenceDto,
-  type ArenaTaskDetailResponse,
-  type ArenaTasksResponse,
-  type ApprovalResponse,
-  type ApprovalsResponse,
   type ChatEffort,
   type ChatModelChoice,
   type ChatModelsResponse,
@@ -96,37 +31,12 @@ import {
   type ChatPermissionState,
   type CleanupRequest,
   type CleanupResponse,
-  type CreateExperimentRequest,
   type CreateProjectRequest,
-  type DecideApprovalRequest,
   type DeleteAttachmentResponse,
-  type EvaluationsResponse,
-  type ExperimentResponse,
-  type ExperimentsResponse,
-  type HistoryResponse,
-  type InboxCreateRequest,
-  type InboxDeleteResponse,
-  type InboxEntryResponse,
-  type InboxEntryStatus,
-  type InboxListResponse,
-  type InboxUpdateRequest,
-  type LimitAlertRequest,
-  type LimitPlanRequest,
-  type LimitsResponse,
-  type ManualLimitRequest,
-  type OwnerShellRefusal,
-  type OwnerShellResponse,
   type PendingResponse,
-  type ProjectCopyDto,
   type ProjectDto,
-  type RemoveProjectRequest,
-  type PublishPreview,
-  type PullDetailResponse,
-  type PullReviewResponse,
   type PullDto,
   type PullsResponse,
-  type PublishResponse,
-  type PublishTextResponse,
   type RunAgainResponse,
   type RunsResponse,
   type ScoutItemResponse,
@@ -137,19 +47,10 @@ import {
   type SessionsResponse,
   type StartGeneralChatRequest,
   type StatusResponse,
-  type TranscriptResponse,
   type UploadAttachmentResponse,
-  type UsageByKeyResponse,
-  type UnattendedSettings,
-  type UsageDevicesResponse,
-  type UsageResponse,
-  type UsageSessionResponse,
-  quotaResponseSchema,
-  type QuotaResponse,
-  type QuotaRule,
-  type QuotaSettings,
 } from "@holt/shared";
 import { z } from "zod";
+import { notifyProjectsChanged } from "./use-projects.js";
 
 z.config({ jitless: true });
 
@@ -267,50 +168,6 @@ export interface FetchStatusOptions {
   onUnauthorized?: () => void;
 }
 
-export function fetchEvaluations(options: FetchStatusOptions = {}): Promise<EvaluationsResponse> {
-  return apiRequest("/api/evaluations", { schema: evaluationsResponseSchema, ...options });
-}
-
-export function rebuildEvaluations(options: FetchStatusOptions = {}): Promise<EvaluationsResponse> {
-  return apiRequest("/api/evaluations/rebuild", {
-    method: "POST",
-    json: {},
-    schema: evaluationsResponseSchema,
-    ...options,
-  });
-}
-
-export function fetchExperiments(options: FetchStatusOptions = {}): Promise<ExperimentsResponse> {
-  return apiRequest("/api/evaluations/experiments", {
-    schema: experimentsResponseSchema,
-    ...options,
-  });
-}
-
-export function postExperiment(
-  body: CreateExperimentRequest,
-  options: FetchStatusOptions = {},
-): Promise<ExperimentResponse> {
-  return apiRequest("/api/evaluations/experiments", {
-    method: "POST",
-    json: body,
-    schema: experimentResponseSchema,
-    ...options,
-  });
-}
-
-export function postStopExperiment(
-  id: number,
-  options: FetchStatusOptions = {},
-): Promise<ExperimentResponse> {
-  return apiRequest(`/api/evaluations/experiments/${id}/stop`, {
-    method: "POST",
-    json: {},
-    schema: experimentResponseSchema,
-    ...options,
-  });
-}
-
 export async function fetchStatus(options: FetchStatusOptions = {}): Promise<StatusResponse> {
   return apiRequest("/api/status", {
     schema: statusResponseSchema,
@@ -357,48 +214,6 @@ export async function fetchSession(
 ): Promise<SessionResponse> {
   return apiRequest(`/api/sessions/${id}`, {
     schema: sessionResponseSchema,
-    ...options,
-  });
-}
-
-/** The requests for approval of a session, and where each stands. */
-export async function fetchApprovals(
-  sessionId: string,
-  options: FetchStatusOptions = {},
-): Promise<ApprovalsResponse> {
-  return apiRequest(`/api/sessions/${sessionId}/approvals`, {
-    schema: approvalsResponseSchema,
-    ...options,
-  });
-}
-
-/** Answers one request. A 409 (already answered) or 410 (expired) is an `ApiResponseError`. */
-export async function postApproval(
-  id: string,
-  body: DecideApprovalRequest,
-  options: FetchStatusOptions = {},
-): Promise<ApprovalResponse> {
-  return apiRequest(`/api/approvals/${id}`, {
-    method: "POST",
-    json: body,
-    schema: approvalResponseSchema,
-    ...options,
-  });
-}
-
-export async function fetchHistory(options: FetchStatusOptions = {}): Promise<HistoryResponse> {
-  return apiRequest("/api/history", {
-    schema: historyResponseSchema,
-    ...options,
-  });
-}
-
-export async function fetchTranscript(
-  id: number,
-  options: FetchStatusOptions = {},
-): Promise<TranscriptResponse> {
-  return apiRequest(`/api/history/${id}/transcript`, {
-    schema: transcriptResponseSchema,
     ...options,
   });
 }
@@ -463,38 +278,6 @@ export async function postStopWork(
       ...options,
     },
   );
-}
-
-export type OwnerShellPreflight =
-  | { ok: true; shell: OwnerShellResponse }
-  | { ok: false; status: number; refusal: OwnerShellRefusal | undefined };
-
-/**
- * Asks whether the owner shell may be opened for a session. A refusal is an
- * answer, not an error: it says why, which `apiRequest` would throw away.
- */
-export async function fetchOwnerShell(
-  sessionId: string,
-  options: FetchStatusOptions = {},
-): Promise<OwnerShellPreflight> {
-  const response = await (options.fetchFn ?? fetch)(
-    `/api/owner-shell?sessionId=${encodeURIComponent(sessionId)}`,
-    {
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    },
-  );
-  if (response.status === 401) {
-    (options.onUnauthorized ?? redirectToPair)();
-    throw new UnauthorizedError();
-  }
-  if (response.ok) {
-    return { ok: true, shell: ownerShellResponseSchema.parse(await response.json()) };
-  }
-  const body: unknown = await response.json().catch(() => undefined);
-  const refusal = ownerShellRefusalSchema.safeParse(body);
-  return { ok: false, status: response.status, refusal: refusal.data };
 }
 
 export async function postRunAgain(options: FetchStatusOptions = {}): Promise<RunAgainResponse> {
@@ -597,62 +380,13 @@ export async function putNote(note: ContextNote): Promise<ContextNote> {
 
 /** Adds a project. A repository is cloned first, which can take minutes. */
 export async function postProject(body: CreateProjectRequest): Promise<ProjectDto> {
-  return (
-    await apiRequest("/api/projects", { method: "POST", json: body, schema: projectResponseSchema })
-  ).project;
-}
-
-const projectPath = (id: string): string => `/api/projects/${encodeURIComponent(id)}`;
-
-export async function patchProjectName(id: string, name: string): Promise<ProjectDto> {
-  return (
-    await apiRequest(projectPath(id), {
-      method: "PATCH",
-      json: { name },
-      schema: projectResponseSchema,
-    })
-  ).project;
-}
-
-export async function postRemoveProject(id: string, body: RemoveProjectRequest): Promise<void> {
-  await apiRequest(`${projectPath(id)}/remove`, {
+  const { project } = await apiRequest("/api/projects", {
     method: "POST",
     json: body,
-    schema: projectOkResponseSchema,
+    schema: projectResponseSchema,
   });
-}
-
-export async function fetchProjectCopies(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ProjectCopyDto[]> {
-  return (
-    await apiRequest(`${projectPath(id)}/copies`, {
-      schema: projectCopiesResponseSchema,
-      ...options,
-    })
-  ).copies;
-}
-
-/** `confirmed` deletes also work that is only in the copy. */
-export async function postDeleteCopy(
-  id: string,
-  copyId: string,
-  confirmed: boolean,
-): Promise<void> {
-  await apiRequest(`${projectPath(id)}/copies/${encodeURIComponent(copyId)}/delete`, {
-    method: "POST",
-    json: confirmed ? { confirm_unsaved: true } : {},
-    schema: projectOkResponseSchema,
-  });
-}
-
-/** The refusal is about work that would be lost: the owner may confirm it. */
-export function isUnsavedRefusal(error: unknown): boolean {
-  return (
-    error instanceof ApiResponseError &&
-    projectErrorSchema.safeParse(error.body).data?.unsaved === true
-  );
+  notifyProjectsChanged();
+  return project;
 }
 
 export async function fetchChatModels(
@@ -759,456 +493,8 @@ export async function putChatPermission(
   });
 }
 
-export async function fetchPublishPreview(
-  sessionId: string,
-  options: FetchStatusOptions = {},
-): Promise<PublishPreview> {
-  return apiRequest(`/api/publish/preview?session=${encodeURIComponent(sessionId)}`, {
-    schema: publishPreviewSchema,
-    ...options,
-  });
-}
-
-export async function checkActionText(
-  body: { key?: string; action: string; title?: string; body?: string; disclosure?: string | null },
-  options: FetchStatusOptions = {},
-): Promise<PublishTextResponse> {
-  return apiRequest("/api/actions/check-text", {
-    method: "POST",
-    json: body,
-    schema: publishTextResponseSchema,
-    ...options,
-  });
-}
-
-export async function checkPublishText(
-  body: { session_id: string; title: string; body: string },
-  options: FetchStatusOptions = {},
-): Promise<PublishTextResponse> {
-  return apiRequest("/api/publish/check-text", {
-    method: "POST",
-    json: body,
-    schema: publishTextResponseSchema,
-    ...options,
-  });
-}
-
-export async function postPublish(
-  body: { session_id: string; title: string; body: string; head: string; attested?: boolean },
-  options: FetchStatusOptions = {},
-): Promise<PublishResponse> {
-  return apiRequest("/api/publish", {
-    method: "POST",
-    json: body,
-    schema: publishResponseSchema,
-    ...options,
-  });
-}
-
-export interface UsageFilterParams {
-  from?: string;
-  to?: string;
-}
-
-export function usageCsvUrl(params: UsageFilterParams & { group?: string } = {}): string {
-  const qs = new URLSearchParams();
-  if (params.from) qs.set("from", params.from);
-  if (params.to) qs.set("to", params.to);
-  if (params.group) qs.set("group", params.group);
-  const query = qs.toString();
-  return query ? `/api/usage.csv?${query}` : "/api/usage.csv";
-}
-
-export async function fetchUsage(
-  params: UsageFilterParams = {},
-  options: FetchStatusOptions = {},
-): Promise<UsageResponse> {
-  const qs = new URLSearchParams();
-  if (params.from) qs.set("from", params.from);
-  if (params.to) qs.set("to", params.to);
-  const query = qs.toString();
-  return apiRequest(query ? `/api/usage?${query}` : "/api/usage", {
-    schema: usageResponseSchema,
-    ...options,
-  });
-}
-
-export async function fetchSessionUsage(
-  sessionId: string,
-  options: FetchStatusOptions = {},
-): Promise<UsageSessionResponse> {
-  return apiRequest(`/api/usage/session/${encodeURIComponent(sessionId)}`, {
-    schema: usageSessionResponseSchema,
-    ...options,
-  });
-}
-
-export async function fetchUsageByKey(
-  options: FetchStatusOptions = {},
-): Promise<UsageByKeyResponse> {
-  return apiRequest("/api/usage/by-key", {
-    schema: usageByKeyResponseSchema,
-    ...options,
-  });
-}
-
-export async function fetchUsageDevices(
-  options: FetchStatusOptions = {},
-): Promise<UsageDevicesResponse> {
-  return apiRequest("/api/usage/devices", { schema: usageDevicesResponseSchema, ...options });
-}
-
-export async function fetchLimits(options: FetchStatusOptions = {}): Promise<LimitsResponse> {
-  return apiRequest("/api/usage/limits", { schema: limitsResponseSchema, ...options });
-}
-
-export async function saveLimit(
-  change: LimitChange,
-  options: FetchStatusOptions = {},
-): Promise<{ saved: boolean }> {
-  return apiRequest(`/api/usage/limits/${change.path}`, {
-    ...options,
-    method: change.path === "snapshots" ? "POST" : "PUT",
-    json: change.input,
-    schema: limitMutationResponseSchema,
-  });
-}
-
-export function fetchQuota(options: FetchStatusOptions = {}): Promise<QuotaResponse> {
-  return apiRequest("/api/usage/quota", { schema: quotaResponseSchema, ...options });
-}
-
-export function saveQuota(
-  change: QuotaSettings | QuotaRule,
-  options: FetchStatusOptions = {},
-): Promise<QuotaResponse> {
-  return apiRequest(`/api/usage/quota${"app" in change ? "/apps" : ""}`, {
-    ...options,
-    method: "PUT",
-    json: change,
-    schema: quotaResponseSchema,
-  });
-}
-
-export type LimitChange =
-  | { path: "snapshots"; input: ManualLimitRequest }
-  | { path: "plan"; input: LimitPlanRequest }
-  | { path: "alerts"; input: LimitAlertRequest }
-  | { path: "unattended"; input: UnattendedSettings };
-
-/** A setup recipe as it is created or saved: what the owner writes, without what the server adds. */
-export type ArenaRecipeInput = Omit<
-  ArenaRecipeDto,
-  "schema_version" | "id" | "version" | "created_at" | "content_hash"
->;
-
-export function fetchArenaTasks(options: FetchStatusOptions = {}): Promise<ArenaTasksResponse> {
-  return apiRequest("/api/arena/tasks", { schema: arenaTasksResponseSchema, ...options });
-}
-
-export function fetchArenaTask(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaTaskDetailResponse> {
-  return apiRequest(`/api/arena/tasks/${encodeURIComponent(id)}`, {
-    schema: arenaTaskDetailResponseSchema,
-    ...options,
-  });
-}
-
-export function createArenaTask(
-  request: ArenaCreateTaskRequest,
-  options: FetchStatusOptions = {},
-): Promise<ArenaTaskDetailResponse> {
-  return apiRequest("/api/arena/tasks", {
-    ...options,
-    method: "POST",
-    json: arenaCreateTaskRequestSchema.parse(request),
-    schema: arenaTaskDetailResponseSchema,
-  });
-}
-
-/** The tasks that are left. */
-export function deleteArenaTask(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaTasksResponse> {
-  return apiRequest(`/api/arena/tasks/${encodeURIComponent(id)}`, {
-    ...options,
-    method: "DELETE",
-    json: {},
-    schema: arenaTasksResponseSchema,
-  });
-}
-
-export function fetchArenaRecipes(options: FetchStatusOptions = {}): Promise<ArenaRecipesResponse> {
-  return apiRequest("/api/arena/recipes", { schema: arenaRecipesResponseSchema, ...options });
-}
-
-export function fetchArenaRecipe(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaRecipeDetailResponse> {
-  return apiRequest(`/api/arena/recipes/${encodeURIComponent(id)}`, {
-    schema: arenaRecipeDetailResponseSchema,
-    ...options,
-  });
-}
-
-/** Creates a setup at version 1. */
-export function createArenaRecipe(
-  id: string,
-  input: ArenaRecipeInput,
-  options: FetchStatusOptions = {},
-): Promise<ArenaRecipeMutationResponse> {
-  return apiRequest("/api/arena/recipes", {
-    ...options,
-    method: "POST",
-    json: { id, ...input },
-    schema: arenaRecipeMutationResponseSchema,
-  });
-}
-
-/** Saves an edit as a new immutable version of an existing setup. */
-export function updateArenaRecipe(
-  id: string,
-  input: ArenaRecipeInput,
-  options: FetchStatusOptions = {},
-): Promise<ArenaRecipeMutationResponse> {
-  return apiRequest(`/api/arena/recipes/${encodeURIComponent(id)}`, {
-    ...options,
-    method: "PUT",
-    json: input,
-    schema: arenaRecipeMutationResponseSchema,
-  });
-}
-
-export function estimateArenaMatch(
-  request: ArenaEstimateRequest,
-  options: FetchStatusOptions = {},
-): Promise<ArenaEstimateResponse> {
-  return apiRequest("/api/arena/estimate", {
-    ...options,
-    method: "POST",
-    json: arenaEstimateRequestSchema.parse(request),
-    schema: arenaEstimateResponseSchema,
-  });
-}
-
-export function startArenaMatch(
-  request: ArenaCreateMatchRequest,
-  options: FetchStatusOptions = {},
-): Promise<ArenaMatchResponse> {
-  return apiRequest("/api/arena/matches", {
-    ...options,
-    method: "POST",
-    json: arenaCreateMatchRequestSchema.parse(request),
-    schema: arenaMatchResponseSchema,
-  });
-}
-
-export function fetchArenaMatches(options: FetchStatusOptions = {}): Promise<ArenaMatchesResponse> {
-  return apiRequest("/api/arena/matches", { schema: arenaMatchesResponseSchema, ...options });
-}
-
-/** Keeps a confirmed match until quota is left over. */
-export function waitArenaMatch(
-  request: ArenaCreateMatchRequest,
-  options: FetchStatusOptions = {},
-): Promise<ArenaMatchesResponse> {
-  return apiRequest("/api/arena/waiting", {
-    ...options,
-    method: "POST",
-    json: arenaCreateMatchRequestSchema.parse(request),
-    schema: arenaMatchesResponseSchema,
-  });
-}
-
-export function removeWaitingArenaMatch(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaMatchesResponse> {
-  return apiRequest(`/api/arena/waiting/${encodeURIComponent(id)}`, {
-    ...options,
-    method: "DELETE",
-    json: {},
-    schema: arenaMatchesResponseSchema,
-  });
-}
-
-export function fetchArenaMatch(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaMatchResponse> {
-  return apiRequest(`/api/arena/matches/${encodeURIComponent(id)}`, {
-    schema: arenaMatchResponseSchema,
-    ...options,
-  });
-}
-
-export function cancelArenaMatch(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaMatchResponse> {
-  return apiRequest(`/api/arena/matches/${encodeURIComponent(id)}/cancel`, {
-    ...options,
-    method: "POST",
-    json: {},
-    schema: arenaMatchResponseSchema,
-  });
-}
-
-/** The matches that are left. */
-export function deleteArenaMatch(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaMatchesResponse> {
-  return apiRequest(`/api/arena/matches/${encodeURIComponent(id)}`, {
-    ...options,
-    method: "DELETE",
-    json: {},
-    schema: arenaMatchesResponseSchema,
-  });
-}
-
-export function fetchArenaRunEvidence(
-  runId: string,
-  options: FetchStatusOptions = {},
-): Promise<ArenaRunEvidenceDto> {
-  return apiRequest(`/api/arena/runs/${encodeURIComponent(runId)}/evidence`, {
-    schema: arenaRunEvidenceSchema,
-    ...options,
-  });
-}
-
-/** Every task's results, or those of one task version. */
-export function fetchArenaResults({
-  task,
-  ...options
-}: FetchStatusOptions & {
-  task?: { id: string; version: string };
-} = {}): Promise<ArenaResultsResponse> {
-  const query =
-    task === undefined
-      ? ""
-      : `?${new URLSearchParams({ task_id: task.id, task_version: task.version }).toString()}`;
-  return apiRequest(`/api/arena/results${query}`, {
-    schema: arenaResultsResponseSchema,
-    ...options,
-  });
-}
-
-/** What an Arena refusal said: its code, the server's message, and a new estimate if it sent one. */
-export interface ArenaRefusal {
-  status: number;
-  error: string | undefined;
-  message: string | undefined;
-  estimate: ArenaEstimateResponse | undefined;
-}
-
-export function arenaRefusal(failure: unknown): ArenaRefusal | undefined {
-  if (!(failure instanceof ApiResponseError)) return undefined;
-  const body =
-    typeof failure.body === "object" && failure.body !== null
-      ? (failure.body as Record<string, unknown>)
-      : {};
-  const estimate = arenaEstimateResponseSchema.safeParse(body.estimate);
-  return {
-    status: failure.status,
-    error: failure.detail,
-    message: typeof body.message === "string" && body.message !== "" ? body.message : undefined,
-    estimate: estimate.success ? estimate.data : undefined,
-  };
-}
-
-export function fetchInbox(
-  status?: InboxEntryStatus,
-  options: FetchStatusOptions = {},
-): Promise<InboxListResponse> {
-  const query = status === undefined ? "" : `?${new URLSearchParams({ status }).toString()}`;
-  return apiRequest(`/api/inbox${query}`, {
-    schema: inboxListResponseSchema,
-    ...options,
-  });
-}
-
-export function postInboxItem(
-  body: InboxCreateRequest,
-  options: FetchStatusOptions = {},
-): Promise<InboxEntryResponse> {
-  return apiRequest("/api/inbox", {
-    method: "POST",
-    json: body,
-    schema: inboxEntryResponseSchema,
-    ...options,
-  });
-}
-
-const filesUrl = (id: string, what: "files" | "file") =>
-  `/api/sessions/${encodeURIComponent(id)}/${what}`;
-
-/** The files of the clone a chat works in. */
-export function fetchFiles(id: string, options: FetchStatusOptions = {}): Promise<FileList> {
-  return apiRequest(filesUrl(id, "files"), { schema: fileListSchema, ...options });
-}
-
-export function fetchFile(
-  id: string,
-  path: string,
-  options: FetchStatusOptions = {},
-): Promise<FileContent> {
-  return apiRequest(`${filesUrl(id, "file")}?path=${encodeURIComponent(path)}`, {
-    schema: fileContentSchema,
-    ...options,
-  });
-}
-
-export function putFile(
-  id: string,
-  body: SaveFileRequest,
-  options: FetchStatusOptions = {},
-): Promise<SaveFileResponse> {
-  return apiRequest(filesUrl(id, "file"), {
-    method: "PUT",
-    json: body,
-    schema: saveFileResponseSchema,
-    ...options,
-  });
-}
-
-/** An issue as GitHub has it, by `owner/repo#number`. */
-export function fetchIssue(key: string, options: FetchStatusOptions = {}): Promise<IssueResponse> {
-  const parts = pullKeyParts(key);
-  if (parts === undefined) return Promise.reject(new Error("Not an issue."));
-  return apiRequest(`/api/scout/issues/${parts.repo}/${parts.number}`, {
-    schema: issueResponseSchema,
-    ...options,
-  });
-}
-
 export function fetchPulls(options: FetchStatusOptions = {}): Promise<PullsResponse> {
   return apiRequest("/api/scout/pulls", { schema: pullsResponseSchema, ...options });
-}
-
-export function fetchPull(
-  key: string,
-  options: FetchStatusOptions = {},
-): Promise<PullDetailResponse> {
-  const parts = pullKeyParts(key);
-  if (parts === undefined) return Promise.reject(new Error("Not a pull request."));
-  return apiRequest(`/api/scout/pulls/${parts.repo}/${parts.number}`, {
-    schema: pullDetailResponseSchema,
-    ...options,
-  });
-}
-
-/** What a chat that reviews it is given. */
-export function fetchPullReview(key: string): Promise<PullReviewResponse> {
-  const parts = pullKeyParts(key);
-  if (parts === undefined) return Promise.reject(new Error("Not a pull request."));
-  return apiRequest(`/api/scout/pulls/${parts.repo}/${parts.number}/review`, {
-    schema: pullReviewResponseSchema,
-  });
 }
 
 /** Everything the owner does to a followed pull request, except to stop following it. */
@@ -1225,53 +511,4 @@ export async function postPull(
       ...options,
     })
   ).pull;
-}
-
-export async function postPullUnfollow(
-  key: string,
-  options: FetchStatusOptions = {},
-): Promise<void> {
-  await apiRequest("/api/scout/pulls/unfollow", {
-    method: "POST",
-    json: { key },
-    schema: z.object({ ok: z.literal(true) }),
-    ...options,
-  });
-}
-
-export function patchInboxItem(
-  id: string,
-  body: InboxUpdateRequest,
-  options: FetchStatusOptions = {},
-): Promise<InboxEntryResponse> {
-  return apiRequest(`/api/inbox/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    json: body,
-    schema: inboxEntryResponseSchema,
-    ...options,
-  });
-}
-
-export function deleteInboxItem(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<InboxDeleteResponse> {
-  return apiRequest(`/api/inbox/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-    json: {},
-    schema: inboxDeleteResponseSchema,
-    ...options,
-  });
-}
-
-export function postInboxSummarize(
-  id: string,
-  options: FetchStatusOptions = {},
-): Promise<InboxEntryResponse> {
-  return apiRequest(`/api/inbox/${encodeURIComponent(id)}/summarize`, {
-    method: "POST",
-    json: {},
-    schema: inboxEntryResponseSchema,
-    ...options,
-  });
 }

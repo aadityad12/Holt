@@ -13,7 +13,8 @@ import {
 } from "@holt/shared";
 import { useEffect, useState, type ReactNode } from "react";
 import "../styles/usage.css";
-import { fetchLimits, saveLimit, UnauthorizedError, type LimitChange } from "../api.js";
+import { UnauthorizedError } from "../api.js";
+import { fetchLimits, saveLimit, type LimitChange } from "../api/usage.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { costOrUnknown, formatCostUsd, formatTokens, formatTokensShort } from "./UsagePage.js";
 import { LoadError } from "./LoadError.js";

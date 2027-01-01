@@ -16,6 +16,10 @@
   gap: 0;
 }
 
+.applier-loading {
+  min-height: 24rem;
+}
+
 .applier-page h2,
 .applier-page h3,
 .applier-page p {

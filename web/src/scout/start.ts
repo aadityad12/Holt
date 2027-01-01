@@ -7,13 +7,7 @@ import {
   type SessionMode,
   type SessionsResponse,
 } from "@holt/shared";
-import {
-  ApiResponseError,
-  fetchIssue,
-  fetchSessions,
-  postSession,
-  UnauthorizedError,
-} from "../api.js";
+import { ApiResponseError, fetchSessions, postSession, UnauthorizedError } from "../api.js";
 import { activeSessionForKey, pickChatProvider, sessionWorkPath } from "../pick-helpers.js";
 import { refusedAvailability } from "../use-availability.js";
 
@@ -56,6 +50,7 @@ export function issueMessage(key: string): string {
 /** What a number is, asked of GitHub. Null when it could not be found out. */
 export async function kindOf(key: string): Promise<"issue" | "pull" | null> {
   try {
+    const { fetchIssue } = await import("../api/files.js");
     return (await fetchIssue(key)).is_pull ? "pull" : "issue";
   } catch (error) {
     const known = error instanceof ApiResponseError && error.status !== 404;

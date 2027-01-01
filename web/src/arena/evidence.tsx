@@ -1,7 +1,8 @@
 /** What a run did and left behind. An agent wrote or caused all of it: nothing in it is HTML. */
 import { arenaRunVerdict, type ArenaRunDto, type ArenaRunEvidenceDto } from "@holt/shared";
 import { useCallback, useMemo, useState } from "react";
-import { ApiResponseError, fetchArenaRunEvidence } from "../api.js";
+import { ApiResponseError } from "../api.js";
+import { fetchArenaRunEvidence } from "../api/arena.js";
 import { DiffView } from "../components/DiffView.js";
 import { CheckIcon, CrossIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";

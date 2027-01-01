@@ -1,7 +1,7 @@
 /** What the work is about: the issue, Scout's briefing of it, and the pull request it led to. */
 import { pullKeyParts, type IssueResponse, type PullDto, type SessionDto } from "@holt/shared";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { fetchIssue } from "../api.js";
+import { fetchIssue } from "../api/files.js";
 import { LoadError } from "../components/LoadError.js";
 import { WorkBriefing } from "../components/WorkBriefing.js";
 import type { Place } from "../github/Conversation.js";

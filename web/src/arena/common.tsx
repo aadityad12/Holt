@@ -11,13 +11,8 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import {
-  ApiResponseError,
-  arenaRefusal,
-  fetchArenaMatch,
-  fetchArenaRecipe,
-  UnauthorizedError,
-} from "../api.js";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
+import { arenaRefusal, fetchArenaMatch, fetchArenaRecipe } from "../api/arena.js";
 import { LoadError } from "../components/LoadError.js";
 import { chatHandoffOf, setupKey, type Catalog } from "./format.js";
 

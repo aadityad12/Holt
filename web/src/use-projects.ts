@@ -2,6 +2,20 @@ import type { ProjectDto } from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjects, UnauthorizedError } from "./api.js";
 
+const projectListeners = new Set<() => void>();
+
+/** Tells mounted project lists that a project was added, renamed or removed. */
+export function notifyProjectsChanged(): void {
+  for (const listener of projectListeners) listener();
+}
+
+export function subscribeProjectsChanged(listener: () => void): () => void {
+  projectListeners.add(listener);
+  return () => {
+    projectListeners.delete(listener);
+  };
+}
+
 export interface ProjectsState {
   /** null until they are loaded; kept as they were when a refresh fails. */
   projects: readonly ProjectDto[] | null;
@@ -12,12 +26,13 @@ export interface ProjectsState {
   retry: () => void;
 }
 
-/** The owner's projects, by name. */
-export function useProjects(onUnauthorized: () => void): ProjectsState {
+/** The owner's projects, by name. Uses `external` when the shell already holds them. */
+export function useProjects(onUnauthorized: () => void, external?: ProjectsState): ProjectsState {
   const [projects, setProjects] = useState<readonly ProjectDto[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (external !== undefined) return undefined;
     const abort = new AbortController();
     void fetchProjects({ signal: abort.signal }).then(
       (loaded) => {
@@ -30,7 +45,7 @@ export function useProjects(onUnauthorized: () => void): ProjectsState {
       },
     );
     return () => abort.abort();
-  }, [onUnauthorized, attempt]);
+  }, [external, onUnauthorized, attempt]);
   const put = useCallback((project: ProjectDto) => {
     setProjects((current) =>
       [...(current ?? []).filter(({ id }) => id !== project.id), project].sort((a, b) =>
@@ -42,6 +57,7 @@ export function useProjects(onUnauthorized: () => void): ProjectsState {
     setFailed(false);
     setAttempt((value) => value + 1);
   }, []);
+  if (external !== undefined) return external;
   return { projects, failed, put, retry };
 }
 

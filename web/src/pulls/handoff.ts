@@ -8,7 +8,7 @@ import {
   type SessionDto,
 } from "@holt/shared";
 import type { NavigateFunction } from "react-router-dom";
-import { fetchProjects, fetchPullReview, postProject } from "../api.js";
+import { fetchProjects, postProject } from "../api.js";
 
 export interface Handoff {
   key: string;
@@ -91,5 +91,6 @@ export async function startHandoff(
 /** What a chat needs to review it as it is on GitHub now. */
 export async function reviewHandoff(key: string): Promise<Handoff> {
   const number = pullKeyParts(key)?.number ?? 0;
+  const { fetchPullReview } = await import("../api/pulls.js");
   return { key, number, level: "read", ...(await fetchPullReview(key)) };
 }

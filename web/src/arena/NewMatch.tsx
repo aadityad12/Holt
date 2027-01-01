@@ -16,13 +16,8 @@ import {
 } from "@holt/shared";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
-import {
-  arenaRefusal,
-  estimateArenaMatch,
-  startArenaMatch,
-  UnauthorizedError,
-  waitArenaMatch,
-} from "../api.js";
+import { UnauthorizedError } from "../api.js";
+import { arenaRefusal, estimateArenaMatch, startArenaMatch, waitArenaMatch } from "../api/arena.js";
 import { providerLabel } from "../components/session-status.js";
 import type { PageProps } from "./ArenaPage.js";
 import {

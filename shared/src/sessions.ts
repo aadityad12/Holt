@@ -12,7 +12,7 @@ import {
   chatEffortSchema,
   chatModelChoiceSchema,
   isSafeModelName,
-} from "./events.js";
+} from "./chat-models.js";
 import { chatPermissionSchema } from "./permissions.js";
 import { isProjectId, projectRefSchema } from "./projects.js";
 

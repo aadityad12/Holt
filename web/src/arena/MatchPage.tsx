@@ -2,7 +2,7 @@
 import type { ArenaRunDto, ArenaTaskSummaryDto } from "@holt/shared";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { cancelArenaMatch, deleteArenaMatch } from "../api.js";
+import { cancelArenaMatch, deleteArenaMatch } from "../api/arena.js";
 import { relativeTime } from "../relative-time.js";
 import {
   byResult,

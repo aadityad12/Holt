@@ -7,7 +7,8 @@ import type {
   QuotaSettings,
 } from "@holt/shared";
 import { useEffect, useState } from "react";
-import { fetchQuota, saveQuota, UnauthorizedError } from "../api.js";
+import { UnauthorizedError } from "../api.js";
+import { fetchQuota, saveQuota } from "../api/usage.js";
 import { relativeTime } from "../relative-time.js";
 import { LoadError } from "./LoadError.js";
 import { Disclosure, SettingsForm } from "./SettingsForm.js";

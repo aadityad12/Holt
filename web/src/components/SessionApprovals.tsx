@@ -6,7 +6,8 @@
  */
 import { type ApprovalDto } from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
-import { fetchApprovals, UnauthorizedError } from "../api.js";
+import { UnauthorizedError } from "../api.js";
+import { fetchApprovals } from "../api/approvals.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 

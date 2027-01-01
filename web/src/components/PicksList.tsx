@@ -11,13 +11,13 @@ import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
-  checkActionText,
   fetchScoutItem,
   fetchSessions,
   postAction,
   postSession,
   UnauthorizedError,
 } from "../api.js";
+import { checkActionText } from "../api/publish.js";
 import {
   actionAllowed,
   activeSessionForKey,

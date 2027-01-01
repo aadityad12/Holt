@@ -1,14 +1,11 @@
 import { z } from "zod";
+import { INBOX_ID_RE, isInboxId } from "./inbox-id.js";
 import { isSessionId } from "./sessions.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 z.config({ jitless: true });
 
-export const INBOX_ID_RE = /^inb_[0-9a-f]{24}$/;
-
-export function isInboxId(value: unknown): value is string {
-  return typeof value === "string" && INBOX_ID_RE.test(value);
-}
+export { INBOX_ID_RE, isInboxId };
 
 export const INBOX_TEXT_MAX_CHARS = 16_000;
 export const INBOX_NOTE_MAX_CHARS = 4_000;

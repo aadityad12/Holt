@@ -45,7 +45,9 @@ export function Loading({ error, retry }: { error: string; retry: () => void }) 
       </button>
     </div>
   ) : (
-    <p role="status">Loading…</p>
+    <div className="applier-loading">
+      <p role="status">Loading…</p>
+    </div>
   );
 }
 

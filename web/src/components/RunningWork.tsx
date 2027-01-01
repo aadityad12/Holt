@@ -6,6 +6,7 @@
 import type { ChatWorkDto, SessionDto } from "@holt/shared";
 import { useEffect, useState } from "react";
 import { ApiResponseError, postStopWork, UnauthorizedError } from "../api.js";
+import { useSharedClock } from "../use-clock.js";
 import "./running-work.css";
 
 const WORK_ENDED_NOTE_RE =
@@ -29,14 +30,7 @@ export function formatWorkElapsed(startedAt: string, now: number): string {
 
 /** Ticks while work is shown so elapsed time stays current without second-by-second churn. */
 export function useWorkClock(active: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return undefined;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
+  return useSharedClock(active, 15_000);
 }
 
 /** Extracts command and tail from a server-generated work-ended chat note, or null. */

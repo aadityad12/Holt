@@ -148,5 +148,24 @@ describe("Vite build output (CSP and PWA assets)", () => {
     }
     expect(isLoadedOnDemand("/assets/index-123.js")).toBe(false);
     expect(isLoadedOnDemand("/assets/editor-123.js")).toBe(true);
+    expect(isLoadedOnDemand("/assets/inbox-123.js")).toBe(true);
+    expect(isLoadedOnDemand("/assets/history-123.js")).toBe(true);
+  });
+
+  it("keeps app-specific API helpers and schemas out of the entry script", () => {
+    const html = readFileSync(join(outDir, "index.html"), "utf8");
+    const match = html.match(/src="(\/assets\/index-[^"]+\.js)"/);
+    expect(match?.[1]).toBeDefined();
+    const entry = readFileSync(join(outDir, match![1]!.slice(1)), "utf8");
+    for (const endpoint of [
+      "/api/arena/",
+      "/api/usage",
+      "/api/evaluations",
+      "/api/inbox",
+      "/api/owner-shell",
+      "/api/publish/preview",
+    ]) {
+      expect(entry, `entry should not bundle ${endpoint}`).not.toContain(endpoint);
+    }
   });
 });

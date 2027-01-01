@@ -6,13 +6,8 @@
  */
 import type { PublishPreview, PublishResponse } from "@holt/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ApiResponseError,
-  checkPublishText,
-  fetchPublishPreview,
-  postPublish,
-  UnauthorizedError,
-} from "../api.js";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
+import { checkPublishText, fetchPublishPreview, postPublish } from "../api/publish.js";
 import { readPublishDraft, savePublishDraft } from "../publish-draft.js";
 import { DiffView } from "./DiffView.js";
 import { CheckIcon } from "./icons.js";

@@ -1,7 +1,8 @@
 import type { ActionDispatchResponse, InboxItem, ScoutSummaryResponse } from "@holt/shared";
 import { isValidScoutSlug } from "@holt/shared";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { checkActionText, fetchScoutItem, postAction, UnauthorizedError } from "../api.js";
+import { fetchScoutItem, postAction, UnauthorizedError } from "../api.js";
+import { checkActionText } from "../api/publish.js";
 import { buildSubmitItemUrl, linkHost } from "../pick-helpers.js";
 import { relativeTime } from "../relative-time.js";
 import { ItemRow } from "./ItemRow.js";

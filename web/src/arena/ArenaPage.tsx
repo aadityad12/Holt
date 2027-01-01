@@ -2,13 +2,8 @@
 import type { ArenaMatchesResponse } from "@holt/shared";
 import { useCallback } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
-import {
-  ApiResponseError,
-  fetchArenaMatches,
-  fetchArenaRecipes,
-  fetchArenaTasks,
-  fetchChatModels,
-} from "../api.js";
+import { ApiResponseError, fetchChatModels } from "../api.js";
+import { fetchArenaMatches, fetchArenaRecipes, fetchArenaTasks } from "../api/arena.js";
 import { LoadError } from "../components/LoadError.js";
 import {
   ArenaLink,

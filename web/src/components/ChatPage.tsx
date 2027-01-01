@@ -24,12 +24,12 @@ import {
   fetchChatModels,
   fetchScoutItem,
   fetchSession,
-  fetchSessionUsage,
   patchSessionTitle,
   postCleanup,
   postStopSession,
   UnauthorizedError,
 } from "../api.js";
+import { fetchSessionUsage } from "../api/usage.js";
 import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
 import { canGoOn, fileOf, handoffOf, startHandoff, type Handoff } from "../pulls/handoff.js";
