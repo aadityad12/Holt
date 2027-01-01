@@ -14,6 +14,7 @@ import {
   type PublishResponse,
   type PublishTextRequest,
   type PublishTextResponse,
+  type ReviewRef,
   type SessionMode,
   type SessionStatus,
 } from "@holt/shared";
@@ -43,6 +44,8 @@ export interface PublishSessionInfo {
   /** Null for a chat begun for a pull request and not for a pick. */
   briefingDir: string | null;
   status: SessionStatus;
+  /** The pull request a chat was begun to review. */
+  review?: ReviewRef | undefined;
 }
 
 /** Who asked: from the signed-in session and the connection, never from the request. */
@@ -77,7 +80,7 @@ export interface PublishServiceOptions {
   inspector: CloneInspector;
   runner: OwnerctlRunner;
   /** The pull requests Scout follows. Absent without Scout: then every publish opens a new one. */
-  pulls?: Pick<PullFollower, "keyOfChat" | "pushTarget" | "published"> | undefined;
+  pulls?: Pick<PullFollower, "follows" | "keyOfChat" | "pushTarget" | "published"> | undefined;
   audit: AuditFn;
   /** Scans one clone for git traps. Defaults to `auditClone`. */
   auditClone?: (dir: string, repo: string) => Promise<CloneAudit>;
@@ -157,6 +160,14 @@ export class PublishService {
     const info = this.options.sessions.publishInfo(id);
     if (info === undefined) {
       return { ok: false, status: 404, reason: "no such session" };
+    }
+    if (info.review !== undefined && this.options.pulls?.follows(info.review.key) !== true) {
+      return {
+        ok: false,
+        status: 409,
+        reason:
+          "This chat reviews a pull request that is not yours, so there is nothing to publish.",
+      };
     }
     const pullKey = info.key === null ? this.options.pulls?.keyOfChat(id) : undefined;
     const repo = info.repo ?? pullKey?.slice(0, pullKey.indexOf("#"));

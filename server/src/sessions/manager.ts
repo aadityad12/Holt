@@ -26,6 +26,9 @@ import {
   isLooser,
   isSafeIssueKey,
   limitPermission,
+  pullKeyParts,
+  reviewRefSchema,
+  type ReviewRef,
   OWN_CHANGED_BANNER,
   resolveProjectMode,
   slugOfKey,
@@ -194,6 +197,8 @@ interface SessionRow {
   project_repo: string | null;
   /** The chat whose agent started this one as its helper. */
   parent_id: string | null;
+  /** The pull request it was begun to review, as JSON. */
+  review: string | null;
   /** 1 once it was cleaned up or archived: its folder is no longer its own. */
   cleaned_up: number;
   /** 1 when another chat works in its folder. */
@@ -301,6 +306,15 @@ export const CHAT_REST_MS = 10 * 60_000;
 export const PAUSED_REST_MS = 15_000;
 /** Pending first-output timers older than this are dropped without recording into +Inf. */
 export const PENDING_FIRST_OUTPUT_TTL_MS = 120_000;
+
+/** The pull request a session was begun to review. */
+function reviewOf(row: Pick<SessionRow, "review">): ReviewRef | undefined {
+  return row.review === null ? undefined : reviewRefSchema.parse(JSON.parse(row.review));
+}
+
+function isOfRepo(pullKey: string, repo: string | null | undefined): boolean {
+  return pullKeyParts(pullKey)?.repo.toLowerCase() === repo?.toLowerCase();
+}
 
 function shortText(text: string): string {
   return redactText(text)
@@ -483,6 +497,7 @@ export class SessionManager {
         dir: string;
         briefingDir: string | null;
         status: SessionStatus;
+        review: ReviewRef | undefined;
       }
     | undefined {
     const row = this.row(id);
@@ -496,6 +511,7 @@ export class SessionManager {
           dir: row.dir,
           briefingDir: row.briefing_dir,
           status: row.status,
+          review: reviewOf(row),
         };
   }
 
@@ -692,11 +708,19 @@ export class SessionManager {
     if (projectId !== undefined && project === undefined) {
       return this.refuse(404, "no such project", context);
     }
+    // So does one that reviews: its message is about that commit.
+    const review = row === undefined ? request.review : reviewOf(row);
+    if (review !== undefined && !isOfRepo(review.key, project?.repo)) {
+      return this.refuse(400, "the pull request is not one of this project", context);
+    }
     const rules = this.projectMode(project?.repo ?? null);
     if (!rules.ok) return this.refuse(rules.status, rules.error, context);
     const { mode } = rules;
     // A retry keeps the level of the start that failed, or a stricter one asked for now.
-    const asked = request.permission ?? row?.permission ?? this.defaultPermission(project?.repo);
+    const asked =
+      request.permission ??
+      row?.permission ??
+      (review === undefined ? this.defaultPermission(project?.repo) : "read");
     const permission = limitPermission(
       row !== undefined && isLooser(asked, row.permission) ? row.permission : asked,
       { mode },
@@ -740,7 +764,7 @@ export class SessionManager {
           const dir =
             project === undefined
               ? `${CHAT_SCRATCH_ROOT}/${id}`
-              : this.options.workspaces.chooseFolder(project);
+              : this.options.workspaces.chooseFolder(project, review !== undefined);
           if (row !== undefined) {
             return (
               db
@@ -766,8 +790,8 @@ export class SessionManager {
           const at = new Date(this.now()).toISOString();
           db.prepare(
             "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
-              "provider, model, effort, permission, tmux_name, status, dir, started_at, started_by, project_id) " +
-              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, 'starting', ?, ?, ?, ?)",
+              "provider, model, effort, permission, tmux_name, status, dir, started_at, started_by, project_id, review) " +
+              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?)",
           ).run(
             id,
             storedTitle(line.replace(/^> /, "")),
@@ -783,6 +807,7 @@ export class SessionManager {
             at,
             context.actor,
             project?.id ?? null,
+            review === undefined ? null : JSON.stringify(review),
           );
           const attached =
             attachmentIds.length > 0
@@ -1024,7 +1049,14 @@ export class SessionManager {
   private async prepareProjectChat(row: SessionRow): Promise<void> {
     const project = this.options.workspaces.projects.get(row.project_id!);
     if (project === undefined) throw new WorkspaceError(409, "the project was removed");
-    const dir = await this.options.workspaces.prepareFolder(project, row.dir, row.id);
+    const review = reviewOf(row);
+    const pull = review && {
+      number: pullKeyParts(review.key)!.number,
+      commit: review.head,
+      base: review.base,
+    };
+    const { workspaces } = this.options;
+    const dir = await workspaces.prepareFolder(project, row.dir, row.id, pull);
     // Stopped meanwhile: `launch` says so, and nothing is changed here.
     this.options.db
       .prepare("UPDATE agent_sessions SET dir = ? WHERE id = ? AND status = 'starting'")
@@ -2687,6 +2719,7 @@ export class SessionManager {
           : { id: row.project_id, name: row.project_name!, repo: row.project_repo },
       parent_id: row.parent_id,
       separate_copy: copyIdOf(row.dir) !== undefined,
+      review: reviewOf(row) ?? null,
       mode: row.mode,
       kind: row.kind,
       provider: row.provider,

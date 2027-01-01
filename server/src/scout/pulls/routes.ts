@@ -11,6 +11,7 @@ import {
   pullKeyParts,
   pullKeyRequestSchema,
   pullResponseSchema,
+  pullReviewResponseSchema,
   pullsResponseSchema,
   settlePullRequestSchema,
   type PullsResponse,
@@ -42,6 +43,28 @@ function answer(reply: FastifyReply, outcome: PullOutcome) {
     : reply.code(outcome.status).send({ error: outcome.error });
 }
 
+interface PullParams {
+  owner: string;
+  repo: string;
+  number: string;
+}
+
+function keyOf({ owner, repo, number }: PullParams): string | undefined {
+  const key = `${owner}/${repo}#${number}`;
+  return pullKeyParts(key) === undefined ? undefined : key;
+}
+
+/** What was read, or why GitHub gave no answer. */
+async function fromGithub(reply: FastifyReply, read: () => Promise<object>) {
+  try {
+    return await read();
+  } catch (error) {
+    if (!(error instanceof GithubProblem)) throw error;
+    const status = { missing: 404, moved: 404, limited: 429, failed: 502 }[error.kind];
+    return reply.code(status).send({ error: error.message });
+  }
+}
+
 export function registerPullsApi(api: FastifyInstance, deps: PullsApiDependencies): void {
   const { pulls } = deps;
   const isAgentRequest = deps.isAgentRequest ?? isAgentSocketRequest;
@@ -60,33 +83,36 @@ export function registerPullsApi(api: FastifyInstance, deps: PullsApiDependencie
   if (pulls === undefined) return;
   registerImages(api, read, deps.imageFetch);
 
-  api.get<{ Params: { owner: string; repo: string; number: string } }>(
+  api.get<{ Params: PullParams }>(
     "/scout/pulls/:owner/:repo/:number",
     read,
     async (request, reply) => {
-      const { owner, repo, number } = request.params;
-      const key = `${owner}/${repo}#${number}`;
-      const found = pullKeyParts(key) === undefined ? undefined : await pulls.detail(key);
-      return found === undefined
-        ? reply.code(404).send({ error: "Holt does not follow this pull request." })
-        : pullDetailResponseSchema.parse(found);
+      const key = keyOf(request.params);
+      return key === undefined
+        ? reply.code(400).send({ error: "bad request" })
+        : fromGithub(reply, async () => pullDetailResponseSchema.parse(await pulls.detail(key)));
     },
   );
 
-  api.get<{ Params: { owner: string; repo: string; number: string } }>(
+  api.get<{ Params: PullParams }>(
+    "/scout/pulls/:owner/:repo/:number/review",
+    read,
+    async (request, reply) => {
+      const key = keyOf(request.params);
+      return key === undefined
+        ? reply.code(400).send({ error: "bad request" })
+        : fromGithub(reply, async () => pullReviewResponseSchema.parse(await pulls.review(key)));
+    },
+  );
+
+  api.get<{ Params: PullParams }>(
     "/scout/issues/:owner/:repo/:number",
     read,
     async (request, reply) => {
-      const { owner, repo, number } = request.params;
-      const key = `${owner}/${repo}#${number}`;
-      if (pullKeyParts(key) === undefined) return reply.code(400).send({ error: "bad request" });
-      try {
-        return issueResponseSchema.parse(await pulls.issue(key));
-      } catch (error) {
-        if (!(error instanceof GithubProblem)) throw error;
-        const status = { missing: 404, moved: 404, limited: 429, failed: 502 }[error.kind];
-        return reply.code(status).send({ error: error.message });
-      }
+      const key = keyOf(request.params);
+      return key === undefined
+        ? reply.code(400).send({ error: "bad request" })
+        : fromGithub(reply, async () => issueResponseSchema.parse(await pulls.issue(key)));
     },
   );
 

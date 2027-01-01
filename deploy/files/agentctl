@@ -10,10 +10,12 @@ Subcommands:
                                     (it should be "agent")
     clone <owner/repo>              clone the project once into the workspace
                                     folder; print "cloned" or "exists"
-    clone-copy <owner/repo> <copy-id8>
+    clone-copy <owner/repo> <copy-id8> [<number> <commit> <base>]
                                     clone the project again into a folder of its
                                     own, on a new branch holt-<id8>; print
-                                    "cloned" or "exists"
+                                    "cloned" or "exists". With the last three, that
+                                    branch is at <commit> of pull request <number>,
+                                    which goes into <base>
     project-create <project-id8>    make an empty project folder; print "created"
                                     or "exists"
     folder-remove <owner/repo|copy-id8|project-id8> [--delete-files]
@@ -126,7 +128,8 @@ import time
 
 USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
-    "agentctl clone-copy <owner/repo> <copy-id8> | agentctl project-create <project-id8> | "
+    "agentctl clone-copy <owner/repo> <copy-id8> [<number> <commit> <base>] | "
+    "agentctl project-create <project-id8> | "
     "agentctl folder-remove <owner/repo|copy-id8|project-id8> [--delete-files] | "
     "agentctl workspace-status <owner/repo|copy-id8> | "
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> [--general] | "
@@ -155,6 +158,7 @@ PROJECT_NAME = re.compile(r"project-[0-9a-f]{8}")
 MAX_NAME_CHARS = 100
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+PULL_NUMBER = re.compile(r"[1-9][0-9]{0,8}")
 
 # The agent sessions: one tmux server of their own, on a socket in a folder only
 # agent can enter, so the owner's own tmux sessions never mix with them.
@@ -531,11 +535,18 @@ def cmd_clone(args: list[str], runner, root: str) -> int:
 def cmd_clone_copy(args: list[str], runner, root: str) -> int:
     """A second, ordinary clone from GitHub: never a worktree, and it shares no
     objects with the first. It gets its name only once it is whole."""
-    if len(args) != 2:
-        return fail("clone-copy takes <owner/repo> <copy-id8>")
-    repo, name = args
+    if len(args) not in (2, 5):
+        return fail("clone-copy takes <owner/repo> <copy-id8> [<number> <commit> <base>]")
+    repo, name, *pull = args
     if not is_repo(repo) or not COPY_NAME.fullmatch(name):
         return fail("bad repository or copy name")
+    if pull and not (
+        PULL_NUMBER.fullmatch(pull[0])
+        and OBJECT_ID.fullmatch(pull[1])
+        and COMMIT_START.fullmatch(pull[2])
+        and safe_switch_branch(pull[2])
+    ):
+        return fail("bad pull request")
     path = os.path.join(root, name)
     with held_directory(root, root) as root_fd:
         if root_fd is None:
@@ -556,15 +567,18 @@ def cmd_clone_copy(args: list[str], runner, root: str) -> int:
                     if part_fd is None:
                         raise Failure("git clone made no folder")
                     with working_directory(part_fd):
-                        result = runner(
-                            [GIT, *SAFE_SETTINGS, "switch", "-c", f"holt-{name[5:]}"],
-                            timeout=GIT_TIMEOUT_SECONDS,
-                            home=home,
-                            offline=True,
-                        )
-                if result.returncode != 0:
-                    sys.stderr.write(result.stderr or "")
-                    raise Failure("the copy's branch could not be made")
+                        if pull:
+                            fetch_pull(*pull, f"holt-{name[5:]}", home, runner)
+                        else:
+                            result = runner(
+                                [GIT, *SAFE_SETTINGS, "switch", "-c", f"holt-{name[5:]}"],
+                                timeout=GIT_TIMEOUT_SECONDS,
+                                home=home,
+                                offline=True,
+                            )
+                            if result.returncode != 0:
+                                sys.stderr.write(result.stderr or "")
+                                raise Failure("the copy's branch could not be made")
             os.rename(part, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
         except BaseException:
             # Only the half-made folder of this very call.
@@ -572,6 +586,36 @@ def cmd_clone_copy(args: list[str], runner, root: str) -> int:
             raise
     print("cloned")
     return 0
+
+
+def fetch_pull(number: str, commit: str, base: str, branch: str, home: str, runner) -> None:
+    """Puts the clone this runs in on a new `branch` at one commit of a pull request.
+
+    The commit is asked for by its name, so what was pushed since does not change what is
+    read. It gets a remote-tracking ref: it is GitHub's work, so the copy can go without
+    asking once the chat has ended."""
+    ref = f"refs/remotes/origin/pull/{number}"
+
+    def git(*words: str):
+        return runner(
+            [GIT, *CLONE_SETTINGS, *words], timeout=CLONE_TIMEOUT_SECONDS, home=home
+        )
+
+    for words, problem in (
+        (
+            ("fetch", "--no-tags", "--filter=blob:none", "origin", f"+{commit}:{ref}"),
+            f"commit {commit[:12]} of pull request {number} could not be fetched from GitHub",
+        ),
+        (("switch", "--no-track", "-c", branch, ref), "the copy's branch could not be made"),
+    ):
+        result = git(*words)
+        if result.returncode != 0:
+            sys.stderr.write(result.stderr or "")
+            raise Failure(problem)
+    # Fetches the files as they were before, which the clone left out. Everything that shows the
+    # change later runs without the network. It is no reason to refuse when this cannot be done.
+    git("diff", "--no-ext-diff", "--no-textconv", "--shortstat",
+        f"refs/remotes/origin/{base}...{ref}", "--")
 
 
 def cmd_project_create(args: list[str], runner, root: str) -> int:

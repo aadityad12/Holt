@@ -704,7 +704,7 @@ export async function startServer(
       folder: (id: string) => sessions.folder(id),
       inspect: options.changesInspector ?? createChangesInspector(),
       base: async (id: string) => {
-        const pullBase = await pulls?.baseOfChat(id);
+        const pullBase = sessions.get(id)?.review?.base ?? (await pulls?.baseOfChat(id));
         if (pullBase != null) return pullBase;
         const info = sessions.publishInfo(id);
         return info?.mode === "draft" && info.briefingDir !== null

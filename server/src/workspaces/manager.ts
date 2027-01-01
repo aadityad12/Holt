@@ -23,7 +23,12 @@ import type { ActionDispatcher, DispatchContext } from "../dispatch/dispatcher.j
 import { copyIdOf, ProjectStore, type ProjectRow } from "../projects/store.js";
 import { redactText } from "../redact.js";
 import type { ActiveWork, SessionRegistry } from "./active-work.js";
-import { AgentctlError, type AgentctlRunner, type RemoveResult } from "./agentctl.js";
+import {
+  AgentctlError,
+  type AgentctlRunner,
+  type PullCommit,
+  type RemoveResult,
+} from "./agentctl.js";
 import { auditClone } from "./audit-clone.js";
 import { cloneFolderName, DEFAULT_CONTRIB_DIR, isCloneOf, isWorkspaceRepo } from "./repo.js";
 
@@ -213,10 +218,10 @@ export class WorkspaceManager {
 
   /**
    * The folder for new work: the project's main folder, or a new separate copy
-   * when that is busy. It answers at once and must be claimed before anything is
+   * when that is busy or `copy` asks for one. It answers at once and must be claimed before anything is
    * awaited: by the caller's session row, in the same transaction, or by `starting`.
    */
-  chooseFolder(project: Pick<ProjectRow, "repo" | "dir">): string {
+  chooseFolder(project: Pick<ProjectRow, "repo" | "dir">, copy = false): string {
     const { repo } = project;
     const main = repo === null ? project.dir : this.mainFolder(repo);
     if (this.held.has(asciiLower(main))) {
@@ -225,7 +230,7 @@ export class WorkspaceManager {
         `${repo ?? "this project"} is being cleaned up; try again shortly`,
       );
     }
-    if (!this.isBusy(main)) return main;
+    if (!copy && !this.isBusy(main)) return main;
     if (repo === null) {
       throw new WorkspaceError(
         409,
@@ -250,13 +255,20 @@ export class WorkspaceManager {
   /**
    * Makes the folder chosen for a chat ready: cloned, and the right repository.
    * Unlike work on an item, a chat may start among uncommitted changes. Returns
-   * the folder as it is spelled on disk.
+   * the folder as it is spelled on disk. A new copy is made at the commit of `pull`.
    */
-  async prepareFolder(project: ProjectRow, dir: string, sessionId: string): Promise<string> {
+  async prepareFolder(
+    project: ProjectRow,
+    dir: string,
+    sessionId: string,
+    pull?: PullCommit,
+  ): Promise<string> {
     const { repo } = project;
     return this.whileStarting(dir, { id: sessionId, key: null }, () =>
       this.inTurn(dir, async () => {
-        if (repo !== null) return (await this.prepare(repo, dir, { anyState: true })).workspace.dir;
+        if (repo !== null) {
+          return (await this.prepare(repo, dir, { anyState: true, pull })).workspace.dir;
+        }
         await this.agentctl(() => this.options.runner.createFolder(project.id));
         return dir;
       }),
@@ -367,7 +379,12 @@ export class WorkspaceManager {
     {
       expectedBranch,
       anyState = false,
-    }: { expectedBranch?: string | undefined; anyState?: boolean },
+      pull,
+    }: {
+      expectedBranch?: string | undefined;
+      anyState?: boolean;
+      pull?: PullCommit | undefined;
+    },
   ): Promise<Workspace> {
     const known = this.options.db
       .prepare("SELECT repo FROM workspaces WHERE repo = ? COLLATE NOCASE")
@@ -378,7 +395,7 @@ export class WorkspaceManager {
     const copyId = copyIdOf(target);
     if (copyId !== undefined) {
       const status = await this.cloned(repo, copyId, () =>
-        this.options.runner.cloneCopy(repo, copyId),
+        this.options.runner.cloneCopy(repo, copyId, ...(pull === undefined ? [] : [pull])),
       );
       const at = new Date(this.now()).toISOString();
       return {

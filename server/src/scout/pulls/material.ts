@@ -52,7 +52,7 @@ export interface Handover {
 
 const bytesOf = (text: string): number => Buffer.byteLength(text, "utf8") + 1;
 
-function saidBy(message: PullMessage) {
+export function saidBy(message: PullMessage) {
   const body = message.body.slice(0, MAX_BODY_CHARS);
   return {
     by: message.by,

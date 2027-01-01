@@ -152,6 +152,18 @@ export const startPickSessionRequestSchema = z.strictObject({
 export const SESSION_TITLE_LIMIT = 120;
 export const sessionTitleSchema = z.string().trim().min(1).max(SESSION_TITLE_LIMIT);
 
+/**
+ * A pull request to review, at the commit it was read at. The chat gets a copy of the project of
+ * its own at that commit, which is the one the owner's message and its file are about.
+ */
+export const reviewRefSchema = z.strictObject({
+  key: z.string().refine(isSafeIssueKey),
+  head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  /** The branch it goes into. */
+  base: z.string().min(1).max(200),
+});
+export type ReviewRef = z.infer<typeof reviewRefSchema>;
+
 export const startGeneralChatRequestSchema = z
   .strictObject({
     source: z.literal("general"),
@@ -168,6 +180,8 @@ export const startGeneralChatRequestSchema = z
       .optional(),
     /** The project to work in. Without it, the chat has a private folder of its own. */
     project_id: z.string().refine(isProjectId, { error: "must be a project id" }).optional(),
+    /** It is to review this pull request of the project. */
+    review: reviewRefSchema.optional(),
     /** Without it, the server's default for the place. A retry never gets more than it had. */
     permission: chatPermissionSchema.optional(),
   })
@@ -227,6 +241,8 @@ export const sessionSchema = z.object({
   parent_id: z.string().nullable().optional(),
   /** It works in a separate copy of the project, not in its main folder. */
   separate_copy: z.boolean().optional(),
+  /** The pull request it was begun to review. */
+  review: reviewRefSchema.nullable().optional(),
   mode: sessionModeSchema,
   /** Absent in an answer of an older server: a `terminal` session. */
   kind: sessionKindSchema.optional(),
