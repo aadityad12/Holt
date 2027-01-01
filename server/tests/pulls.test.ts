@@ -1166,7 +1166,6 @@ describe("a review", () => {
     // Nothing a stranger wrote is in the owner's own words.
     expect(given.message).not.toContain("widget</b>");
     expect(t.service.list().pulls).toEqual([]);
-    expect(t.service.follows(KEY)).toBe(false);
     t.state.login = "ann";
     expect((await t.service.review(KEY)).message).toContain(`Review my pull request ${KEY}.`);
   });

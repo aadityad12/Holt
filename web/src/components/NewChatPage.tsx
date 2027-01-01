@@ -375,7 +375,8 @@ export function NewChatPage({
                 ).catch(() => undefined);
               }
               if (issue !== null) keepIssue(session.id, issue);
-              if (pull !== null) {
+              // A review is not the chat the work on it goes on in.
+              if (pull !== null && pull.review === undefined) {
                 await postPull(
                   "/chats",
                   { key: pull.key, session_id: session.id },

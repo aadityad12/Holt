@@ -73,6 +73,7 @@ const ROUTES = [
   "GET /api/scout/item/:slug",
   "GET /api/scout/pulls",
   "GET /api/scout/pulls/:owner/:repo/:number",
+  "GET /api/scout/pulls/:owner/:repo/:number/review",
   "GET /api/sessions",
   "GET /api/sessions/:id",
   "GET /api/sessions/:id/approvals",

@@ -270,10 +270,6 @@ export class PullFollower {
     };
   }
 
-  follows(key: string): boolean {
-    return this.row(key) !== undefined;
-  }
-
   /** What a chat that reviews it is given. Throws a `GithubProblem`. */
   async review(key: string): Promise<PullReviewResponse> {
     const reading = await this.other(key);

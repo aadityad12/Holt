@@ -218,8 +218,8 @@ export class WorkspaceManager {
 
   /**
    * The folder for new work: the project's main folder, or a new separate copy
-   * when that is busy or `copy` asks for one. It answers at once and must be claimed before anything is
-   * awaited: by the caller's session row, in the same transaction, or by `starting`.
+   * when that is busy or `copy` asks for one. It answers at once and must be claimed before
+   * anything is awaited: by the caller's session row, in the same transaction, or by `starting`.
    */
   chooseFolder(project: Pick<ProjectRow, "repo" | "dir">, copy = false): string {
     const { repo } = project;

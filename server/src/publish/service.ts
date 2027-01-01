@@ -80,7 +80,7 @@ export interface PublishServiceOptions {
   inspector: CloneInspector;
   runner: OwnerctlRunner;
   /** The pull requests Scout follows. Absent without Scout: then every publish opens a new one. */
-  pulls?: Pick<PullFollower, "follows" | "keyOfChat" | "pushTarget" | "published"> | undefined;
+  pulls?: Pick<PullFollower, "keyOfChat" | "pushTarget" | "published"> | undefined;
   audit: AuditFn;
   /** Scans one clone for git traps. Defaults to `auditClone`. */
   auditClone?: (dir: string, repo: string) => Promise<CloneAudit>;
@@ -161,13 +161,9 @@ export class PublishService {
     if (info === undefined) {
       return { ok: false, status: 404, reason: "no such session" };
     }
-    if (info.review !== undefined && this.options.pulls?.follows(info.review.key) !== true) {
-      return {
-        ok: false,
-        status: 409,
-        reason:
-          "This chat reviews a pull request that is not yours, so there is nothing to publish.",
-      };
+    if (info.review !== undefined) {
+      const reason = "This chat reviews a pull request, so there is nothing to publish from it.";
+      return { ok: false, status: 409, reason };
     }
     const pullKey = info.key === null ? this.options.pulls?.keyOfChat(id) : undefined;
     const repo = info.repo ?? pullKey?.slice(0, pullKey.indexOf("#"));

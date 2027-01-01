@@ -104,7 +104,8 @@ export function Pull({
     );
   const followed = detail?.followed ?? known !== undefined;
   const chat = detail?.chat ?? null;
-  const canReview = detail !== null && pull.state === "open" && detail.commit !== reviewed;
+  const commit = detail?.commit ?? null;
+  const canReview = commit !== null && pull.state === "open" && commit !== reviewed;
   const review = () =>
     run(
       "Reading the pull request and preparing the project. The first time, Holt clones it, which can take some minutes.",

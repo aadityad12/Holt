@@ -771,6 +771,9 @@ describe("Scout on a wide screen", () => {
         review: ref,
       }),
     );
+    // The work on one of the owner's would otherwise go on in the chat that reviews it.
+    await screen.findByTestId("chat-view");
+    expect(posts.some(({ url }) => url === "/api/scout/pulls/chats")).toBe(false);
   });
 
   it("looks up what a number is, and asks for the link when it cannot", async () => {
@@ -834,6 +837,36 @@ describe("Scout on a wide screen", () => {
     // It is under review here already, and it is not the owner's to publish.
     expect(screen.queryByRole("button", { name: /^Review/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
+  });
+
+  it("does the work on a pull request in another chat than the one that reviews it", async () => {
+    const own = { title: "Fix #77", message: "Fix it." };
+    more["/api/scout/pulls/acme/widget/77"] = {
+      ...unfollowed(),
+      followed: true,
+      chat: {
+        material: "M",
+        fix: own,
+        reply: { title: "Reply #77", message: "Draft it." },
+        reply_note: "You send it.",
+        checks: [],
+      },
+    };
+    openChat({ review: ref, status: "running" });
+    fireEvent.click(await screen.findByRole("button", { name: "Draft a reply" }));
+    await waitFor(() => expect(screen.getByTestId("chat-view").textContent).toBe("Draft it."));
+    fireEvent.click(screen.getByRole("button", { name: "Work on it" }));
+    expect(await screen.findByRole("heading", { name: "New chat" })).toBeTruthy();
+    expect(await written()).toBe("Fix it.");
+  });
+
+  it("says nothing of new commits when GitHub cannot be read", async () => {
+    more["/api/scout/pulls/acme/widget/77"] = { ...unfollowed(), followed: true, commit: null };
+    openChat({ review: ref });
+    await screen.findByRole("heading", { name: "Load in parts" });
+    expect(await screen.findByText(/^Checked/)).toBeTruthy();
+    expect(screen.queryByText(/new commits/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Review/ })).toBeNull();
   });
 
   it("offers a new review once the pull request has newer code", async () => {

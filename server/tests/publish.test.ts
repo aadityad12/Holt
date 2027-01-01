@@ -593,7 +593,6 @@ describe("a push to an open pull request", () => {
     return {
       asked,
       listed,
-      follows: (key: string) => key === target.key,
       keyOfChat: () => keyOfChat,
       pushTarget: async (...args: unknown[]) => {
         asked.push(args);
@@ -604,18 +603,15 @@ describe("a push to an open pull request", () => {
   };
   const commits = { title: "", body: "" };
 
-  it("publishes nothing from a chat that reviews somebody else's pull request", async () => {
-    const pulls = follower();
-    const review = { key: "octo/widgets#9", head: "d".repeat(40), base: "main" };
-    const theirs = build({ pulls, review });
-    expect(await theirs.service.preview(SESSION)).toMatchObject({ ok: false, status: 409 });
-    expect(await theirs.service.publish(request(commits), context())).toMatchObject({
+  it("publishes nothing from a chat that reviews one", async () => {
+    const review = { key: "octo/widgets#7", head: "d".repeat(40), base: "main" };
+    const { service, calls } = build({ pulls: follower(), review });
+    expect(await service.preview(SESSION)).toMatchObject({ ok: false, status: 409 });
+    expect(await service.publish(request(commits), context())).toMatchObject({
       ok: false,
-      reason: expect.stringContaining("not yours"),
+      reason: expect.stringContaining("reviews a pull request"),
     });
-    expect(theirs.calls).toEqual([]);
-    const mine = build({ pulls, review: { ...review, key: "octo/widgets#7" } });
-    expect(await mine.service.preview(SESSION)).toMatchObject({ ok: true });
+    expect(calls).toEqual([]);
   });
 
   it("asks for no text and no attestation, and names the pull request", async () => {

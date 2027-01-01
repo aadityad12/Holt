@@ -1075,7 +1075,8 @@ export function ChatPage({
               }}
               onQuote={quote}
               onHandoff={(about, handoff) =>
-                canGoOn(session)
+                // A review leaves the code as it is: the work goes to a chat that can publish it.
+                canGoOn(session) && (review === null || handoff.level !== "full")
                   ? quote(handoff.message, handoff)
                   : startHandoff(about, handoff, navigate)
               }
