@@ -16,6 +16,7 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  ACTIVE_SESSION_STATUSES,
   DEFAULT_TASK_KINDS,
   CHAT_MAX_USER_MESSAGE_BYTES,
   SESSION_TITLE_LIMIT,
@@ -119,6 +120,8 @@ export type SessionOutcome =
       error: string;
       /** Set when only this stands in the way: the owner may start anyway. */
       availability?: PickAvailability;
+      /** What takes every place, or the folder: one of these has to stop first. */
+      blockers?: SessionDto[];
     };
 
 /** What the owner is told of work that has gone on unwatched: numbers only. */
@@ -287,7 +290,10 @@ const MAX_LISTED_SESSIONS = 200;
 const MAX_REASON_CHARS = 300;
 /** A chat nobody watches, with nothing to do for this long, gives its memory back. */
 export const CHAT_REST_MS = 10 * 60_000;
-/** A paused one sooner, yet long enough for the broker to list what it left running. */
+/**
+ * A paused one sooner, as one whose place is needed, yet long enough for the broker to list what
+ * it left running.
+ */
 export const PAUSED_REST_MS = 15_000;
 /** Pending first-output timers older than this are dropped without recording into +Inf. */
 export const PENDING_FIRST_OUTPUT_TTL_MS = 120_000;
@@ -534,6 +540,73 @@ export class SessionManager {
     return !this.atCapacity();
   }
 
+  /**
+   * When the folder `dir` or every place is taken, lets the chat there rest that has had nothing
+   * to do for longest. It goes on with its next message. Nothing happens where that could lose
+   * something: see docs/operations.md, "Unattended work".
+   */
+  private async makeRoom(dir?: string): Promise<void> {
+    const { chat, work } = this.options;
+    if (chat === undefined) return;
+    const taken = (): SessionRow[] => {
+      const inFolder = dir === undefined ? [] : this.activeIn(dir);
+      return inFolder.length > 0 || !this.atCapacity() ? inFolder : this.activeIn();
+    };
+    // One that is on its way out leaves its place without another.
+    const leaving = taken().flatMap((row) => this.resting.get(row.id) ?? []);
+    if (leaving.length > 0) await Promise.all(leaving);
+    const [longest] = taken()
+      .filter(
+        (row) =>
+          row.kind === "chat" &&
+          row.status === "running" &&
+          row.parent_id === null &&
+          row.paused_reason === null &&
+          !this.stopping.has(row.id) &&
+          this.viewerCount(row.id) === 0 &&
+          this.activeHelpers(row.id).length === 0 &&
+          work?.list(row.id).length === 0,
+      )
+      .flatMap((row) => {
+        const quietFor = chat.quietFor(row.id);
+        return quietFor === undefined ? [] : { row, quietFor };
+      })
+      .sort((a, b) => b.quietFor - a.quietFor);
+    if (longest !== undefined) await this.rest(longest.row, chat, PAUSED_REST_MS);
+  }
+
+  /** The active sessions, or those of them in one folder. */
+  private activeIn(dir?: string): SessionRow[] {
+    const rows = this.activeRows(...ACTIVE_SESSION_STATUSES);
+    return dir === undefined
+      ? rows
+      : rows.filter((row) => row.dir.toLowerCase() === dir.toLowerCase());
+  }
+
+  /** Refuses what finds no place, and says which sessions take them. */
+  private refuseFull(
+    context: SessionContext,
+    detail?: Parameters<SessionManager["refuse"]>[3],
+  ): SessionOutcome & { ok: false } {
+    return {
+      ...this.refuse(429, this.fullReason(), context, detail),
+      blockers: this.activeIn().map((row) => this.toDto(row)),
+    };
+  }
+
+  /** What takes the places, in numbers: private runs are no sessions and cannot be listed. */
+  private fullReason(): string {
+    const documents = this.options.documentRunCount?.() ?? 0;
+    const arenaRuns = this.options.arenaRunCount?.() ?? 0;
+    const extra: string[] = [];
+    if (documents > 0)
+      extra.push(`${documents} background document run${documents === 1 ? "" : "s"}`);
+    if (arenaRuns > 0) extra.push(`${arenaRuns} Arena run${arenaRuns === 1 ? "" : "s"}`);
+    const running =
+      extra.length === 0 ? "" : ` (${this.activeCount()} in Work, ${extra.join(", ")})`;
+    return `${this.maxSessions} sessions are active already${running}; stop one first`;
+  }
+
   /** Number of viewers currently attached to `id`. */
   viewerCount(id: string): number {
     return this.viewers.get(id)?.size ?? 0;
@@ -583,9 +656,16 @@ export class SessionManager {
     request: StartGeneralChatRequest,
     context: SessionContext,
   ): Promise<SessionOutcome> {
-    const existing = this.generalStarts.get(request.request_id);
-    if (existing !== undefined) return existing;
+    return (
+      this.generalStarts.get(request.request_id) ??
+      this.continueStart(request.request_id, this.beginGeneral(request, context))
+    );
+  }
 
+  private async beginGeneral(
+    request: StartGeneralChatRequest,
+    context: SessionContext,
+  ): Promise<SessionOutcome> {
     const row = this.options.db
       .prepare(`${SELECT_ROW} WHERE s.start_request_id = ?`)
       .get(request.request_id) as SessionRow | undefined;
@@ -630,6 +710,9 @@ export class SessionManager {
     if (row !== undefined && row.pending_message === null) {
       return { ok: true, session: this.toDto(row) };
     }
+    // A folder without a repository holds one chat at a time.
+    const folder = project?.repo === null ? project.dir : undefined;
+    await this.makeRoom(folder);
     const db = this.options.db;
     let reserved: boolean;
     try {
@@ -718,17 +801,19 @@ export class SessionManager {
         .immediate();
     } catch (error) {
       if (error instanceof AttachmentBindingError || error instanceof WorkspaceError) {
-        return this.refuse(error.status, error.message, context);
+        const refused = this.refuse(error.status, error.message, context);
+        const blockers = this.activeIn(folder ?? "").map((active) => this.toDto(active));
+        return blockers.length === 0 ? refused : { ...refused, blockers };
       }
       throw error;
     }
     if (!reserved) {
       return this.atCapacity()
-        ? this.refuse(429, "the session limit has been reached", context)
+        ? this.refuseFull(context)
         : this.refuse(409, "the chat cannot be restarted", context);
     }
 
-    return this.continueStart(request.request_id, this.startReservedGeneral(id, context));
+    return this.startReservedGeneral(id, context);
   }
 
   // --- helpers ---------------------------------------------------------------
@@ -1102,6 +1187,7 @@ export class SessionManager {
     const repo = key.slice(0, key.indexOf("#"));
     const slot = canonicalItemKey(key);
     let detail = { key, mode, provider: provider.name };
+    await this.makeRoom();
     const active = this.activeOn(key, slug);
     if (active !== undefined || this.starting.has(slot)) {
       const held = active === undefined ? "it is starting" : active;
@@ -1111,20 +1197,7 @@ export class SessionManager {
       return this.refuse(409, `${key} is being cleaned up; try again shortly`, context, detail);
     }
     if (this.atCapacity()) {
-      const documents = this.options.documentRunCount?.() ?? 0;
-      const arenaRuns = this.options.arenaRunCount?.() ?? 0;
-      const extra: string[] = [];
-      if (documents > 0)
-        extra.push(`${documents} background document run${documents === 1 ? "" : "s"}`);
-      if (arenaRuns > 0) extra.push(`${arenaRuns} Arena run${arenaRuns === 1 ? "" : "s"}`);
-      const running =
-        extra.length === 0 ? "" : ` (${this.activeCount()} in Work, ${extra.join(", ")})`;
-      return this.refuse(
-        429,
-        `${this.options.config.max_sessions} sessions are active already${running}; stop one first`,
-        context,
-        detail,
-      );
+      return this.refuseFull(context, detail);
     }
 
     const startedAtNs = process.hrtime.bigint();
@@ -1735,6 +1808,10 @@ export class SessionManager {
     // On its way out to free its memory: it is continued once that is done.
     const resting = this.resting.get(id);
     if (resting !== undefined) await resting;
+    const ended = this.row(id);
+    if (ended !== undefined && this.continueProblem(ended) === undefined)
+      await this.makeRoom(ended.dir);
+    // Read after the wait: another tap may have continued it.
     const row = this.row(id);
     if (row === undefined) return { ok: false, status: 404, error: "no such session" };
     const detail = {
@@ -1788,17 +1865,15 @@ export class SessionManager {
       nextChoice = checked.choice;
     }
     if (this.atCapacity()) {
-      return this.refuse(
-        429,
-        `${this.options.config.max_sessions} sessions are active already; stop one first`,
-        context,
-        detail,
-      );
+      return this.refuseFull(context, detail);
     }
-    const busy = "another chat is working in this folder; stop it first";
+    const busy = () => ({
+      ...this.refuse(409, "another chat is open in this folder; stop it first", context, detail),
+      blockers: this.activeIn(row.dir).map((other) => this.toDto(other)),
+    });
     if (row.key !== null && row.repo !== null) {
       const work = { id, key: row.key, repo: row.repo, dir: row.dir };
-      if (!this.options.registry.register(work)) return this.refuse(409, busy, context, detail);
+      if (!this.options.registry.register(work)) return busy();
     }
     try {
       if (nextChoice !== undefined) {
@@ -1822,7 +1897,7 @@ export class SessionManager {
     } catch (error) {
       if (row.key !== null) this.options.registry.release(row.key, id);
       if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE")
-        return this.refuse(409, busy, context, detail);
+        return busy();
       throw error;
     }
     try {
@@ -2049,7 +2124,8 @@ export class SessionManager {
       const working = chat === undefined ? row.status === "running" : chat.working(row.id);
       const left = (this.options.work?.list(row.id).length ?? 0) > 0;
       if (!working && !left) {
-        if (chat !== undefined) await this.rest(row, chat, unattendedMs);
+        const quietMs = row.paused_reason === null ? CHAT_REST_MS : PAUSED_REST_MS;
+        if (chat !== undefined && unattendedMs >= quietMs) await this.rest(row, chat, quietMs);
         continue;
       }
       if (row.paused_reason !== null) continue;
@@ -2099,11 +2175,9 @@ export class SessionManager {
   }
 
   /** Ends the runner of a chat with nothing to do. The next message starts it again. */
-  private async rest(row: SessionRow, chat: ChatBackend, unattendedMs: number): Promise<void> {
+  private async rest(row: SessionRow, chat: ChatBackend, quietMs: number): Promise<void> {
     // A command the chat left running would end with it, so it must be known that there is none.
     if (this.options.work?.current() !== true) return;
-    const quietMs = row.paused_reason === null ? CHAT_REST_MS : PAUSED_REST_MS;
-    if (unattendedMs < quietMs) return;
     // From here to the line that marks it, nothing else runs: no viewer and no message can come
     // between the look and the end.
     const ending = chat.rest(row.id, quietMs);
@@ -2617,6 +2691,7 @@ export class SessionManager {
       experiment,
       tmux_name: row.tmux_name,
       status: row.status,
+      ...(row.kind === "chat" ? { agent_state: this.options.chat?.agentState(row.id) } : {}),
       started_at: row.started_at,
       agent_started_at: row.agent_started_at,
       ended_at: row.ended_at,

@@ -841,6 +841,99 @@ describe("a chat with nothing to do", () => {
   });
 });
 
+describe("a place that is needed", () => {
+  const start = (s: Setup, key: string) =>
+    s.chats.start({ key, provider: "claude", kind: "chat" }, OWNER);
+
+  /** Every place is taken by a chat nobody watches; each had its last turn a minute after the other. */
+  async function full(s: Setup): Promise<string[]> {
+    const ids: string[] = [];
+    for (const key of ["a/a#1", "b/b#1", "c/c#1", "d/d#1"]) s.addItem(key, { mode: "draft" });
+    for (const key of ["a/a#1", "b/b#1", "c/c#1"]) {
+      const started = await start(s, key);
+      if (!started.ok) throw new Error(started.error);
+      ids.push(started.session.id);
+    }
+    // The first one answered last: it has been idle for the shortest time.
+    for (const at of [1, 2, 0]) {
+      s.launcher.processes[at]!.say({ type: "status", state: "working" });
+      s.launcher.processes[at]!.say(RESULT);
+      s.launcher.processes[at]!.say({ type: "status", state: "idle" });
+      await s.pass(MINUTE);
+    }
+    return ids;
+  }
+  const states = (s: Setup, ids: string[]) => ids.map((id) => s.chats.get(id)?.status);
+
+  it("is given up by the chat that has been idle longest, which can go on later", async () => {
+    await withUnattended(async (s) => {
+      const ids = await full(s);
+      expect(await start(s, "d/d#1")).toMatchObject({ ok: true });
+      expect(states(s, ids)).toEqual(["running", "ended", "running"]);
+      expect(s.chats.get(ids[1]!)).toMatchObject({ end_reason: "idle", can_continue: true });
+      // Continue finds a place the same way: the next one rests.
+      expect(await s.chats.continueChat(ids[1]!, OWNER)).toMatchObject({ ok: true });
+      expect(states(s, ids)).toEqual(["running", "running", "ended"]);
+    });
+  });
+
+  it("is not taken from a chat where that could lose something, and the refusal names them", async () => {
+    await withUnattended(async (s) => {
+      const ids = await full(s);
+      const [working, asking, watched] = [0, 1, 2];
+      s.launcher.processes[working]!.say({ type: "status", state: "working" });
+      s.launcher.processes[asking]!.say(use("t1"));
+      s.launcher.processes[asking]!.say(ask("r1"));
+      s.launcher.processes[asking]!.say({ type: "status", state: "waiting" });
+      const leave = await s.watch(ids[watched]!);
+      const refused = await start(s, "d/d#1");
+      expect(refused).toMatchObject({ ok: false, status: 429 });
+      const blockers = refused.ok ? [] : refused.blockers!;
+      expect(new Map(blockers.map((one) => [one.id, one.agent_state]))).toEqual(
+        new Map([
+          [ids[working], "working"],
+          [ids[asking], "waiting"],
+          [ids[watched], "idle"],
+        ]),
+      );
+      expect(states(s, ids)).toEqual(["running", "running", "running"]);
+
+      leave();
+      await s.send(ids[watched]!, "one");
+      await s.send(ids[watched]!, "two");
+      s.launcher.processes[watched]!.say({ type: "status", state: "idle" });
+      expect(await start(s, "d/d#1")).toMatchObject({ ok: false, status: 429 });
+      expect(states(s, ids)).toEqual(["running", "running", "running"]);
+    });
+  });
+
+  it.each([
+    ["a command still runs", (s: Setup) => void (s.work.items = [BUILD])],
+    ["Holt cannot tell what still runs", (s: Setup) => void (s.work.known = false)],
+    [
+      "a turn has only just ended",
+      (s: Setup) => {
+        for (const process of s.launcher.processes) {
+          process.say({ type: "status", state: "working" });
+          process.say({ type: "status", state: "idle" });
+        }
+      },
+    ],
+    [
+      "the work is paused",
+      (s: Setup) =>
+        void s.h.db.prepare("UPDATE agent_sessions SET paused_reason = 'time', paused_at = ''").run(),
+    ],
+  ])("is not taken while %s", async (_why, occupy) => {
+    await withUnattended(async (s) => {
+      const ids = await full(s);
+      occupy(s);
+      expect(await start(s, "d/d#1")).toMatchObject({ ok: false, status: 429 });
+      expect(states(s, ids)).toEqual(["running", "running", "running"]);
+    });
+  });
+});
+
 describe("a restart of Holt", () => {
   it("pauses a chat it cut in a turn, runs nothing, and goes on with Continue", async () => {
     await withUnattended(async (s) => {

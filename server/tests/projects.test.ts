@@ -44,7 +44,7 @@ function opening(extra: Partial<StartGeneralChatRequest> = {}): StartGeneralChat
 }
 
 /** A session manager with chats, on the database of `s`: as Holt is after a start. */
-function boot(s: SessionSetup) {
+function boot(s: SessionSetup, options: Parameters<SessionSetup["restart"]>[0] = {}) {
   const configured = loadProviders(PROVIDERS);
   const models = new ChatModelRegistry(s.h.db, configured);
   const launcher = new FakeChatLauncher();
@@ -61,7 +61,12 @@ function boot(s: SessionSetup) {
     },
     models,
   });
-  const manager: SessionManager = s.restart({ chat, chatModels: models, providers: configured });
+  const manager: SessionManager = s.restart({
+    chat,
+    chatModels: models,
+    providers: configured,
+    ...options,
+  });
   const projects = new ProjectService({
     db: s.h.db,
     workspaces: s.workspaces,
@@ -268,6 +273,51 @@ describe("a chat in a project", () => {
         await vi.waitFor(() => expect(process.sent("user_message")).toHaveLength(1));
       }
       again.chat.closeAll();
+    });
+  });
+
+  it("lets an idle chat rest for the next one in a folder without a repository", async () => {
+    await withSessions(async (s) => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const b = boot(s, {
+        work: {
+          list: () => [],
+          visible: () => [],
+          current: () => true,
+          stop: async () => ({ ok: true, result: "gone" }),
+        },
+      });
+      const made = await b.projects.create({ name: "Pantry" }, OWNER);
+      if (!made.ok) throw new Error(made.error);
+      const project_id = made.project.id;
+      const first = await b.start(opening({ project_id }));
+      expect(first.agent_state).toBe("working");
+      // Working: refused, with the chat that is in the way, and nothing is stopped.
+      now += 60_000;
+      const refused = await b.manager.startGeneral(opening({ project_id }), OWNER);
+      expect(refused).toMatchObject({ ok: false, status: 409, blockers: [{ id: first.id }] });
+      b.launcher.last.say({ type: "result", duration: 1, turns: 1 });
+      b.launcher.last.say({ type: "status", state: "idle" });
+      now += 60_000;
+      const request = opening({ project_id });
+      const [second, again] = await Promise.all([b.start(request), b.start(request)]);
+      expect(again.id).toBe(second.id);
+      expect(b.manager.get(first.id)).toMatchObject({ status: "ended", end_reason: "idle" });
+      expect(b.manager.get(first.id)).not.toHaveProperty("agent_state", "idle");
+      // The first one wants the folder back while the second works.
+      expect(await b.manager.continueChat(first.id, OWNER)).toMatchObject({
+        ok: false,
+        status: 409,
+        blockers: [{ id: second.id }],
+      });
+      b.launcher.last.say({ type: "result", duration: 1, turns: 1 });
+      b.launcher.last.say({ type: "status", state: "idle" });
+      now += 60_000;
+      const both = [1, 2].map(() => b.manager.continueChat(first.id, OWNER));
+      for (const outcome of await Promise.all(both)) expect(outcome).toMatchObject({ ok: true });
+      expect(b.manager.get(second.id)).toMatchObject({ status: "ended", end_reason: "idle" });
+      expect(b.launcher.processes).toHaveLength(3);
     });
   });
 

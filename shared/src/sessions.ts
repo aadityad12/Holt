@@ -209,6 +209,10 @@ export const chatWorkSchema = z.object({
   checked: z.boolean(),
 });
 
+/** What the agent of a running chat does now. `waiting`: for the owner's answer to a request. */
+export const agentStateSchema = z.enum(["starting", "idle", "working", "waiting"]);
+export type AgentState = z.infer<typeof agentStateSchema>;
+
 export const sessionSchema = z.object({
   id: z.string(),
   key: z.string().nullable(),
@@ -237,6 +241,8 @@ export const sessionSchema = z.object({
   experiment: sessionExperimentSchema.nullable().optional(),
   tmux_name: z.string(),
   status: sessionStatusSchema,
+  /** Absent while no agent of a chat runs, for a terminal session or an older server. */
+  agent_state: agentStateSchema.optional(),
   started_at: z.string(),
   agent_started_at: z.string().nullable(),
   ended_at: z.string().nullable(),
@@ -341,7 +347,11 @@ export const cleanupResponseSchema = z.object({
   history: historyEntrySchema,
 });
 
-export const sessionErrorSchema = z.object({ error: z.string() });
+export const sessionErrorSchema = z.object({
+  error: z.string(),
+  /** The sessions that take every place, or the folder: one has to stop first. */
+  blockers: z.array(sessionSchema).optional(),
+});
 
 export type StartSessionRequest = z.infer<typeof startSessionRequestSchema>;
 export type SessionDto = z.infer<typeof sessionSchema>;

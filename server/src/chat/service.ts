@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+  agentStateSchema,
   CHAT_MAX_QUEUED_MESSAGES,
   CHAT_MAX_USER_MESSAGE_BYTES,
   CHAT_PERMISSION_NAMES,
@@ -21,6 +22,7 @@ import {
   TERMINAL_CLOSE_SESSION_ENDED,
   TERMINAL_CLOSE_SHUTDOWN,
   TERMINAL_CLOSE_TOO_SLOW,
+  type AgentState,
   type ChatClientMessage,
   type ChatEffort,
   type ChatEvent,
@@ -493,6 +495,13 @@ export class ChatService implements ChatBackend {
 
   // --- pausing, and resting while there is nothing to do ----------------------
 
+  agentState(id: string): AgentState | undefined {
+    const live = this.live.get(id);
+    return live === undefined || live.dead
+      ? undefined
+      : agentStateSchema.safeParse(live.state).data;
+  }
+
   working(id: string): boolean {
     const live = this.live.get(id);
     return live !== undefined && !live.dead && !live.paused && this.occupied(live);
@@ -555,7 +564,7 @@ export class ChatService implements ChatBackend {
     this.options.onPause?.(live.id, null);
   }
 
-  rest(id: string, quietMs: number): Promise<void> | undefined {
+  quietFor(id: string): number | undefined {
     const live = this.live.get(id);
     if (live === undefined || live.dead || live.stopping || live.sinks.size > 0) return undefined;
     const quietFor = this.clock() - live.quietSince;
@@ -564,8 +573,14 @@ export class ChatService implements ChatBackend {
       ? // The queue waits for the owner, and a turn that does not end is not waited for.
         live.incoming === 0 && (!live.working || quietFor >= PAUSE_SETTLE_MS)
       : !this.occupied(live);
-    if (!nothingToDo || asking === true || quietFor < quietMs) return undefined;
-    return this.end(live);
+    return nothingToDo && asking !== true ? quietFor : undefined;
+  }
+
+  rest(id: string, quietMs: number): Promise<void> | undefined {
+    const quietFor = this.quietFor(id);
+    return quietFor === undefined || quietFor < quietMs
+      ? undefined
+      : this.end(this.live.get(id)!);
   }
 
   /** Whether a turn has begun that did not come to its end. A restart of Holt reads it. */
