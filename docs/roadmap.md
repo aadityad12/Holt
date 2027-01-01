@@ -13,7 +13,9 @@
 - [ ] Guide the owner through [pairing a phone](getting-started.md#4-pick-it-up-on-another-device) and reopening the same task.
 - [ ] Explain what failed and how to resume safely after an interrupted setup.
 
-The setup scripts and screens for these steps are built and tested with stand-ins, but are not in a release yet (0.2.3 does not have them). Nothing is checked off until it has been verified on real hardware as below.
+The setup scripts and screens for these steps are built, but are not in a release yet (0.2.3 does not have them). Nothing is checked off until someone new has done it as below.
+
+Rehearsed on clean virtual machines, with a stand-in for Tailscale: a guided install on Ubuntu 24.04 over SSH, stopping it at the Tailscale sign-in and going on, the firewall trial with its automatic undo, every boundary check, pairing a browser and then a phone from that browser, a test alert, and an upgrade from 0.2.3. Still to do: the same with a real Tailscale account, a provider sign-in with the read-only task, and a real phone.
 
 **How we'll verify it** — Ask someone new to start on a clean, supported Ubuntu host using only the public instructions. Watch where they get stuck, including how they recover from a missed prerequisite. Check off each step once verified.
 
