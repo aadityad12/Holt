@@ -20,6 +20,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
+import { ProjectNotes } from "../context/ProjectNotes.js";
 import { useProjects } from "../use-projects.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
@@ -411,6 +412,8 @@ export function ProjectPage({
             </p>
           ) : null}
         </section>
+
+        <ProjectNotes projectId={project.id} onUnauthorized={onUnauthorized} />
 
         {project.repo === null || (copies !== null && copies.length === 0) ? null : (
           <section className="feed-section" aria-labelledby="project-copies">

@@ -5,6 +5,9 @@
 name = "tilecraft"
 repo = "lumenfield/tilecraft"
 created = "6d 5h"
+notes = """
+Tile keys are z/x/y everywhere, never x/y/z.
+The cache may hold 512 MB at most: the server it runs on is small."""
 
 [[project]]
 name = "ferry"

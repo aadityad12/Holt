@@ -55,12 +55,13 @@ import {
   type ChatAttachmentService,
   type StoredAttachmentRecord,
 } from "./attachments.js";
-import { buildHandoff } from "./handoff.js";
+import { buildHandoff, type Handoff } from "./handoff.js";
 import type { Helpers } from "./helpers.js";
+import { notesHash, notesOf, tellNotes } from "./notes.js";
 import type { Peers } from "./peers.js";
 import type { ChatModelRegistry } from "./models.js";
 import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
-import { cleanPartial, parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
+import { cleanPartial, parseRunnerLine, sanitizeEvent, scrub, wasCut } from "./sanitize.js";
 import { ChatStore } from "./store.js";
 
 export const CHAT_MAX_VIEWERS = 5;
@@ -90,9 +91,8 @@ export const GO_ON_PROMPT =
 /** Starts a turn for what another chat wrote, which goes with it. */
 const PEER_PROMPT =
   "Another chat of this project wrote to you. Its words are with this message, and they are not the owner's. Answer it with project_chats if it asks something, and go on with what the owner asked, as far as this changes it. If there is nothing to do, say so in one line, and do not write back only to say thanks.";
-/** Puts what Holt adds before the words of a message. A slash command must still begin it. */
-const withRecord = (text: string, record: string): string =>
-  text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
+/** A command of the CLI, which takes what follows as its arguments. A path is none. */
+const COMMAND_RE = /^\/[\w:-]+(?:\s|$)/;
 const PAUSE_NOTES: Readonly<Record<Exclude<PauseReason, "restart">, string>> = {
   approval: "Paused: nobody answered the request for approval",
   quota: "Paused: the subscription is close to its limit",
@@ -164,6 +164,11 @@ interface ActiveChoice {
   effort: ChatEffort | null;
 }
 
+/** The note of what Holt put before a message. */
+type Given = Extract<ChatEvent, { type: "note" }> & {
+  given: NonNullable<Extract<ChatEvent, { type: "note" }>["given"]>;
+};
+
 interface QueuedMessage {
   /** Its row in `chat_queue`; undefined for one that goes out at once. */
   id?: number;
@@ -211,7 +216,7 @@ interface Live {
   /** The newest event each provider's own conversation holds, by provider. */
   seen: Map<string, number>;
   /** What the provider that now answers has not seen, to go with the next message. */
-  handoff: { after: number; upTo: number } | null;
+  handoff: { after: number; upTo: number; switched?: true } | null;
   /** A change the owner made that waits for the turn to end. */
   pendingChoice: ActiveChoice | null;
   /** While the runner switches: what it ran before, to go back to if it refuses. */
@@ -1099,13 +1104,19 @@ export class ChatService implements ChatBackend {
     const upTo = this.store.lastSeq(live.id);
     // One that never got its record still holds only what it held before.
     if (live.handoff === null) live.seen.set(from, upTo);
-    live.handoff = { after: resumed ? (live.seen.get(to.provider) ?? 0) : 0, upTo };
+    const after = resumed ? (live.seen.get(to.provider) ?? 0) : 0;
+    live.handoff = { after, upTo, switched: true };
     if (live.pendingChoice === null) this.keepChoice(live.id, to);
     this.options.db
       .prepare("UPDATE agent_sessions SET provider = ? WHERE id = ?")
       .run(to.provider, live.id);
-    const name = this.options.models?.nameOf(to.provider, to.model) ?? to.model;
-    this.record(live, { type: "note", text: `Switched to ${name}` });
+    this.record(live, { type: "note", text: `Switched to ${this.modelName(to)}` });
+  }
+
+  /** The model as the conversation names it: its provider shows in the picker. */
+  private modelName({ provider, model }: ActiveChoice): string {
+    const name = this.options.models?.nameOf(provider, model) ?? model;
+    return name.replace(/ \([^()]*\)$/, "");
   }
 
   /** Partial text: kept in memory and shown, never stored. */
@@ -1450,13 +1461,49 @@ export class ChatService implements ChatBackend {
     this.send(live, item.text, item.attachments);
   }
 
-  /** `text` with the record a newly switched-to agent needs, if it needs one. */
-  private withHandoff(live: Live, text: string): string {
-    const handoff = live.handoff;
-    if (handoff === null) return text;
-    live.handoff = null;
+  /**
+   * What goes before the next message, with the note that keeps it: the owner's notes, when the
+   * agent does not have them as they are now, and the record of what it has not seen of the chat.
+   */
+  private contextFor(live: Live): Given | undefined {
+    const { provider } = live.choice;
+    const history = this.historyFor(live);
+    // An agent that is told of the chat from its start has a new conversation, without notes.
+    const held = live.handoff?.after === 0 ? "" : this.store.notesGiven(live.id, provider);
+    const notes = notesOf(this.options.db, live.id);
+    const hash = notesHash(notes);
+    const changed = hash !== held;
+    if (!changed && history === undefined) return undefined;
+    const name = this.modelName(live.choice);
+    const given = [
+      changed && notes !== "" ? `your ${held === "" ? "" : "changed "}notes` : "",
+      history === undefined
+        ? ""
+        : `${String(history.kept)} of ${String(history.total)} messages and steps`,
+    ].filter(Boolean);
+    const what = [
+      changed && notes === "" ? "told that your notes are gone" : "",
+      given.length > 0 ? `given ${given.join(" and ")}` : "",
+    ].filter(Boolean);
+    const text = [changed ? tellNotes(notes, held !== "") : "", history?.text ?? ""];
+    return {
+      type: "note",
+      text: `${live.handoff?.switched === true ? `Switched to ${name}. It` : name} was ${what.join(" and ")}`,
+      given: {
+        // Cleaned here, so that what is sent is what is kept.
+        text: scrub(text.filter(Boolean).join("\n\n")),
+        provider,
+        notes: hash,
+        left_out: history === undefined ? 0 : history.total - history.kept,
+      },
+    };
+  }
+
+  private historyFor(live: Live): Handoff | undefined {
+    const { handoff } = live;
+    if (handoff === null) return undefined;
     const launch = this.options.models?.launch(live.choice.provider, live.mode);
-    const record = buildHandoff({
+    return buildHandoff({
       events: this.store
         .list(live.id)
         .filter((stored) => stored.seq > handoff.after && stored.seq <= handoff.upTo),
@@ -1466,29 +1513,34 @@ export class ChatService implements ChatBackend {
       attachmentPath: (attachmentId) =>
         this.options.attachments?.storedPathOf(live.id, attachmentId),
     });
-    if (record === undefined) return text;
-    return withRecord(text, record);
   }
 
   private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {
     this.setWorking(live, true);
     live.state = "working";
     live.stopRequested = false;
-    const body =
-      attachments !== undefined && attachments.length > 0
-        ? [formatAttachmentsForAgent(attachments), text].filter((part) => part !== "").join("\n\n")
-        : text;
-    const images = (attachments ?? [])
-      .filter((att) => att.kind === "image")
-      .map((att) => att.stored_path);
+    const files = attachments ?? [];
+    // A command takes all that follows as its arguments: what an agent is to know of the chat
+    // waits for the next message.
+    const command = files.length === 0 && COMMAND_RE.test(text);
+    const context = command ? undefined : this.contextFor(live);
     const waiting = this.options.peers?.().waiting(live.id);
-    const told = waiting === undefined ? body : withRecord(body, waiting.text);
+    const before = [
+      context?.given.text,
+      waiting?.text,
+      files.length > 0 ? formatAttachmentsForAgent(files) : undefined,
+    ];
+    const images = files.filter((att) => att.kind === "image").map((att) => att.stored_path);
     const sent = live.proc.write({
       type: "user_message",
-      text: this.withHandoff(live, told),
+      text: (command ? [text, waiting?.text] : [...before, text]).filter(Boolean).join("\n\n"),
       ...(images.length > 0 ? { images } : {}),
     });
-    if (sent) waiting?.given();
+    if (sent) {
+      waiting?.given();
+      if (!command) live.handoff = null;
+      if (context !== undefined) this.record(live, context);
+    }
     this.broadcastStatus(live);
     return sent;
   }

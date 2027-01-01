@@ -116,20 +116,24 @@ function matches(words: readonly string[], text: string): boolean {
   return words.some((word) => lower.includes(word.toLowerCase()));
 }
 
+/** What the visitor wrote, without the notes and the history Holt put before it. */
+const ownWords = (text: string): string => text.split(/\[End of the (?:notes|record)\.\]/).at(-1)!;
+
 function scriptBook(seed: Seed): ScriptBook {
   const live = seed.chats.filter((chat) => chat.state === "live");
   const fallback = seed.replies.find((reply) => reply.match.length === 0) ?? seed.replies[0]!;
   return {
     document: (request) => documentAnswer(seed, request),
-    // A pick's chat opens with the provider's prompt, which names the pick.
+    // A pick's chat opens with the provider's prompt, which names the pick. Notes may come before.
     opening: (text) =>
       live.find((chat) =>
-        chat.pick === undefined ? chat.turns[0]!.user === text : text.includes(chat.pick),
+        chat.pick === undefined ? text.endsWith(chat.turns[0]!.user) : text.includes(chat.pick),
       )?.turns[0]!.steps as ScriptStep[] | undefined,
     reply: (text) =>
       (
-        seed.replies.find((reply) => reply.match.length > 0 && matches(reply.match, text)) ??
-        fallback
+        seed.replies.find(
+          (reply) => reply.match.length > 0 && matches(reply.match, ownWords(text)),
+        ) ?? fallback
       ).steps as ScriptStep[],
   };
 }
@@ -392,6 +396,19 @@ export async function seedAfterStart({
       clock.iso(project.created),
       made.project.id,
     );
+  }
+
+  // Before the chats start, so that those going on now were given them.
+  const notes: [string, string | undefined][] = [
+    ["about", seed.notes.about],
+    ["work", seed.notes.work],
+    ...seed.projects.map((project): [string, string | undefined] => [
+      `project/${projectIds.get(project.name)!}`,
+      project.notes,
+    ]),
+  ];
+  for (const [scope, text] of notes) {
+    if (text !== undefined) await api("PUT", "/api/context", { scope, text, rev: 0 });
   }
 
   for (const chat of seed.chats) {

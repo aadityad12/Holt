@@ -340,3 +340,4 @@ export * from "./latex.js";
 
 export * from "./changes.js";
 export * from "./files.js";
+export * from "./context.js";

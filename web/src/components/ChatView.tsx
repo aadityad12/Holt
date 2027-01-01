@@ -58,6 +58,7 @@ import {
 } from "./AttachmentComposer.js";
 import { DiffView } from "./DiffView.js";
 import { Blockers, blockersOf } from "./Blockers.js";
+import { GivenNote, isGivenNote, saysMore } from "./GivenNote.js";
 import { HelperRow, isHelperNote } from "./HelperRow.js";
 import { isPeerNote, PeerMessage } from "./PeerMessage.js";
 import {
@@ -69,6 +70,7 @@ import {
   SendIcon,
   StopIcon,
 } from "./icons.js";
+import { NotesProject, OwnMessageActions } from "../context/SaveToNotes.js";
 import { formatEffortLabel, formatModelLabel, ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { parseWorkEndedNote, RunningWorkStrip } from "./RunningWork.js";
@@ -106,7 +108,7 @@ export interface ChatViewProps {
   /** What the chat is about and its rules, which say what permission it may have. */
   session?:
     | (Pick<SessionDto, "key" | "mode" | "permission" | "can_continue" | "work" | "paused"> &
-        Partial<Pick<SessionDto, "end_reason">>)
+        Partial<Pick<SessionDto, "end_reason" | "project">>)
     | null;
   /** Called when the owner stops a running command from the strip above the composer. */
   onWorkStopped?: (session: SessionDto) => void;
@@ -229,7 +231,12 @@ export function toItems(events: readonly StoredChatEvent[]): Item[] {
         items.push(item);
       }
     } else if (event.type !== "status") {
-      items.push({ kind: "event", stored });
+      const item: EventItem = { kind: "event", stored };
+      // The line of a switch, over the message that followed it, says what was given too.
+      const before = isGivenNote(event) ? items.at(-2) : undefined;
+      if (isGivenNote(event) && before?.kind === "event" && saysMore(event, before.stored.event))
+        items.splice(-2, 1, item);
+      else items.push(item);
     }
   }
   return items;
@@ -479,6 +486,7 @@ const EventRow = memo(function EventRow({
   switch (event.type) {
     case "note": {
       if (isPeerNote(event)) return <PeerMessage note={event} />;
+      if (isGivenNote(event)) return <GivenNote note={event} />;
       const workEnded = parseWorkEndedNote(event.text);
       return (
         <div className="chat-note" role="note">
@@ -501,6 +509,11 @@ const EventRow = memo(function EventRow({
             <MessageAttachments attachments={event.attachments} />
             {event.text !== "" ? <div className="chat-bubble-text">{event.text}</div> : null}
           </div>
+          {event.text === "" ? null : (
+            <OwnMessageActions text={event.text}>
+              <CopyMessageButton text={event.text} />
+            </OwnMessageActions>
+          )}
         </div>
       );
     case "assistant_text":
@@ -1182,7 +1195,9 @@ export function ChatView({
               ) : null}
             </div>
           ) : null}
-          <ChatHistoryList blocks={blocks} approvals={approvalProps} providers={providers} />
+          <NotesProject value={session?.project ?? null}>
+            <ChatHistoryList blocks={blocks} approvals={approvalProps} providers={providers} />
+          </NotesProject>
           {streaming === null ? null : <StreamingMessage text={streaming.text} />}
           {working && connected ? (
             <p className="chat-working" role="status">

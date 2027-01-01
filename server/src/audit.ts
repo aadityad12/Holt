@@ -125,6 +125,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "project.remove": ["project_id", "deleted_files", "confirmed"],
   "project.copy_delete": ["project_id", "copy_id", "confirmed"],
   "project.refused": ["project_id", "copy_id", "status"],
+  // Which of the owner's notes and how long it is, never what it says.
+  "context.save": ["scope", "bytes", "status"],
   "session.rename": ["session_id"],
   // Sizes and choices only, never the text of an item.
   "inbox.create": ["text_bytes", "note_bytes", "has_url"],

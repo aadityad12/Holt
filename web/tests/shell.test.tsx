@@ -223,6 +223,7 @@ describe("ChatSidebar", () => {
     expect(screen.getByRole("link", { current: "page" })).toBe(link("Review release,Working"));
     expect(link("New chat").getAttribute("href")).toBe("/new");
     expect(link("All work & projects").getAttribute("href")).toBe("/work");
+    expect(link("Context").getAttribute("href")).toBe("/context");
   });
 
   it("matches all title words and restores chats on Escape or Clear", () => {
@@ -379,6 +380,8 @@ describe("CommandPalette", () => {
     expect(selected()).toBe(option("New chat", "Chat"));
     press("ArrowDown");
     expect(selected()).toBe(option("All work & projects", "Chat"));
+    press("ArrowDown");
+    expect(selected()).toBe(option("Context", "Chat"));
     filter("system");
     expect(selected()).toBe(option("Cost", "System"));
     press("ArrowDown");
@@ -467,6 +470,7 @@ describe("MobileBar", () => {
     expect(sheet.getByRole("link", { name: "All work & projects" }).getAttribute("href")).toBe(
       "/work",
     );
+    expect(sheet.getByRole("link", { name: "Context" }).getAttribute("href")).toBe("/context");
     expect(sheet.getAllByRole("listitem")).toHaveLength(3);
     fireEvent.click(chat());
     expect(chat().ariaExpanded).toBe("false");

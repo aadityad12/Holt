@@ -183,6 +183,21 @@ export const chatEventSchema = z.discriminatedUnion("type", [
     outcome: z.enum(["done", "failed", "stopped"]).optional(),
     /** `text` was written by the agent of one chat to that of another, whose title this is. */
     message: z.strictObject({ direction: z.enum(["in", "out"]), title: z.string() }).optional(),
+    /**
+     * What Holt put before a message of the owner's for the agent. Nobody in the chat said it: it
+     * is there for the owner to read, and no handoff or other chat is given it.
+     */
+    given: z
+      .strictObject({
+        /** Exactly as it was sent. */
+        text: z.string(),
+        provider: z.string().max(40),
+        /** Which state of the owner's notes its conversation holds since: a hash, "" for none. */
+        notes: z.string().max(64),
+        /** Messages and steps of the chat that did not fit in it. */
+        left_out: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;

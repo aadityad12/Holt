@@ -44,7 +44,7 @@ function Claims({ version, part }: { version: ApplierVersion; part: ApplierPart 
   return (
     <section className="applier-verdict" data-verdict="unclear" aria-labelledby="claims">
       <h3 id="claims">Check these before you send it</h3>
-      <p>About me does not mention them, so they may not be true of you.</p>
+      <p>Experience does not mention them, so they may not be true of you.</p>
       <ul>
         {flags.map((flag, index) => (
           <li key={index}>
@@ -240,7 +240,9 @@ export function DocumentsPanel({
     return (
       <div className="applier-empty">
         <h3>No documents yet</h3>
-        <p>Prepare writes a resume and a cover letter for this role from About me.</p>
+        <p>
+          Prepare writes a resume and a cover letter for this role from Experience in My profile.
+        </p>
       </div>
     );
   }

@@ -411,7 +411,7 @@ function PrepareAll({
 function ProfileGap({ profile }: { profile: ApplierIndex["profile"] }) {
   let text: string | undefined;
   if (!profile.about) {
-    text = "Prepare writes only from your own facts, and About me is still empty.";
+    text = "Prepare writes only from your own facts, and Experience is still empty.";
   } else if (!profile.work_authorization || !profile.degree) {
     const missing = [
       ...(profile.work_authorization ? [] : ["work authorization"]),

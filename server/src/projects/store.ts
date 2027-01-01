@@ -91,10 +91,14 @@ export class ProjectStore {
       .get(name, id) as ProjectRow | undefined;
   }
 
+  /** Its notes go with it: added again, it starts without them. */
   remove(id: string): void {
-    this.db
-      .prepare("UPDATE projects SET removed_at = ? WHERE id = ? AND removed_at IS NULL")
-      .run(this.at(), id);
+    this.db.transaction(() => {
+      this.db
+        .prepare("UPDATE projects SET removed_at = ? WHERE id = ? AND removed_at IS NULL")
+        .run(this.at(), id);
+      this.db.prepare("DELETE FROM context_notes WHERE scope = ?").run(`project/${id}`);
+    })();
   }
 
   copies(projectId: string): CopyRow[] {

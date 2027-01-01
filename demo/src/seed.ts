@@ -113,6 +113,7 @@ const holtFile = z.strictObject({
   }),
   scout: z.strictObject({ data_repo: z.string(), data_branch: z.string(), tool_repo: z.string() }),
   providers: z.record(z.string(), z.record(z.string(), z.unknown())),
+  notes: z.strictObject({ about: z.string(), work: z.string() }),
 });
 
 const projectsFile = z.strictObject({
@@ -121,6 +122,7 @@ const projectsFile = z.strictObject({
       name: z.string(),
       repo: z.string().optional(),
       created: when,
+      notes: z.string().optional(),
     }),
   ),
 });
@@ -420,6 +422,7 @@ export interface Seed {
   owner: z.infer<typeof holtFile>["owner"];
   scout: { config: z.infer<typeof holtFile>["scout"] };
   providers: Record<string, Record<string, unknown>>;
+  notes: z.infer<typeof holtFile>["notes"];
   projects: z.infer<typeof projectsFile>["project"];
   files: z.infer<typeof filesFile>["file"];
   chats: SeedChat[];
@@ -464,6 +467,7 @@ export function loadSeed(dir: string = SEED_DIR): Seed {
     owner: holt.owner,
     scout: { config: holt.scout },
     providers: holt.providers,
+    notes: holt.notes,
     projects: read(dir, "projects.toml", projectsFile).project,
     files: read(dir, "files.toml", filesFile).file,
     chats: chats.chat,

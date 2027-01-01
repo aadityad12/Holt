@@ -735,6 +735,7 @@ export class SessionManager {
       return this.refuse(503, "attachments are not available", context);
     }
     const id = row?.id ?? this.newId();
+    const useNotes = request.use_notes === false ? 0 : 1;
     if (row !== undefined && row.pending_message === null) {
       return { ok: true, session: this.toDto(row) };
     }
@@ -770,7 +771,7 @@ export class SessionManager {
               db
                 .prepare(
                   "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
-                    "provider = ?, model = ?, effort = ?, mode = ?, permission = ?, dir = ? " +
+                    "provider = ?, model = ?, effort = ?, mode = ?, permission = ?, use_notes = ?, dir = ? " +
                     "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
                     "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
                 )
@@ -780,6 +781,7 @@ export class SessionManager {
                   resolved.choice.effort,
                   mode,
                   permission,
+                  useNotes,
                   dir,
                   id,
                   id,
@@ -790,8 +792,8 @@ export class SessionManager {
           const at = new Date(this.now()).toISOString();
           db.prepare(
             "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
-              "provider, model, effort, permission, tmux_name, status, dir, started_at, started_by, project_id, review) " +
-              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?)",
+              "provider, model, effort, permission, use_notes, tmux_name, status, dir, started_at, started_by, project_id, review) " +
+              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?)",
           ).run(
             id,
             storedTitle(line.replace(/^> /, "")),
@@ -802,6 +804,7 @@ export class SessionManager {
             resolved.choice.model,
             resolved.choice.effort,
             permission,
+            useNotes,
             id,
             dir,
             at,

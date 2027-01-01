@@ -1,0 +1,58 @@
+/* What Holt gave the agent. Uses only the tokens in styles/tokens.css. */
+
+.given-note {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.given-note > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 1.5rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.given-note > summary::-webkit-details-marker {
+  display: none;
+}
+
+.given-note > summary::before,
+.given-note > summary::after {
+  flex: 1 1 1rem;
+  height: 1px;
+  background: var(--line);
+  content: "";
+}
+
+.given-note > summary > span {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
+.given-note > summary:hover {
+  color: var(--ink);
+}
+
+.given-note svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+  margin-left: 0.25rem;
+}
+
+.given-note[open] svg {
+  rotate: 90deg;
+}
+
+.given-note > p {
+  margin: 0.25rem 0 0.5rem;
+}
+
+@media (pointer: coarse) {
+  .given-note > summary {
+    min-height: 2.75rem;
+  }
+}

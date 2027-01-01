@@ -68,6 +68,18 @@ export class ChatStore {
     return row.seq;
   }
 
+  /** The state of the owner's notes a provider was last told of in a session; "" for none. */
+  notesGiven(sessionId: string, provider: string): string {
+    const row = this.db
+      .prepare(
+        "SELECT json_extract(payload, '$.given.notes') AS notes FROM chat_events " +
+          "WHERE session_id = ? AND type = 'note' " +
+          "AND json_extract(payload, '$.given.provider') = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .get(sessionId, provider) as { notes: string } | undefined;
+    return row?.notes ?? "";
+  }
+
   /** Every stored event of a session, oldest first. */
   list(sessionId: string): StoredChatEvent[] {
     const rows = this.db

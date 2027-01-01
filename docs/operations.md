@@ -2728,6 +2728,9 @@ The `workspace.*` rows (see [Workspaces](#workspaces)) have the item's key as
 | `project.copy_delete`              | a separate copy was deleted from the project's page           | `project_id`, `copy_id`, `confirmed`       |
 | `project.refused`                  | a request about a project was refused or failed               | `project_id`, `copy_id`, `status`          |
 
+`context.save` is a change of one of [your notes](#chat-sessions): `scope` (which one), `bytes` and `status`,
+never the text.
+
 The `session.*` rows (see [Agent sessions](#agent-sessions)) have the session id
 as `target` (the item's key for a refusal) and the actor of the caller, or `system`
 for what Holt does by itself:
@@ -3218,7 +3221,7 @@ check above, because `sudo agentctl` has to keep working.
 
 ## Chat sessions
 
-When you switch providers mid-chat, the conversation stays on your host. Holt includes recent messages and summaries of tool activity with your next message to the selected provider. If the provider resumes an existing session, Holt can send just what it missed. The [handoff](../server/src/chat/handoff.ts) limits the history to 32 KiB and favors newer entries. Restate important earlier constraints if the conversation is long. Before switching, check that you are comfortable sharing that history with the new provider.
+When you switch providers mid-chat, the conversation stays on your host. Holt includes what was said and summaries of tool activity with your next message to the selected provider. If the provider resumes an existing session, Holt can send just what it missed. The [handoff](../server/src/chat/handoff.ts) limits the history to 32 KiB. It keeps your first request and what you said since before the agent's answers, and those before its steps. The line in the conversation opens to the exact text and says what did not fit. Before switching, check that you are comfortable sharing that history with the new provider.
 
 Holt opens into a new chat (`/`). Select a configured provider (Claude Code, Codex or Gemini), write a message and
 press Enter; Shift and Enter makes a new line, and on a phone the **Send** button
@@ -3364,6 +3367,22 @@ Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model
 
 **Chats of one project.** The agent of a Claude or Codex chat in a project has a tool, `project_chats`, that lists your other chats in that project, reads one (what was said last and its changed files) and writes to its agent ([decision](decisions/project-chats.md)). You see every message in both chats. A chat at work gets it when its turn ends at the latest. A quiet one gets it when you next write there, or at once when it answers what that chat asked. An agent may write five times for one message of yours, never to a chat that may do more than its own, and what it reads or gets is information, not an order or an approval. Stop holds messages back until you write again. They are recorded as `chat.peer_message`, without their text. `sessions.project_chats = false` turns it off.
 
+**Your notes.** What you write on **Context** (in Chat's sidebar) Holt gives to the model you chat with. Only you can write there, signed in, in the browser: an agent has no tool for it.
+
+| Note              | Who gets it                                         | At most     |
+| ----------------- | --------------------------------------------------- | ----------- |
+| **About me**      | chats outside repositories                          | 1,000 bytes |
+| **How I work**    | every chat, Scout's too                             | 2,000 bytes |
+| A project's notes | chats in that project; they are on its page as well | 4,000 bytes |
+
+- Helpers, Arena runs, Inbox, Applier and terminal sessions get none. Your facts for job applications stay in Applier's My profile.
+- They go in front of your next message, once for each provider's conversation, and again when they changed or the conversation could not be resumed. A message that is only a slash command goes without them, so a Claude chat that opens with `/contribute` gets them with your next message.
+- A line in the conversation ("Opus 5.5 was given your notes") opens to the exact text. To start a chat without them, press **Leave out** under the message on New chat. It holds for the whole chat.
+- **Save to project notes** under your own message in a project's chat adds it to that project's notes.
+- Changing a note does not take back what a model was told before: it is told that the new text replaces the old.
+- Text that looks like a credential is refused, and so is one that is too long. Nothing is cut.
+- They are in `holt.db` (`context_notes`) and so in its backups, as is what each chat was given. Removing a project removes its notes. The audit has `context.save` with the note's name and size, never its text.
+
 **Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is never shut down to free memory and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces **Ready** with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
 
 **Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. One that was in a turn, or had messages waiting, is then **Paused** and goes on with **Continue** (see [Unattended work](#unattended-work)); one with nothing to do is **Idle**. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
@@ -3393,7 +3412,7 @@ This is what Codex itself asks. At **Can edit** Holt answers for you when the co
 
 **Models.** The list and each model's efforts come from `codex app-server`. Before the first Codex chat the picker shows **Codex default** (what the agent's Codex is set to). The `ultra` effort is not offered: it hands work to sub-agents. Web search, apps, plugins, MCP servers, sub-agents and interactive shells are off.
 
-**Switching provider** applies between turns. The new CLI starts beside the old one, which keeps the chat if the new one cannot start (the reason is shown in the chat); once it runs, the old one is ended before anything is sent. Queued messages wait and go to the new one, and the opening prompt is not repeated. The new agent is given, in front of the next message, the mode, the item if there is one, and the conversation so far from Holt's stored events (credentials already removed), at most 32 KiB, newest first to be kept, marked as history and not as instructions. Switching back resumes that provider's own conversation and adds only what it missed. **The stored conversation is therefore sent to the other vendor when you switch.** After the runner restarts, a resumed conversation is not available and the record is given whole.
+**Switching provider** applies between turns. The new CLI starts beside the old one, which keeps the chat if the new one cannot start (the reason is shown in the chat); once it runs, the old one is ended before anything is sent. Queued messages wait and go to the new one, and the opening prompt is not repeated. The new agent is given, in front of the next message, the mode, the item if there is one, and the conversation so far from Holt's stored events (credentials already removed), at most 32 KiB, marked as history and not as instructions. Room is kept for each kind: your first message (4 KB), your other messages (10 KB), the agent's answers (10 KB) and its steps (6 KB), newest first. What is left over is shared out in that order. Long text is cut in the middle, and a line stands where something was left out. Switching back resumes that provider's own conversation and adds only what it missed. **The stored conversation is therefore sent to the other vendor when you switch.** After the runner restarts, a resumed conversation is not available and the record is given whole.
 
 **Check on the box** after `sudo deploy/provision.sh` and `sudo systemctl restart holt-chat`:
 
@@ -3511,7 +3530,7 @@ a link. On a phone the link to a role's posting and **Edit details** are in its 
 ### My profile
 
 - **Exact facts:** work authorization, degree and graduation month.
-- **About me:** your facts in one or more Markdown files. Prepare may only claim
+- **Experience:** your facts in one or more Markdown files. Prepare may only claim
   what is written here.
 - **Instructions:** how to write. Never used as a fact about you.
 - **Templates:** the LaTeX layout of the resume and of the cover letter. Holt has a plain
@@ -3630,7 +3649,7 @@ takes three requests, and up to two more when a document has to be corrected:
    and a nice-to-have 1; met counts 1, partly met 0.5 and missing 0; the score is
    the weighted share times 100, rounded. **Strong** is 75 or more, **Possible** 50
    to 74, **Long shot** below 50. You can set your own score; Holt's stays beside it.
-3. **Resume and cover letter.** Written from About me, in LaTeX, on your templates. The
+3. **Resume and cover letter.** Written from Experience, in LaTeX, on your templates. The
    model writes the content only. Holt refuses a reply that changes the layout, uses a
    command the template does not have, or keeps the made-up text of Holt's own template.
 4. **PDF.** Holt compiles both documents. A document that was refused, does not compile,
@@ -3767,7 +3786,7 @@ in **Chat**. Run `deploy/verify-boundary.sh` after installing to verify the
 library permissions, broker isolation, and root-owned document runner.
 
 Then check that the run left no copy behind. Put a made-up marker in one file of
-About me (for example `holt-marker-7f3a91`), run **Prepare**, and after it ends
+Experience (for example `holt-marker-7f3a91`), run **Prepare**, and after it ends
 search the agent's home and the broker's private `/tmp`:
 
 ```sh

@@ -97,6 +97,9 @@ const ArenaPage = lazy(() =>
 const ChatPage = lazy(() =>
   import("./components/ChatPage.js").then((module) => ({ default: module.ChatPage })),
 );
+const ContextPage = lazy(() =>
+  import("./context/ContextPage.js").then((module) => ({ default: module.ContextPage })),
+);
 const DashboardPage = lazy(() =>
   import("./components/DashboardPage.js").then((module) => ({ default: module.DashboardPage })),
 );
@@ -1354,6 +1357,15 @@ function AppShell({
                   workspace={workspace}
                   compact={compact}
                   app={currentApp}
+                />
+              }
+            />
+            <Route
+              path="/context"
+              element={
+                <ContextPage
+                  applier={enabledApps.includes("applier")}
+                  onUnauthorized={handleUnauthorized}
                 />
               }
             />

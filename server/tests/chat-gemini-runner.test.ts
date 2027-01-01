@@ -21,6 +21,7 @@ import {
 import { limitProviderOf } from "../src/arena/store.js";
 import { createArenaAgentRunner } from "../src/arena/agent-runner.js";
 import { loadPriceCatalog, priceForRecord } from "../src/usage/prices.js";
+import { firstMessageAfterSwitch } from "./fixtures/long-chat.js";
 import { makeTempDir } from "./helpers.js";
 
 const AGENT_RUNNER = fileURLToPath(new URL("../../agent-runner", import.meta.url));
@@ -402,6 +403,19 @@ describe("agent-runner/chat-gemini.mjs", () => {
     await expect(startDriver(dir, { guardOpts: { allowAll: true } })).rejects.toThrow(
       /guard is not working/,
     );
+  });
+
+  it("gives the CLI what Holt put before a message as it is, in one text with the message", async () => {
+    const text = firstMessageAfterSwitch();
+    const { driver, events, logPath } = await startDriver(makeTempDir());
+    driver.handle({ type: "user_message", text });
+    await waitFor(() => events.some((e) => e.type === "result"));
+    const prompts = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method?: string; params?: { prompt?: unknown } })
+      .filter(({ method }) => method === "session/prompt");
+    expect(prompts.map(({ params }) => params?.prompt)).toEqual([[{ type: "text", text }]]);
   });
 
   it.each([
