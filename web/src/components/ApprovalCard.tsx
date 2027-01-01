@@ -186,9 +186,11 @@ export function ApprovalCard({ approval, level, onUpdate, onUnauthorized }: Appr
         <span className="approval-tool">{approval.tool}</span>
         {pending && remainingMs !== null && remainingMs > 0 ? (
           <span className="approval-expires" title={`Expires ${approval.expires_at}`}>
-            {remainingMs >= 60_000
-              ? `${Math.ceil(remainingMs / 60_000)}m left`
-              : `${Math.ceil(remainingMs / 1000)}s left`}
+            {remainingMs >= 2 * 3_600_000
+              ? `${Math.floor(remainingMs / 3_600_000)} h left`
+              : remainingMs >= 60_000
+                ? `${Math.ceil(remainingMs / 60_000)} min left`
+                : `${Math.ceil(remainingMs / 1000)} s left`}
           </span>
         ) : null}
         {approval.status === "pending" ? null : (

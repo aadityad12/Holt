@@ -3394,6 +3394,13 @@ button.page-tab {
   margin: 0;
 }
 
+.approval-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+}
+
 .approval-tool {
   font-family: var(--font-mono);
 }
@@ -3401,10 +3408,6 @@ button.page-tab {
 .approval-label {
   font-size: var(--text-xs);
   color: var(--muted);
-}
-
-.approval-badge {
-  margin-left: 0.5rem;
 }
 
 .approval-guard,
