@@ -4,7 +4,14 @@
  */
 import { useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { CloseIcon, FolderIcon, PlusIcon, RailIcon, SearchIcon } from "../components/icons.js";
+import {
+  CloseIcon,
+  FileIcon,
+  FolderIcon,
+  PlusIcon,
+  RailIcon,
+  SearchIcon,
+} from "../components/icons.js";
 import type { NavSession } from "../components/PrimaryNav.js";
 import { waitsForOwner } from "../components/session-status.js";
 import { ChatRow } from "./ChatRow.js";
@@ -142,6 +149,10 @@ export function ChatSidebar({
         <NavLink to="/work" end className="shell-row">
           <FolderIcon />
           <span className="shell-row-title">All work &amp; projects</span>
+        </NavLink>
+        <NavLink to="/context" className="shell-row">
+          <FileIcon />
+          <span className="shell-row-title">Context</span>
         </NavLink>
       </div>
     </aside>

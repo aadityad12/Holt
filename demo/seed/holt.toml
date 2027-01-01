@@ -12,6 +12,14 @@ unix_user = "robin"
 # The device the demo's own requests are made from.
 device = "Robin's phone"
 
+# What Robin wrote on the Context page.
+[notes]
+about = "I run two small map projects in my spare time, mostly in the evening, Pacific time."
+work = """
+Lead with the answer, then the reasons.
+Say which tests you ran and which you did not.
+Ask before you add a dependency."""
+
 [scout]
 data_repo = "robinvale-dev/scout-data"
 data_branch = "scout/data"

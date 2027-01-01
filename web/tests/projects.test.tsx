@@ -80,7 +80,10 @@ function serve(answers: Record<string, Answer | (() => Answer)>) {
     if (method !== "GET") {
       posted.push({ path: url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
     }
-    const found = answers[`${method} ${url}`] ?? [404, { error: "not found" }];
+    const found =
+      answers[`${method} ${url}`] ??
+      // No notes, unless a test has some.
+      (url === "/api/context" ? [200, { notes: [] }] : [404, { error: "not found" }]);
     const [status, body] = typeof found === "function" ? found() : found;
     return new Response(JSON.stringify(body), {
       status,

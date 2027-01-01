@@ -33,6 +33,7 @@ import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft } from "../new-chat-draft.js";
 import { useMediaQuery } from "../use-media-query.js";
+import { UsesNotes } from "../context/UsesNotes.js";
 import { useProjects } from "../use-projects.js";
 import { fileOf, handoffOf } from "../pulls/handoff.js";
 import { keepIssue } from "../scout/layout.js";
@@ -217,6 +218,7 @@ export function NewChatPage({
     mode == null
       ? "Not available: Holt does not know the rules of this project yet."
       : fullAccessProblem({ mode });
+  const [withoutNotes, setWithoutNotes] = useState(false);
   const attachments = useAttachments({ disabled: busy, onUnauthorized });
 
   const { addFiles } = attachments;
@@ -350,7 +352,7 @@ export function NewChatPage({
             const requestKey =
               uploaded.ids.length > 0
                 ? `att:${uploaded.ids.join(",")}`
-                : `${message}\0${project?.id ?? ""}\0${permission}`;
+                : `${message}\0${project?.id ?? ""}\0${permission}\0${withoutNotes}`;
             if (request.current?.key !== requestKey) {
               request.current = { id: crypto.randomUUID(), key: requestKey };
             }
@@ -364,6 +366,7 @@ export function NewChatPage({
                 permission,
                 ...(forPull && pull.title !== undefined ? { title: pull.title } : {}),
                 ...(forPull && pull.review !== undefined ? { review: pull.review } : {}),
+                ...(withoutNotes ? { use_notes: false } : {}),
                 ...(uploaded.ids.length > 0 ? { attachment_ids: uploaded.ids } : {}),
                 ...(project === undefined ? {} : { project_id: project.id }),
               });
@@ -502,6 +505,16 @@ export function NewChatPage({
             </button>
           </div>
         </div>
+        {unchosen || (projects === null && !projectsFailed) ? null : (
+          <UsesNotes
+            project={project}
+            leftOut={withoutNotes}
+            disabled={busy}
+            onLeaveOut={setWithoutNotes}
+            onOpen={keepHandOver}
+            onUnauthorized={onUnauthorized}
+          />
+        )}
         {prefillNote === null ? null : <p className="field-hint">{prefillNote}</p>}
         {fullShown ? (
           <p id="new-chat-full" className="new-chat-full">

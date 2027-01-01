@@ -180,6 +180,11 @@ test("Work and Dashboard keep waiting sessions accessible at 360px", async ({ pa
 test("works through a project with hostile names by keyboard at 390px", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const posted = await mockProjects(page, true);
+  await page.route("**/api/context", (route) =>
+    route.fulfill({
+      json: { notes: [{ scope: `project/${PROJECT}`, text: HOSTILE, rev: 1 }] },
+    }),
+  );
   const enter = async (name: string, role: "button" | "link" = "button") => {
     await page.getByRole("main").getByRole(role, { name, exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -200,6 +205,7 @@ test("works through a project with hostile names by keyboard at 390px", async ({
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT}$`));
   await expect(page.getByRole("heading", { level: 1 })).toContainText(HOSTILE);
+  await expect(page.getByRole("textbox", { name: "Notes" })).toHaveValue(HOSTILE);
   await expectNoHorizontalScroll(page);
 
   // The unsaved copy goes only after a second answer.
@@ -223,6 +229,7 @@ test("works through a project with hostile names by keyboard at 390px", async ({
   const choice = page.getByRole("combobox", { name: "Project" });
   await expect(choice).toHaveValue(PROJECT);
   await expect(page.getByText(/will work in a separate copy/)).toBeVisible();
+  await expect(page.getByText(/^Uses your notes: /)).toContainText(HOSTILE);
   await expectNoHorizontalScroll(page);
   await choice.selectOption("new");
   const repository = page.getByRole("textbox", { name: "Repository" });

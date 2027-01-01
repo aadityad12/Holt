@@ -141,6 +141,12 @@ export const FileIcon = () => (
     <path d="M14 2v6h6" />
   </Icon>
 );
+/** A page with a plus: what is written goes to the notes. */
+export const AddNoteIcon = () => (
+  <Icon size={14}>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM12 11v6M9 14h6" />
+  </Icon>
+);
 export const PinIcon = () => (
   <Icon size={14}>
     <path d="M12 17v5M8 3h8l-1 7 3 4H6l3-4z" />

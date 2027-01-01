@@ -1110,8 +1110,13 @@ export class ChatService implements ChatBackend {
     this.options.db
       .prepare("UPDATE agent_sessions SET provider = ? WHERE id = ?")
       .run(to.provider, live.id);
-    const name = this.options.models?.nameOf(to.provider, to.model) ?? to.model;
-    this.record(live, { type: "note", text: `Switched to ${name}` });
+    this.record(live, { type: "note", text: `Switched to ${this.modelName(to)}` });
+  }
+
+  /** The model as the conversation names it: its provider shows in the picker. */
+  private modelName({ provider, model }: ActiveChoice): string {
+    const name = this.options.models?.nameOf(provider, model) ?? model;
+    return name.replace(/ \([^()]*\)$/, "");
   }
 
   /** Partial text: kept in memory and shown, never stored. */
@@ -1461,7 +1466,7 @@ export class ChatService implements ChatBackend {
    * agent does not have them as they are now, and the record of what it has not seen of the chat.
    */
   private contextFor(live: Live): Given | undefined {
-    const { provider, model } = live.choice;
+    const { provider } = live.choice;
     const history = this.historyFor(live);
     // An agent that is told of the chat from its start has a new conversation, without notes.
     const held = live.handoff?.after === 0 ? "" : this.store.notesGiven(live.id, provider);
@@ -1469,7 +1474,7 @@ export class ChatService implements ChatBackend {
     const hash = notesHash(notes);
     const changed = hash !== held;
     if (!changed && history === undefined) return undefined;
-    const name = this.options.models?.nameOf(provider, model) ?? model;
+    const name = this.modelName(live.choice);
     const given = [
       changed && notes !== "" ? `your ${held === "" ? "" : "changed "}notes` : "",
       history === undefined

@@ -434,7 +434,8 @@ a.chat-key:hover {
 
 .chat-row-user {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
   margin-top: 1rem;
 }
 

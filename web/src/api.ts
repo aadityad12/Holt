@@ -29,6 +29,8 @@ import {
   chatModelsResponseSchema,
   chatPermissionStateSchema,
   cleanupResponseSchema,
+  contextNoteResponseSchema,
+  contextResponseSchema,
   deleteAttachmentResponseSchema,
   evaluationsResponseSchema,
   experimentResponseSchema,
@@ -70,6 +72,7 @@ import {
   usageResponseSchema,
   usageSessionResponseSchema,
   type ActionDispatchResponse,
+  type ContextNote,
   type ArenaCreateMatchRequest,
   type ArenaCreateTaskRequest,
   type ArenaEstimateRequest,
@@ -574,6 +577,22 @@ export async function patchSessionTitle(id: string, title: string): Promise<Sess
 export async function fetchProjects(options: FetchStatusOptions = {}): Promise<ProjectDto[]> {
   return (await apiRequest("/api/projects", { schema: projectsResponseSchema, ...options }))
     .projects;
+}
+
+/** The owner's notes for the models they chat with. */
+export async function fetchNotes(options: FetchStatusOptions = {}): Promise<ContextNote[]> {
+  return (await apiRequest("/api/context", { schema: contextResponseSchema, ...options })).notes;
+}
+
+/** Saves a whole note over the `rev` it was read at. */
+export async function putNote(note: ContextNote): Promise<ContextNote> {
+  return (
+    await apiRequest("/api/context", {
+      method: "PUT",
+      json: note,
+      schema: contextNoteResponseSchema,
+    })
+  ).note;
 }
 
 /** Adds a project. A repository is cloned first, which can take minutes. */

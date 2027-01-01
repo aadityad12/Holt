@@ -61,6 +61,7 @@ export function CommandPalette({
     const appEntries: PaletteItem[] = [
       { id: "app:chat", label: "New chat", group: "Apps", tag: "Chat", to: "/new" },
       { id: "app:work", label: "All work & projects", group: "Apps", tag: "Chat", to: "/work" },
+      { id: "app:context", label: "Context", group: "Apps", tag: "Chat", to: "/context" },
       ...(showScout
         ? [
             {

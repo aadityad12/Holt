@@ -162,6 +162,9 @@ export function MobileBar({
             <Link to="/work" className="shell-row" onClick={() => setSheet(null)}>
               <span className="shell-row-title">All work &amp; projects</span>
             </Link>
+            <Link to="/context" className="shell-row" onClick={() => setSheet(null)}>
+              <span className="shell-row-title">Context</span>
+            </Link>
           </div>
         </div>
       ) : null}

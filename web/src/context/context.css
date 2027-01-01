@@ -1,0 +1,122 @@
+/* The owner's notes. Uses only the tokens in styles/tokens.css. */
+
+.context-page {
+  width: min(100%, 44rem);
+}
+
+.note {
+  margin-bottom: 1.5rem;
+}
+
+.note h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.note h2 a {
+  color: inherit;
+  text-decoration-color: var(--line-strong);
+}
+
+.note textarea,
+.save-note textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 4.25rem;
+  margin-top: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  /* A phone zooms into a field with smaller letters. */
+  font-size: 1rem;
+  resize: none;
+}
+
+.note textarea::placeholder {
+  color: var(--muted);
+}
+
+.note textarea:focus-visible,
+.save-note textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.note-room {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.note-there p {
+  margin: 0.5rem 0;
+}
+
+.note-add {
+  width: auto;
+  max-width: 100%;
+  margin-bottom: 1.5rem;
+}
+
+.uses-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.uses-notes a {
+  color: inherit;
+}
+
+.uses-notes button {
+  padding-inline: 0;
+}
+
+.own-message-actions {
+  display: flex;
+  gap: 0.25rem;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+}
+
+.save-note,
+.save-note-done {
+  width: min(100%, 32rem);
+  margin-top: 0.5rem;
+  font-size: var(--text-sm);
+}
+
+.save-note-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0 0.5rem;
+  color: var(--muted);
+}
+
+@media (pointer: coarse) {
+  .note-actions button,
+  .uses-notes button,
+  .save-note-done button {
+    min-height: 2.75rem;
+  }
+}

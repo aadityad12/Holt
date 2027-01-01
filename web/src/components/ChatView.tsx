@@ -69,6 +69,7 @@ import {
   SendIcon,
   StopIcon,
 } from "./icons.js";
+import { NotesProject, OwnMessageActions } from "../context/SaveToNotes.js";
 import { formatEffortLabel, formatModelLabel, ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { parseWorkEndedNote, RunningWorkStrip } from "./RunningWork.js";
@@ -106,7 +107,7 @@ export interface ChatViewProps {
   /** What the chat is about and its rules, which say what permission it may have. */
   session?:
     | (Pick<SessionDto, "key" | "mode" | "permission" | "can_continue" | "work" | "paused"> &
-        Partial<Pick<SessionDto, "end_reason">>)
+        Partial<Pick<SessionDto, "end_reason" | "project">>)
     | null;
   /** Called when the owner stops a running command from the strip above the composer. */
   onWorkStopped?: (session: SessionDto) => void;
@@ -485,6 +486,11 @@ const EventRow = memo(function EventRow({
             <MessageAttachments attachments={event.attachments} />
             {event.text !== "" ? <div className="chat-bubble-text">{event.text}</div> : null}
           </div>
+          {event.text === "" ? null : (
+            <OwnMessageActions text={event.text}>
+              <CopyMessageButton text={event.text} />
+            </OwnMessageActions>
+          )}
         </div>
       );
     case "assistant_text":
@@ -1160,7 +1166,9 @@ export function ChatView({
               ) : null}
             </div>
           ) : null}
-          <ChatHistoryList blocks={blocks} approvals={approvalProps} providers={providers} />
+          <NotesProject value={session?.project ?? null}>
+            <ChatHistoryList blocks={blocks} approvals={approvalProps} providers={providers} />
+          </NotesProject>
           {streaming === null ? null : <StreamingMessage text={streaming.text} />}
           {working && connected ? (
             <p className="chat-working" role="status">

@@ -26,6 +26,12 @@
   content: "";
 }
 
+.given-note > summary > span {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
 .given-note > summary:hover {
   color: var(--ink);
 }
@@ -33,8 +39,8 @@
 .given-note svg {
   width: 0.875rem;
   height: 0.875rem;
+  flex: none;
   margin-left: 0.25rem;
-  vertical-align: -0.125rem;
 }
 
 .given-note[open] svg {
