@@ -10,11 +10,11 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   fetchSession,
-  fetchSessionUsage,
   postCleanup,
   postStopSession,
   UnauthorizedError,
 } from "../api.js";
+import { fetchSessionUsage } from "../api/usage.js";
 import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { TerminalView } from "../terminal/TerminalView.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";

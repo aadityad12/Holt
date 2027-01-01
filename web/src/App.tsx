@@ -37,31 +37,29 @@ import {
 } from "react-router-dom";
 import {
   fetchChatModels,
-  fetchHistory,
   fetchPending,
   fetchProjects,
   fetchRuns,
   fetchScout,
   fetchSessions,
   fetchStatus,
-  fetchTranscript,
   postAction,
   postRunAgain,
   putChatPreferences,
   UnauthorizedError,
-  type UsageFilterParams,
 } from "./api.js";
+import type { UsageFilterParams } from "./api/usage.js";
 import { LoadError } from "./components/LoadError.js";
 import { HoltMark, SearchIcon } from "./components/icons.js";
 import type { NavSession } from "./components/PrimaryNav.js";
 import { activeSessionsFirstWaiting, inRail, isUnderWay } from "./components/SessionRow.js";
 import { chatState, needsOwner } from "./components/session-status.js";
 import { NewChatPage } from "./components/NewChatPage.js";
-import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
+import { WorkSessionsList } from "./components/WorkSessionsList.js";
 import type { ProjectPage } from "./components/ProjectPage.js";
 import { canonicalItemKey, headlinesByKey, sessionWorkPath } from "./pick-helpers.js";
 import { useAvailability } from "./use-availability.js";
-import { useProjects } from "./use-projects.js";
+import { subscribeProjectsChanged, type ProjectsState } from "./use-projects.js";
 import { useBackCloses, usePhone } from "./phone.js";
 import { pullOfChat, pullsForOwner, usePulls, type PullsState } from "./pulls/use-pulls.js";
 import { parseFlag, useKept } from "./scout/layout.js";
@@ -341,16 +339,6 @@ function PicksRoute({
   );
 }
 
-function WorkSessionsRoute({
-  onUnauthorized,
-  ...list
-}: Omit<WorkSessionsListProps, "projects"> & { onUnauthorized: () => void }) {
-  const { projects, failed, retry } = useProjects(onUnauthorized);
-  return (
-    <WorkSessionsList {...list} projects={projects} onRetryProjects={failed ? retry : undefined} />
-  );
-}
-
 function ProjectRoute(props: Omit<Parameters<typeof ProjectPage>[0], "projectId">) {
   const { id = "" } = useParams<{ id: string }>();
   // A page of its own for each project: nothing carries over.
@@ -363,6 +351,7 @@ function WorkPage({
   titles,
   handleUnauthorized,
   ownerShellEnabled,
+  projectsState,
   onSessionsChanged,
   onPullsChanged,
   picks = true,
@@ -378,6 +367,7 @@ function WorkPage({
   titles: ReadonlyMap<string, string>;
   handleUnauthorized: () => void;
   ownerShellEnabled?: boolean | undefined;
+  projectsState?: ProjectsState;
   onSessionsChanged?: () => Promise<void>;
   onPullsChanged?: () => void;
   picks?: boolean;
@@ -455,13 +445,14 @@ function WorkPage({
           </Link>
         </>
       ) : (
-        <WorkSessionsRoute
+        <WorkSessionsList
           sessions={sessions}
           sessionsError={sessionsError}
           titles={titles}
+          projects={projectsState?.projects ?? null}
+          onRetryProjects={projectsState?.failed ? projectsState.retry : undefined}
           picks={picks}
           onRetry={() => void onSessionsChanged?.()}
-          onUnauthorized={handleUnauthorized}
         />
       )}
     </section>
@@ -486,7 +477,10 @@ function HistoryRoute({
 
   useEffect(() => {
     const controller = new AbortController();
-    const load = loadHistory ?? ((signal: AbortSignal) => fetchHistory({ signal }));
+    const load =
+      loadHistory ??
+      ((signal: AbortSignal) =>
+        import("./api/history.js").then(({ fetchHistory }) => fetchHistory({ signal })));
     void load(controller.signal).then(
       (body) => {
         if (!controller.signal.aborted) {
@@ -526,7 +520,10 @@ function HistoryRoute({
         setError("");
         const load =
           loadTranscript ??
-          ((entryId: number, signal: AbortSignal) => fetchTranscript(entryId, { signal }));
+          ((entryId: number, signal: AbortSignal) =>
+            import("./api/history.js").then(({ fetchTranscript }) =>
+              fetchTranscript(entryId, { signal }),
+            ));
         void load(id, controller.signal).then(
           (body) => {
             if (!controller.signal.aborted) {
@@ -601,7 +598,8 @@ function AppShell({
   const [sessions, setSessions] = useState<SessionsResponse | null>(null);
   const [sessionsError, setSessionsError] = useState(false);
   const [chatModels, setChatModels] = useState<ChatModelsResponse | null>(null);
-  const [projects, setProjects] = useState<readonly ProjectDto[]>([]);
+  const [projects, setProjects] = useState<readonly ProjectDto[] | null>(null);
+  const [projectsError, setProjectsError] = useState(false);
   const [inboxCount, setInboxCount] = useState<number | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   // Terminal for this shell: a sibling request that settles later must not bring it back.
@@ -610,6 +608,9 @@ function AppShell({
   // Aborted on unmount and on a 401; every request's signal follows it.
   const lifetimeRef = useRef(new AbortController());
   const scoutLoadedRef = useRef(false);
+  const sessionsLoadedAtRef = useRef(0);
+  const modelsLoadedAtRef = useRef(0);
+  const projectsLoadedAtRef = useRef(0);
   const chatId = CHAT_PATH.exec(pathname)?.[1];
   const isChatRoute = chatId !== undefined;
   /** The two lists of picks, and all that is shown under Picks. */
@@ -646,6 +647,9 @@ function AppShell({
     setPending(null);
     setSessions(null);
     setSessionsError(false);
+    sessionsLoadedAtRef.current = 0;
+    modelsLoadedAtRef.current = 0;
+    projectsLoadedAtRef.current = 0;
     unauthorizedRef.current = true;
     lifetimeRef.current.abort();
     setUnauthorized(true);
@@ -755,6 +759,7 @@ function AppShell({
       return runner(signal).then(
         (nextSessions) => {
           if (!signal.aborted && !unauthorizedRef.current) {
+            sessionsLoadedAtRef.current = Date.now();
             setSessions(nextSessions);
             setSessionsError(false);
           }
@@ -772,6 +777,70 @@ function AppShell({
       );
     },
     [handleUnauthorized, loadSessions],
+  );
+
+  const updateChatModels = useCallback((catalog: ChatModelsResponse) => {
+    modelsLoadedAtRef.current = Date.now();
+    setChatModels(catalog);
+  }, []);
+
+  const refreshModels = useCallback(
+    (signal: AbortSignal) =>
+      fetchChatModels({ signal }).then(
+        (catalog) => {
+          if (!signal.aborted && !unauthorizedRef.current) {
+            updateChatModels(catalog);
+          }
+        },
+        (error: unknown) => {
+          if (!signal.aborted && !unauthorizedRef.current && error instanceof UnauthorizedError) {
+            handleUnauthorized();
+          }
+        },
+      ),
+    [handleUnauthorized, updateChatModels],
+  );
+
+  const refreshProjects = useCallback(
+    (signal: AbortSignal) =>
+      fetchProjects({ signal }).then(
+        (found) => {
+          if (!signal.aborted && !unauthorizedRef.current) {
+            projectsLoadedAtRef.current = Date.now();
+            setProjects(found);
+            setProjectsError(false);
+          }
+        },
+        (error: unknown) => {
+          if (signal.aborted || unauthorizedRef.current) return;
+          if (error instanceof UnauthorizedError) {
+            handleUnauthorized();
+            return;
+          }
+          setProjectsError(true);
+        },
+      ),
+    [handleUnauthorized],
+  );
+
+  const putProject = useCallback((project: ProjectDto) => {
+    projectsLoadedAtRef.current = Date.now();
+    setProjects((current) =>
+      [...(current ?? []).filter(({ id }) => id !== project.id), project].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+    );
+  }, []);
+
+  const retryProjects = useCallback(() => {
+    setProjectsError(false);
+    const controller = requestController();
+    void refreshProjects(controller.signal).finally(() => controller.abort());
+  }, [refreshProjects, requestController]);
+
+  const projectsState = useMemo<ProjectsState>(
+    () => ({ projects, failed: projectsError, put: putProject, retry: retryProjects }),
+    [projects, projectsError, putProject, retryProjects],
   );
 
   const refreshScoutForPicks = useCallback(async () => {
@@ -834,57 +903,98 @@ function AppShell({
     };
   }, [handleUnauthorized, loadStatus, requestController]);
 
+  // Sessions are loaded once here, then kept fresh by the visibility poll and after actions.
+  useEffect(() => {
+    if (unauthorizedRef.current) return undefined;
+    const controller = requestController();
+    void refreshSessions(controller.signal);
+    return () => controller.abort();
+  }, [refreshSessions, requestController]);
+
+  // Any page that adds, renames or removes a project notifies the shell's shared list.
+  useEffect(() => {
+    if (unauthorized) return undefined;
+    return subscribeProjectsChanged(() => {
+      if (unauthorizedRef.current) return;
+      const controller = requestController();
+      void refreshProjects(controller.signal).finally(() => controller.abort());
+    });
+  }, [refreshProjects, requestController, unauthorized]);
+
+  // Returning to the tab re-reads models (e.g. after signing in to a provider) and projects.
+  useEffect(() => {
+    if (unauthorized || typeof document === "undefined") return undefined;
+    const onVisibility = () => {
+      if (document.hidden || unauthorizedRef.current) return;
+      const controller = requestController();
+      const tasks: Promise<void>[] = [];
+      if (modelsLoadedAtRef.current > 0) tasks.push(refreshModels(controller.signal));
+      if (projectsLoadedAtRef.current > 0) tasks.push(refreshProjects(controller.signal));
+      if (tasks.length === 0) controller.abort();
+      else void Promise.all(tasks).finally(() => controller.abort());
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [refreshModels, refreshProjects, requestController, unauthorized]);
+
+  const onNewChat = pathname === "/" || pathname === "/new" || pathname === SCOUT_NEW_CHAT;
+  const needsProjects = (wide && inScout) || pathname === "/work" || onNewChat;
+  const chatMissing =
+    isChatRoute && sessions !== null && !sessions.sessions.some(({ id }) => id === chatId);
+
   useEffect(() => {
     if (unauthorizedRef.current) {
       return undefined;
     }
     const controller = requestController();
+    const now = Date.now();
     const showsScout = pathname === DASHBOARD_PATH || onPicks;
     // Once on the other pages too: sessions are named after the scout's headlines.
     if (showsScout || !scoutLoadedRef.current) void refreshScout(controller.signal);
     if (showsScout) void refreshPending(controller.signal);
-    if (onPicks) {
-      void fetchChatModels({ signal: controller.signal }).then(
-        (catalog) => {
-          if (!controller.signal.aborted && !unauthorizedRef.current) {
-            setChatModels(catalog);
-          }
-        },
-        () => undefined,
-      );
-    }
     if (pathname === DASHBOARD_PATH) {
       void refreshRuns(controller.signal);
     }
-    void refreshSessions(controller.signal);
+    // Re-read sessions on navigation only when missing or stale (mount + poll + actions cover the rest).
+    if (
+      chatMissing ||
+      (sessionsLoadedAtRef.current > 0 &&
+        now - sessionsLoadedAtRef.current >= IDLE_POLL_INTERVAL_MS)
+    ) {
+      void refreshSessions(controller.signal);
+    }
+    if (
+      (onPicks && modelsLoadedAtRef.current === 0) ||
+      ((onPicks || onNewChat) &&
+        modelsLoadedAtRef.current > 0 &&
+        now - modelsLoadedAtRef.current >= IDLE_POLL_INTERVAL_MS)
+    ) {
+      void refreshModels(controller.signal);
+    }
+    if (
+      needsProjects &&
+      (projectsLoadedAtRef.current === 0 ||
+        now - projectsLoadedAtRef.current >= IDLE_POLL_INTERVAL_MS)
+    ) {
+      void refreshProjects(controller.signal);
+    }
     return () => {
       controller.abort();
     };
   }, [
+    chatMissing,
+    needsProjects,
+    onNewChat,
     onPicks,
     pathname,
+    refreshModels,
     refreshPending,
+    refreshProjects,
     refreshRuns,
     refreshScout,
     refreshSessions,
     requestController,
   ]);
-
-  // Scout's repositories, read again with each page: one may have been added on it.
-  useEffect(() => {
-    if (!wide || !inScout || unauthorizedRef.current) return undefined;
-    const controller = requestController();
-    void fetchProjects({ signal: controller.signal }).then(
-      (found) => {
-        if (!controller.signal.aborted) setProjects(found);
-      },
-      // Without them the sidebar still has every chat.
-      (error: unknown) => {
-        if (!controller.signal.aborted && error instanceof UnauthorizedError) handleUnauthorized();
-      },
-    );
-    return () => controller.abort();
-  }, [handleUnauthorized, inScout, pathname, requestController, wide]);
 
   const nightlyActive = hasActiveNightlyRun(runs);
   const pendingActive = hasActivePendingActions(pending);
@@ -1024,7 +1134,7 @@ function AppShell({
         .then(
           (updated) => {
             if (!controller.signal.aborted && !unauthorizedRef.current) {
-              setChatModels(updated);
+              updateChatModels(updated);
             }
           },
           (error: unknown) => {
@@ -1035,7 +1145,7 @@ function AppShell({
             // Not saved: show what the server still has.
             return fetchChatModels({ signal: controller.signal }).then(
               (catalog) => {
-                if (!controller.signal.aborted) setChatModels(catalog);
+                if (!controller.signal.aborted) updateChatModels(catalog);
               },
               () => undefined,
             );
@@ -1043,7 +1153,7 @@ function AppShell({
         )
         .finally(() => controller.abort());
     },
-    [handleUnauthorized, requestController],
+    [handleUnauthorized, requestController, updateChatModels],
   );
 
   if (unauthorized) {
@@ -1083,7 +1193,8 @@ function AppShell({
       key={`${scoutOnly ? "scout" : "holt"} ${new URLSearchParams(search).get("project") ?? ""}`}
       repoOnly={scoutOnly}
       catalog={chatModels}
-      onCatalogRefresh={setChatModels}
+      onCatalogRefresh={updateChatModels}
+      projectsState={projectsState}
       sessions={sessions?.sessions ?? []}
       maxSessions={sessions?.max_sessions}
       onPreference={handleChangeChatPreference}
@@ -1098,7 +1209,7 @@ function AppShell({
     <ScoutHome
       scout={scout}
       sessions={sessions}
-      projects={projects}
+      projects={projects ?? []}
       models={chatModels}
       pulls={pulls}
       compact={compact}
@@ -1197,7 +1308,7 @@ function AppShell({
       ) : inScout ? (
         <ScoutRail
           sessions={sessions === null ? null : scoutSessions}
-          projects={projects}
+          projects={projects ?? []}
           pulls={pulls.data}
           titles={titles}
           waiting={pullsWaiting}
@@ -1216,7 +1327,11 @@ function AppShell({
             ? "main-content main-content--chat"
             : underPicks
               ? "main-content main-content--wide"
-              : "main-content"
+              : currentApp === "applier"
+                ? "main-content main-content--applier"
+                : currentApp === "arena"
+                  ? "main-content main-content--arena"
+                  : "main-content"
         }
       >
         {compact && !isChatRoute ? (
@@ -1281,7 +1396,7 @@ function AppShell({
                     </h1>
                     <ScoutChats
                       sessions={sessions === null ? null : scoutSessions}
-                      projects={projects}
+                      projects={projects ?? []}
                       pulls={pulls.data}
                       titles={titles}
                     />
@@ -1323,6 +1438,7 @@ function AppShell({
                   handleUnauthorized={handleUnauthorized}
                   picks={picks}
                   ownerShellEnabled={status?.owner_shell_enabled}
+                  projectsState={projectsState}
                   onSessionsChanged={refreshSessionsForPicks}
                 />
               }

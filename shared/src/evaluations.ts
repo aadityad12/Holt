@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isSafeModelName } from "./events.js";
+import { isSafeModelName } from "./chat-models.js";
 
 z.config({ jitless: true });
 

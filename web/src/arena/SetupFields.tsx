@@ -1,6 +1,6 @@
 /** The parts of a setup as form fields: for a whole setup, and for a variation of one. */
 import type { ArenaRecipeDto, ChatEffort, ChatModelOption } from "@holt/shared";
-import type { ArenaRecipeInput } from "../api.js";
+import type { ArenaRecipeInput } from "../api/arena.js";
 import { formatEffortLabel } from "../components/ModelPicker.js";
 import { Fold } from "./common.js";
 import { skillsOf, type SkillDraft } from "./difference.js";

@@ -10,15 +10,14 @@ import {
 } from "@holt/shared";
 import { useCallback, useEffect, useId, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
 import {
-  ApiResponseError,
   fetchProjectCopies,
   isUnsavedRefusal,
   patchProjectName,
   postDeleteCopy,
   postRemoveProject,
-  UnauthorizedError,
-} from "../api.js";
+} from "../api/projects.js";
 import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
 import { ProjectNotes } from "../context/ProjectNotes.js";
 import { useProjects } from "../use-projects.js";

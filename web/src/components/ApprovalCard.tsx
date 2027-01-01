@@ -18,7 +18,9 @@ import {
   type DecideApprovalRequest,
 } from "@holt/shared";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiResponseError, fetchApprovals, postApproval, UnauthorizedError } from "../api.js";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
+import { fetchApprovals, postApproval } from "../api/approvals.js";
+import { useSharedClock } from "../use-clock.js";
 import { DiffView } from "./DiffView.js";
 
 const STATUS_LABELS: Record<Exclude<ApprovalStatus, "pending">, string> = {
@@ -79,26 +81,10 @@ export function ApprovalCard({ approval, level, onUpdate, onUnauthorized }: Appr
     !approval.guard_warning &&
     level === "edit";
 
-  const [remainingMs, setRemainingMs] = useState<number | null>(() => {
-    const expires = Date.parse(approval.expires_at);
-    return Number.isFinite(expires) ? Math.max(0, expires - Date.now()) : null;
-  });
-
-  useEffect(() => {
-    if (!pending) {
-      setRemainingMs(null);
-      return undefined;
-    }
-    const expires = Date.parse(approval.expires_at);
-    if (!Number.isFinite(expires)) {
-      setRemainingMs(null);
-      return undefined;
-    }
-    const tick = () => setRemainingMs(Math.max(0, expires - Date.now()));
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [pending, approval.expires_at]);
+  const expires = Date.parse(approval.expires_at);
+  const hasExpiry = pending && Number.isFinite(expires);
+  const now = useSharedClock(hasExpiry, 1000);
+  const remainingMs = hasExpiry ? Math.max(0, expires - now) : null;
 
   // A tap on the notification opens the chat at `#approval-<id>`: this is the card to show.
   useEffect(() => {

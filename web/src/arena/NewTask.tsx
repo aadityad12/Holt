@@ -8,7 +8,8 @@ import {
 } from "@holt/shared";
 import { useCallback, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { createArenaTask, fetchProjects } from "../api.js";
+import { fetchProjects } from "../api.js";
+import { createArenaTask } from "../api/arena.js";
 import type { PageProps } from "./ArenaPage.js";
 import { BackLink, ErrorText, Fold, useAction, useLoad, useOrigin } from "./common.js";
 import {

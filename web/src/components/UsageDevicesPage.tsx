@@ -1,6 +1,7 @@
 import type { UsageDevice, UsageDevicesResponse } from "@holt/shared";
 import { useEffect, useState } from "react";
-import { fetchUsageDevices, UnauthorizedError } from "../api.js";
+import { UnauthorizedError } from "../api.js";
+import { fetchUsageDevices } from "../api/usage.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";

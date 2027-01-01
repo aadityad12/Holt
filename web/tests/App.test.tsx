@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { notifyProjectsChanged } from "../src/use-projects.js";
 import { UnauthorizedError } from "../src/api.js";
 import { App } from "../src/App.js";
 import { stubPhone } from "./fixtures/phone.js";
@@ -337,17 +338,17 @@ describe("App shell layout, routing, and styles", () => {
   });
 
   it("renders null immediately when client-side route navigation hits UnauthorizedError", async () => {
-    const sessionsSpy = vi
-      .fn<() => Promise<{ sessions: []; providers: []; max_sessions: number }>>()
-      .mockResolvedValueOnce({ sessions: [], providers: [], max_sessions: 4 })
+    const scoutSpy = vi
+      .fn<() => ReturnType<typeof okScout>>()
+      .mockImplementationOnce(okScout)
       .mockRejectedValueOnce(new UnauthorizedError());
 
     const { container } = render(
       <App
         initialEntries={["/dashboard"]}
         loadStatus={okStatus}
-        loadScout={okScout}
-        loadSessions={sessionsSpy}
+        loadScout={scoutSpy}
+        loadSessions={async () => ({ sessions: [], providers: [], max_sessions: 4 })}
       />,
     );
     await waitFor(() => {
@@ -909,5 +910,101 @@ describe("App shell layout, routing, and styles", () => {
       expect(screen.getByText("0.1.0")).toBeTruthy();
     });
     expect(signals.at(-1)!.aborted).toBe(false);
+  });
+
+  it("does not refetch sessions, models, or projects on every route switch, and refreshes them on return or change", async () => {
+    const counts = { sessions: 0, models: 0, projects: 0 };
+    const modelCatalog = {
+      providers: [
+        {
+          provider: "claude",
+          label: "Claude",
+          models: [{ id: "sonnet", display_name: "Sonnet", supported_efforts: [] }],
+          default_model: "sonnet",
+          default_effort: null,
+          source: "cli" as const,
+        },
+      ],
+      last_choice: null,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/status") return jsonResponse(await okStatus());
+      if (url === "/api/scout") return jsonResponse(await okScout());
+      if (url === "/api/scout/pulls") return jsonResponse({ available: true, pulls: [] });
+      if (url === "/api/pending") return jsonResponse({ pending: [] });
+      if (url === "/api/sessions") {
+        counts.sessions += 1;
+        return jsonResponse({ sessions: [], providers: [], max_sessions: 4 });
+      }
+      if (url === "/api/chat/models") {
+        counts.models += 1;
+        return jsonResponse(modelCatalog);
+      }
+      if (url === "/api/projects") {
+        counts.projects += 1;
+        return jsonResponse({ projects: [] });
+      }
+      if (url.startsWith("/api/usage")) {
+        return jsonResponse({
+          summary: {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            total_tokens: 0,
+            cost_usd: 0,
+            unknown_count: 0,
+          },
+          by_day: [],
+          by_month: [],
+          by_provider: [],
+          by_model: [],
+          by_project: [],
+          by_session: [],
+          skipped: { unparsed: 0, unknown_shape: 0 },
+          prices: {
+            version: "1",
+            oldest_checked: null,
+            newest_checked: "2026-12-01",
+            stale: false,
+          },
+          has_active_sessions: false,
+        });
+      }
+      return jsonResponse({});
+    });
+
+    render(<App initialEntries={["/new"]} />);
+    await waitFor(() => {
+      expect(counts).toEqual({ sessions: 1, models: 1, projects: 1 });
+    });
+
+    // Switching across routes must not re-read sessions, models, or projects while fresh.
+    fireEvent.click(screen.getByRole("link", { name: "All work & projects" }));
+    fireEvent.click(app("Scout"));
+    fireEvent.click(app("System"));
+    fireEvent.click(app("Chat"));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(counts).toEqual({ sessions: 1, models: 1, projects: 1 });
+
+    // Adding/renaming/removing a project refreshes projects immediately.
+    await act(async () => {
+      notifyProjectsChanged();
+    });
+    await waitFor(() => {
+      expect(counts.projects).toBe(2);
+    });
+    expect(counts.sessions).toBe(1);
+    expect(counts.models).toBe(1);
+
+    // Coming back to the tab refreshes sessions, models (e.g. sign-in change), and projects.
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "hidden", { value: false, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => {
+      expect(counts).toEqual({ sessions: 2, models: 2, projects: 3 });
+    });
   });
 });

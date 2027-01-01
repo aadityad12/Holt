@@ -24,7 +24,6 @@ import {
   type ChatServerMessage,
   type PauseReason,
   type SessionDto,
-  type StoredChatEvent,
 } from "@holt/shared";
 import {
   memo,
@@ -44,6 +43,15 @@ import {
   putChatPermission,
   UnauthorizedError,
 } from "../api.js";
+import {
+  appendChatEvent,
+  buildChatLog,
+  EMPTY_CHAT_LOG,
+  toItems,
+  type Block,
+  type Item,
+  type Tool,
+} from "../chat/blocks.js";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
 import { useFitInput } from "../chat/fit-input.js";
 import { isSendKey } from "../chat/send-key.js";
@@ -58,7 +66,7 @@ import {
 } from "./AttachmentComposer.js";
 import { DiffView } from "./DiffView.js";
 import { Blockers, blockersOf } from "./Blockers.js";
-import { GivenNote, isGivenNote, saysMore } from "./GivenNote.js";
+import { GivenNote, isGivenNote } from "./GivenNote.js";
 import { HelperRow, isHelperNote } from "./HelperRow.js";
 import { isPeerNote, PeerMessage } from "./PeerMessage.js";
 import {
@@ -188,71 +196,7 @@ const STARTERS = [
   "Explain the code this issue is about.",
 ];
 
-export { isSendKey };
-
-/** One thing in the log: an event, or a tool's use joined with its result. */
-type Tool = {
-  kind: "tool";
-  seq: number;
-  use: Extract<ChatEvent, { type: "tool_use" }> | undefined;
-  result: Extract<ChatEvent, { type: "tool_result" }> | undefined;
-};
-/** `end` is the note that a helper ended, on the one that it was started. */
-type EventItem = { kind: "event"; stored: StoredChatEvent; end?: StoredChatEvent };
-type Item = EventItem | Tool;
-/** Tool calls that follow each other, with the thinking between them, are one run. */
-type Block = EventItem | { kind: "run"; parts: Item[] };
-
-/** Joins each tool_result to the tool_use of the same id; the rest stay as they came. */
-export function toItems(events: readonly StoredChatEvent[]): Item[] {
-  const items: Item[] = [];
-  const tools = new Map<string, Tool>();
-  const helpers = new Map<string, EventItem>();
-  for (const stored of events) {
-    const { event } = stored;
-    if (event.type === "tool_use") {
-      const item: Tool = { kind: "tool", seq: stored.seq, use: event, result: undefined };
-      tools.set(event.id, item);
-      items.push(item);
-    } else if (event.type === "tool_result") {
-      const joined = tools.get(event.id);
-      if (joined !== undefined && joined.result === undefined) {
-        joined.result = event;
-      } else {
-        items.push({ kind: "tool", seq: stored.seq, use: undefined, result: event });
-      }
-    } else if (isHelperNote(stored)) {
-      const helper = stored.event.session_id;
-      const started = helpers.get(helper);
-      if (started !== undefined) started.end = stored;
-      else {
-        const item: EventItem = { kind: "event", stored };
-        helpers.set(helper, item);
-        items.push(item);
-      }
-    } else if (event.type !== "status") {
-      const item: EventItem = { kind: "event", stored };
-      // The line of a switch, over the message that followed it, says what was given too.
-      const before = isGivenNote(event) ? items.at(-2) : undefined;
-      if (isGivenNote(event) && before?.kind === "event" && saysMore(event, before.stored.event))
-        items.splice(-2, 1, item);
-      else items.push(item);
-    }
-  }
-  return items;
-}
-
-function toBlocks(items: readonly Item[]): Block[] {
-  const blocks: Block[] = [];
-  for (const item of items) {
-    const last = blocks.at(-1);
-    if (item.kind === "event" && item.stored.type !== "assistant_thinking_summary") {
-      blocks.push(item);
-    } else if (last?.kind === "run") last.parts.push(item);
-    else blocks.push({ kind: "run", parts: [item] });
-  }
-  return blocks;
-}
+export { isSendKey, toItems };
 
 function oneLine(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
@@ -694,12 +638,20 @@ export function ChatView({
   socketFactory,
   timers,
 }: ChatViewProps) {
-  const [events, setEvents] = useState<StoredChatEvent[]>([]);
+  const [logState, setLogState] = useState(EMPTY_CHAT_LOG);
+  const { blocks } = logState;
   const [truncated, setTruncated] = useState(false);
   const [approvals, setApprovals] = useState<ReadonlyMap<string, ApprovalDto>>(new Map());
   const [streaming, setStreaming] = useState<{ text: string; model?: string | undefined } | null>(
     null,
   );
+  // Gathers fast stream_delta packets to one render per animation frame (or timer when hidden).
+  const streamBuf = useRef<{
+    value: { text: string; model?: string | undefined } | null;
+    dirty: boolean;
+    rafId: number | null;
+    bgTimer: ReturnType<typeof setTimeout> | null;
+  }>({ value: null, dirty: false, rafId: null, bgTimer: null });
   const [liveModelState, setModelState] = useState<ChatModelState | null>(null);
   const [livePermission, setPermission] = useState<ChatPermissionState | null>(null);
   const [agent, setAgent] = useState("starting");
@@ -766,84 +718,160 @@ export function ChatView({
     callbacks.current.onLiveState?.({ agent, connection: shown });
   }, [agent, shown]);
 
-  const receive = useCallback((message: ChatServerMessage): void => {
-    switch (message.type) {
-      case "replay":
-        // Everything, again: what is shown is replaced, so nothing is shown twice.
-        lastSeq.current = message.events.reduce((max, stored) => Math.max(max, stored.seq), 0);
-        setEvents(message.events);
-        setTruncated(message.truncated === true);
-        setApprovals(new Map((message.approvals ?? []).map((approval) => [approval.id, approval])));
-        setStreaming(message.streaming ?? null);
-        setModelState(message.model_state ?? null);
-        setPermission(message.permission ?? null);
-        setAgent(message.status);
-        setQueued(message.queued_count);
-        setQueuedMessages(message.queued_messages ?? []);
-        if (message.queued_count === 0) setQueueOpen(false);
-        setSwitchingTo(null);
-        setProblem("");
-        break;
-      case "event":
-        if (message.event.seq > lastSeq.current) {
-          lastSeq.current = message.event.seq;
-          const { type } = message.event;
-          if (type === "assistant_text" || type === "result" || type === "error") {
-            setStreaming(null);
-          }
-          if (type === "result") callbacks.current.onTurnFinished?.();
-          const next = message.event;
-          setEvents((current) => [...current, next].slice(-CHAT_MAX_STORED_EVENTS));
-        }
-        break;
-      case "stream":
-        setStreaming({ text: message.text, model: message.model });
-        break;
-      case "stream_delta":
-        setStreaming((previous) => ({
-          text: (previous?.text ?? "") + message.delta,
-          model: message.model ?? previous?.model,
-        }));
-        break;
-      case "model_state":
-        setModelState({
-          active: message.active,
-          pending: message.pending ?? null,
-          providers: message.providers,
-        });
-        setSwitchingTo(null);
-        setContinueChoice(null);
-        break;
-      case "permission":
-        setPermission(message.state);
-        break;
-      case "approval": {
-        // The newest word on a request wins, whoever gave it.
-        const { approval } = message;
-        setApprovals((current) => new Map(current).set(approval.id, approval));
-        break;
-      }
-      case "status":
-        setAgent(message.state);
-        setQueued(message.queued_count);
-        setQueuedMessages(message.queued_messages ?? []);
-        if (message.queued_count === 0) setQueueOpen(false);
-        if (message.state === "ended" || message.state === "error") {
-          callbacks.current.onTurnFinished?.();
-        }
-        break;
-      case "error":
-        setSwitchingTo(null);
-        setProblem(PROBLEMS[message.reason] ?? "The chat reported a problem.");
-        break;
+  const cancelStreamFlush = useCallback((): void => {
+    const buf = streamBuf.current;
+    if (buf.rafId !== null) {
+      cancelAnimationFrame(buf.rafId);
+      buf.rafId = null;
+    }
+    if (buf.bgTimer !== null) {
+      clearTimeout(buf.bgTimer);
+      buf.bgTimer = null;
     }
   }, []);
 
+  const flushStream = useCallback((): void => {
+    cancelStreamFlush();
+    const buf = streamBuf.current;
+    if (!buf.dirty) return;
+    buf.dirty = false;
+    setStreaming(buf.value === null ? null : { ...buf.value });
+  }, [cancelStreamFlush]);
+
+  const setStreamNow = useCallback(
+    (next: { text: string; model?: string | undefined } | null): void => {
+      cancelStreamFlush();
+      streamBuf.current.value = next;
+      streamBuf.current.dirty = false;
+      setStreaming(next);
+    },
+    [cancelStreamFlush],
+  );
+
+  const scheduleStreamFlush = useCallback((): void => {
+    const buf = streamBuf.current;
+    if (typeof document !== "undefined" && document.hidden) {
+      // Animation frames pause in background tabs; flush on a short timer instead.
+      if (buf.bgTimer === null) {
+        buf.bgTimer = setTimeout(flushStream, 100);
+      }
+      return;
+    }
+    if (buf.rafId === null) {
+      if (typeof requestAnimationFrame === "function") {
+        buf.rafId = requestAnimationFrame(flushStream);
+      } else {
+        flushStream();
+      }
+    }
+  }, [flushStream]);
+
   useEffect(() => {
-    setEvents([]);
+    if (typeof document === "undefined") return undefined;
+    const onVisibility = () => {
+      if (!document.hidden && streamBuf.current.dirty) flushStream();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      cancelStreamFlush();
+    };
+  }, [cancelStreamFlush, flushStream]);
+
+  const receive = useCallback(
+    (message: ChatServerMessage): void => {
+      switch (message.type) {
+        case "replay":
+          // Everything, again: what is shown is replaced, so nothing is shown twice.
+          lastSeq.current = message.events.reduce((max, stored) => Math.max(max, stored.seq), 0);
+          setLogState(buildChatLog(message.events));
+          setTruncated(message.truncated === true);
+          setApprovals(
+            new Map((message.approvals ?? []).map((approval) => [approval.id, approval])),
+          );
+          setStreamNow(message.streaming ?? null);
+          setModelState(message.model_state ?? null);
+          setPermission(message.permission ?? null);
+          setAgent(message.status);
+          setQueued(message.queued_count);
+          setQueuedMessages(message.queued_messages ?? []);
+          if (message.queued_count === 0) setQueueOpen(false);
+          setSwitchingTo(null);
+          setProblem("");
+          break;
+        case "event":
+          if (message.event.seq > lastSeq.current) {
+            lastSeq.current = message.event.seq;
+            const { type } = message.event;
+            if (type === "assistant_text" || type === "result" || type === "error") {
+              setStreamNow(null);
+            } else if (streamBuf.current.dirty) {
+              flushStream();
+            }
+            if (type === "result") callbacks.current.onTurnFinished?.();
+            const next = message.event;
+            setLogState((current) => appendChatEvent(current, next, CHAT_MAX_STORED_EVENTS));
+          }
+          break;
+        case "stream":
+          setStreamNow({ text: message.text, model: message.model });
+          break;
+        case "stream_delta": {
+          const previous = streamBuf.current.value;
+          streamBuf.current.value = {
+            text: (previous?.text ?? "") + message.delta,
+            model: message.model ?? previous?.model,
+          };
+          streamBuf.current.dirty = true;
+          scheduleStreamFlush();
+          break;
+        }
+        case "model_state":
+          setModelState({
+            active: message.active,
+            pending: message.pending ?? null,
+            providers: message.providers,
+          });
+          setSwitchingTo(null);
+          setContinueChoice(null);
+          break;
+        case "permission":
+          setPermission(message.state);
+          break;
+        case "approval": {
+          // The newest word on a request wins, whoever gave it.
+          const { approval } = message;
+          setApprovals((current) => new Map(current).set(approval.id, approval));
+          break;
+        }
+        case "status":
+          if (message.state === "idle" && streamBuf.current.dirty) {
+            flushStream();
+          } else if (message.state === "ended" || message.state === "error") {
+            setStreamNow(null);
+          }
+          setAgent(message.state);
+          setQueued(message.queued_count);
+          setQueuedMessages(message.queued_messages ?? []);
+          if (message.queued_count === 0) setQueueOpen(false);
+          if (message.state === "ended" || message.state === "error") {
+            callbacks.current.onTurnFinished?.();
+          }
+          break;
+        case "error":
+          setSwitchingTo(null);
+          setProblem(PROBLEMS[message.reason] ?? "The chat reported a problem.");
+          break;
+      }
+    },
+    [flushStream, scheduleStreamFlush, setStreamNow],
+  );
+
+  useEffect(() => {
+    setLogState(EMPTY_CHAT_LOG);
     setTruncated(false);
     setApprovals(new Map());
-    setStreaming(null);
+    setStreamNow(null);
     setModelState(null);
     setPermission(null);
     lastSeq.current = 0;
@@ -867,7 +895,7 @@ export function ChatView({
         setShown(status);
         setRetryIn(detail.retryInSeconds);
         if (status === "disconnected") {
-          setStreaming(null);
+          setStreamNow(null);
           if (detail.closeCode === TERMINAL_CLOSE_SIGNED_OUT) callbacks.current.onUnauthorized?.();
           else if (detail.closeCode === 4429) {
             setProblem(PROBLEMS["too many viewers"]!);
@@ -881,10 +909,11 @@ export function ChatView({
     setShown("connecting");
     next.connect();
     return () => {
+      cancelStreamFlush();
       next.close();
       connection.current = undefined;
     };
-  }, [sessionId, wsPath, socketFactory, timers, receive]);
+  }, [sessionId, wsPath, socketFactory, timers, receive, cancelStreamFlush, setStreamNow]);
 
   const lastInsertedId = useRef<number | null>(null);
   // After the reading of the kept draft above, which would take the place of it.
@@ -930,7 +959,7 @@ export function ChatView({
   // has more to say once the permission is known.
   useLayoutEffect(() => {
     if (follow.current) toLatest();
-  }, [events, streaming, approvals, agent, permission, toLatest]);
+  }, [blocks, streaming, approvals, agent, permission, toLatest]);
 
   // The log shrinks when a phone's keyboard opens: keep the newest lines in sight.
   useEffect(() => {
@@ -956,7 +985,6 @@ export function ChatView({
   // The composer grows with what is typed, up to a few lines.
   const watchInput = useFitInput(input, draft, INPUT_MAX_PX);
 
-  const blocks = useMemo(() => toBlocks(toItems(events)), [events]);
   const modelState = liveModelState ?? initialModelState;
   const providers = useMemo(() => modelState?.providers ?? [], [modelState]);
   const approvalProps = useMemo<Approvals>(

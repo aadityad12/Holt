@@ -1,6 +1,6 @@
 /** How one setup differs from another: in a sentence, for its history, and as a name. */
 import type { ArenaRecipeDto } from "@holt/shared";
-import type { ArenaRecipeInput } from "../api.js";
+import type { ArenaRecipeInput } from "../api/arena.js";
 import { formatEffortLabel } from "../components/ModelPicker.js";
 import type { FileDraft } from "./fields.js";
 import {

@@ -2,7 +2,7 @@
 import type { ArenaMatchesResponse, ArenaTaskKind, ArenaTaskSummaryDto } from "@holt/shared";
 import { useCallback, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { deleteArenaTask, fetchArenaTask } from "../api.js";
+import { deleteArenaTask, fetchArenaTask } from "../api/arena.js";
 import type { PageProps } from "./ArenaPage.js";
 import {
   ArenaLink,

@@ -5,7 +5,8 @@ import type {
   ExperimentVariable,
 } from "@holt/shared";
 import { useId, useState, type FormEvent } from "react";
-import { ApiResponseError, postExperiment, postStopExperiment, UnauthorizedError } from "../api.js";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
+import { postExperiment, postStopExperiment } from "../api/evaluations.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { providerName } from "./usage-format.js";
 

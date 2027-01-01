@@ -15,7 +15,8 @@ import {
   type ReactNode,
 } from "react";
 import { Link } from "react-router-dom";
-import { fetchUsage, UnauthorizedError, usageCsvUrl, type UsageFilterParams } from "../api.js";
+import { UnauthorizedError } from "../api.js";
+import { fetchUsage, usageCsvUrl, type UsageFilterParams } from "../api/usage.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { LoadError } from "./LoadError.js";
 import {
@@ -700,7 +701,11 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
       )}
 
       {loaded === null ? (
-        error === "" && <p role="status">Loading usage…</p>
+        error === "" && (
+          <div className="card usage-loading">
+            <p role="status">Loading usage…</p>
+          </div>
+        )
       ) : (
         <div className="usage-results" aria-busy={loaded.params !== params}>
           <div className="card">

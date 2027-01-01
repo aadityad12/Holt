@@ -30,15 +30,14 @@ import {
   type ReactElement,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
 import {
-  ApiResponseError,
   deleteInboxItem,
   fetchInbox,
   patchInboxItem,
   postInboxItem,
   postInboxSummarize,
-  UnauthorizedError,
-} from "../api.js";
+} from "../api/inbox.js";
 import { relativeTime } from "../relative-time.js";
 import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { CloseIcon, SearchIcon } from "./icons.js";

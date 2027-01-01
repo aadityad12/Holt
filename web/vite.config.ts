@@ -40,7 +40,7 @@ export function isExcludedAssetPath(pathname: string): boolean {
  * demand when the user opens those routes, rather than blocking initial SW precache on every device.
  */
 const ON_DEMAND_CHUNK =
-  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|Changes|ChatPage|DashboardPage|DiffView|EvaluationsPage|HistoryPage|InboxPage|ItemRow|LimitsPage|OwnerShellTab|PicksList|ProjectPage|PublishSheet|PullFiles|PullLists|PullPage|SafeMarkdown|ScoutNotConnected|SyncNotice|TerminalView|UsageDevicesPage|UsagePage|WorkBriefing|WorkView|highlight\.worker|editor|lib|libesm|xterm|usage)[.-]/;
+  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|Changes|ChatPage|DashboardPage|DiffView|EvaluationsPage|HistoryPage|InboxPage|ItemRow|LimitsPage|OwnerShellTab|PicksList|ProjectPage|PublishSheet|PullFiles|PullLists|PullPage|SafeMarkdown|ScoutNotConnected|SyncNotice|TerminalView|UsageDevicesPage|UsagePage|WorkBriefing|WorkView|highlight\.worker|editor|lib|libesm|xterm|usage|history|inbox|publish|arena|evaluations|approvals|files|owner-shell|projects|pulls)[.-]/;
 
 export function isLoadedOnDemand(pathname: string): boolean {
   return ON_DEMAND_CHUNK.test(pathname);

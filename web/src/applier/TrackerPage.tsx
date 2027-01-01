@@ -15,7 +15,8 @@ import {
 } from "@holt/shared";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { apiRequest, patchInboxItem } from "../api.js";
+import { apiRequest } from "../api.js";
+import { patchInboxItem } from "../api/inbox.js";
 import { SearchIcon } from "../components/icons.js";
 import { AddRole, type NewRole } from "./AddRole.js";
 import { ColumnsEditor } from "./ColumnsEditor.js";

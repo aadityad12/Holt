@@ -671,4 +671,76 @@ describe("ChatView", () => {
     expect(sockets[0]!.send).toHaveBeenCalledTimes(2);
     vi.unstubAllGlobals();
   });
+
+  it("batches rapid stream_delta packets to one animation frame, clears on final text, and flushes in background tabs", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    let rafCalls = 0;
+    const cancelSpy = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafCalls++;
+      rafQueue.push(cb);
+      return rafCalls;
+    });
+    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
+
+    const { sockets } = setup([{ type: "user_message", text: "Go" }], "working");
+    act(() => {
+      sockets[0]!.message({ type: "stream_delta", delta: "Hel", model: "claude-sonnet-5-5" });
+      sockets[0]!.message({ type: "stream_delta", delta: "lo ", model: "claude-sonnet-5-5" });
+      sockets[0]!.message({ type: "stream_delta", delta: "**world**", model: "claude-sonnet-5-5" });
+    });
+    // Coalesced into a single animation frame before paint.
+    expect(rafCalls).toBe(1);
+    expect(screen.queryByTestId("chat-streaming")).toBeNull();
+
+    act(() => {
+      rafQueue.shift()!(16);
+    });
+    expect(screen.getByTestId("chat-streaming").textContent).toContain("Hello world");
+
+    // A pending frame is cancelled when the final assistant_text arrives first.
+    act(() => {
+      sockets[0]!.message({ type: "stream_delta", delta: " more" });
+    });
+    expect(rafCalls).toBe(2);
+    act(() => {
+      sockets[0]!.message({
+        type: "event",
+        event: stored({ type: "assistant_text", text: "Hello **world** more" }, 2),
+      });
+    });
+    expect(cancelSpy).toHaveBeenCalledWith(2);
+    expect(screen.queryByTestId("chat-streaming")).toBeNull();
+    expect(screen.getByText(/Hello/).textContent).toContain("world");
+
+    // When the tab is hidden, deltas still flush on a timer even though rAF does not run.
+    vi.useFakeTimers();
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    try {
+      const before = rafCalls;
+      act(() => {
+        sockets[0]!.message({ type: "stream_delta", delta: "Background reply" });
+      });
+      expect(rafCalls).toBe(before);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(screen.getByTestId("chat-streaming").textContent).toContain("Background reply");
+
+      // Returning to the tab flushes any queued delta immediately.
+      act(() => {
+        sockets[0]!.message({ type: "stream_delta", delta: " now visible" });
+      });
+      Object.defineProperty(document, "hidden", { value: false, configurable: true });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(screen.getByTestId("chat-streaming").textContent).toContain(
+        "Background reply now visible",
+      );
+    } finally {
+      Object.defineProperty(document, "hidden", { value: false, configurable: true });
+      vi.unstubAllGlobals();
+    }
+  });
 });

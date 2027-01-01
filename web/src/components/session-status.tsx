@@ -1,5 +1,5 @@
 import { isActiveSessionStatus, type SessionDto } from "@holt/shared";
-import { useEffect, useState } from "react";
+import { useSharedClock } from "../use-clock.js";
 
 /** Its work was cut without the owner asking for it, and goes on when they say so. */
 export function isPaused(
@@ -128,14 +128,8 @@ export function formatSessionEndDetail(
 
 /** How long the agent has run, or ran. */
 export function SessionRuntime({ session }: { session: SessionDto }) {
-  const [now, setNow] = useState(Date.now);
   const live = session.agent_started_at !== null && session.ended_at === null;
-  useEffect(() => {
-    if (!live) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [live]);
+  const now = useSharedClock(live, 1000);
   if (session.agent_started_at === null) return <>not started</>;
   const end = session.ended_at === null ? now : Date.parse(session.ended_at);
   return <>{formatRuntime((end - Date.parse(session.agent_started_at)) / 1000)}</>;

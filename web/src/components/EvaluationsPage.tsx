@@ -5,13 +5,8 @@ import type {
   ExperimentsResponse,
 } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  fetchChatModels,
-  fetchEvaluations,
-  fetchExperiments,
-  rebuildEvaluations,
-  UnauthorizedError,
-} from "../api.js";
+import { fetchChatModels, UnauthorizedError } from "../api.js";
+import { fetchEvaluations, fetchExperiments, rebuildEvaluations } from "../api/evaluations.js";
 import { ExperimentsSection } from "./ExperimentsSection.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
@@ -215,6 +210,8 @@ function EvaluationRow({
 export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [data, setData] = useState<EvaluationsResponse | null>(null);
   const [experiments, setExperiments] = useState<ExperimentsResponse | null>(null);
+  const [experimentsReady, setExperimentsReady] = useState(false);
+  const [modelsReady, setModelsReady] = useState(false);
   const [providers, setProviders] = useState<readonly ChatProviderModelsDto[]>([]);
   const [split, setSplit] = useState(false);
   const [detail, setDetail] = useState(false);
@@ -230,9 +227,14 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
     experimentsRequest.current = controller;
     void fetchExperiments({ signal: controller.signal, onUnauthorized }).then(
       (body) => {
-        if (!controller.signal.aborted) setExperiments(body);
+        if (!controller.signal.aborted) {
+          setExperiments(body);
+          setExperimentsReady(true);
+        }
       },
-      () => undefined,
+      () => {
+        if (!controller.signal.aborted) setExperimentsReady(true);
+      },
     );
   }, [onUnauthorized]);
 
@@ -271,9 +273,14 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
     loadExperiments();
     void fetchChatModels({ signal: modelsController.signal, onUnauthorized }).then(
       (body) => {
-        if (!modelsController.signal.aborted) setProviders(body.providers);
+        if (!modelsController.signal.aborted) {
+          setProviders(body.providers);
+          setModelsReady(true);
+        }
       },
-      () => undefined,
+      () => {
+        if (!modelsController.signal.aborted) setModelsReady(true);
+      },
     );
     return () => {
       request.current?.abort();
@@ -298,84 +305,102 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
           Model and task
         </button>
       </div>
-      {busy && <p role="status">{data === null ? "Loading evaluations…" : "Updating results…"}</p>}
-      {updated && <p role="status">Results updated.</p>}
       {error && <LoadError message={error} onRetry={() => load(data !== null)} />}
-      {data !== null && rows !== undefined && (
-        <div className="card">
-          {rows.length === 0 ? (
-            <p className="usage-empty">No finished sessions to compare yet.</p>
-          ) : (
-            <>
-              <table className="usage-table usage-stack">
-                <thead>
-                  <tr>
-                    <th scope="col">{split ? "Model and task" : "Model"}</th>
-                    {["Sessions", "Tests passed", "PRs merged", "Cost per merged PR", "Time"].map(
-                      (label) => (
-                        <th key={label} scope="col">
-                          {label}
-                        </th>
-                      ),
-                    )}
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => (
-                    <EvaluationRow
-                      key={JSON.stringify([row.provider, row.model, row.mode, row.task_kind])}
-                      group={row}
-                      split={split}
-                      detail={detail}
-                      minimum={data.min_comparison_samples}
-                    />
-                  ))}
-                </tbody>
-              </table>
-              <div className="usage-actions">
-                <button type="button" className="btn-secondary" onClick={() => setDetail(!detail)}>
-                  {detail ? "Hide other figures" : "Show other figures"}
-                </button>
-              </div>
-            </>
-          )}
-          <p className="usage-note">
-            “Too few” means fewer than {data.min_comparison_samples}, not enough to compare. Results
-            also depend on the project and on your own edits.
-          </p>
-        </div>
-      )}
-      {experiments !== null && (
-        <ExperimentsSection
-          experiments={experiments.experiments}
-          taskKinds={experiments.task_kinds}
-          providers={providers}
-          onChanged={loadExperiments}
-          onUnauthorized={onUnauthorized}
-        />
-      )}
-      <div className="usage-disclosures">
-        <details className="usage-disclosure">
-          <summary>How to read this</summary>
-          <div>
-            <ul>
-              <li>Compare rows with the same kind of task.</li>
-              <li>“Likely” is a 95% interval. “Mostly” is the middle half of the sessions.</li>
-              <li>Costs are estimates at API prices. Times and costs are medians.</li>
-              <li>Cost per merged PR only counts PRs where every session has a known price.</li>
-              <li>Each PR counts once in a row. A very quick review round can be missed.</li>
-            </ul>
+      {data === null || !experimentsReady || !modelsReady ? (
+        error === "" && (
+          <div className="card usage-loading">
+            <p role="status">Loading evaluations…</p>
           </div>
-        </details>
-      </div>
-      <footer className="usage-footer">
-        <button type="button" className="btn-quiet" disabled={busy} onClick={() => load(true)}>
-          Update results
-        </button>
-        <a href="/api/evaluations.csv" download>
-          Download CSV
-        </a>
-      </footer>
+        )
+      ) : (
+        <>
+          {busy && <p role="status">Updating results…</p>}
+          {updated && <p role="status">Results updated.</p>}
+          {rows !== undefined && (
+            <div className="card">
+              {rows.length === 0 ? (
+                <p className="usage-empty">No finished sessions to compare yet.</p>
+              ) : (
+                <>
+                  <table className="usage-table usage-stack">
+                    <thead>
+                      <tr>
+                        <th scope="col">{split ? "Model and task" : "Model"}</th>
+                        {[
+                          "Sessions",
+                          "Tests passed",
+                          "PRs merged",
+                          "Cost per merged PR",
+                          "Time",
+                        ].map((label) => (
+                          <th key={label} scope="col">
+                            {label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => (
+                        <EvaluationRow
+                          key={JSON.stringify([row.provider, row.model, row.mode, row.task_kind])}
+                          group={row}
+                          split={split}
+                          detail={detail}
+                          minimum={data.min_comparison_samples}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="usage-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setDetail(!detail)}
+                    >
+                      {detail ? "Hide other figures" : "Show other figures"}
+                    </button>
+                  </div>
+                </>
+              )}
+              <p className="usage-note">
+                “Too few” means fewer than {data.min_comparison_samples}, not enough to compare.
+                Results also depend on the project and on your own edits.
+              </p>
+            </div>
+          )}
+          {experiments !== null && (
+            <ExperimentsSection
+              experiments={experiments.experiments}
+              taskKinds={experiments.task_kinds}
+              providers={providers}
+              onChanged={loadExperiments}
+              onUnauthorized={onUnauthorized}
+            />
+          )}
+          <div className="usage-disclosures">
+            <details className="usage-disclosure">
+              <summary>How to read this</summary>
+              <div>
+                <ul>
+                  <li>Compare rows with the same kind of task.</li>
+                  <li>“Likely” is a 95% interval. “Mostly” is the middle half of the sessions.</li>
+                  <li>Costs are estimates at API prices. Times and costs are medians.</li>
+                  <li>Cost per merged PR only counts PRs where every session has a known price.</li>
+                  <li>Each PR counts once in a row. A very quick review round can be missed.</li>
+                </ul>
+              </div>
+            </details>
+          </div>
+          <footer className="usage-footer">
+            <button type="button" className="btn-quiet" disabled={busy} onClick={() => load(true)}>
+              Update results
+            </button>
+            <a href="/api/evaluations.csv" download>
+              Download CSV
+            </a>
+          </footer>
+        </>
+      )}
     </section>
   );
 }

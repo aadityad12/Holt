@@ -1,5 +1,6 @@
 /** The files that are open in each chat. They outlive the page, so that no typed text is lost. */
-import { ApiResponseError, fetchFile, putFile, UnauthorizedError } from "../api.js";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
+import { fetchFile, putFile } from "../api/files.js";
 import type { KeptView } from "./CodeEditor.js";
 import { FileBuffer } from "./file-buffer.js";
 

@@ -4,14 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   apiRequest,
-  deleteArenaMatch,
-  deleteArenaTask,
   fetchScout,
   fetchStatus,
   redirectToPair,
-  removeWaitingArenaMatch,
   UnauthorizedError,
 } from "../src/api.js";
+import { deleteArenaMatch, deleteArenaTask, removeWaitingArenaMatch } from "../src/api/arena.js";
 import { App } from "../src/App.js";
 
 describe("API client", () => {

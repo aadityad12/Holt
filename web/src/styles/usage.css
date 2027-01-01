@@ -185,6 +185,10 @@ th > .usage-warning {
 }
 
 /* Cost: the answer, then the chart. */
+.usage-loading {
+  min-height: 24rem;
+}
+
 .usage-results[aria-busy="true"] {
   opacity: 0.6;
 }

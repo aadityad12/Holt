@@ -2,7 +2,8 @@
 import type { FileList } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
-import { ApiResponseError, fetchFiles, UnauthorizedError } from "../api.js";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
+import { fetchFiles } from "../api/files.js";
 import { ChangesPanel, type useChanges } from "../changes/Changes.js";
 import { CrossIcon, FolderIcon } from "../components/icons.js";
 import { LoadError } from "../components/LoadError.js";
