@@ -31,6 +31,7 @@ import {
   WorkIcon,
 } from "./icons.js";
 import { WorkSpinner } from "./RunningWork.js";
+import { waitsForOwner, type ChatState } from "./session-status.js";
 import { useBackCloses, useKeyboardOpen, usePhone } from "../phone.js";
 
 interface NavPage {
@@ -121,24 +122,17 @@ function NavEntry({
 }
 
 /** A chat or terminal session, as the rail lists it. */
-export interface NavSession {
+export interface NavSession extends ChatState {
   id: string;
   to: string;
   title: string;
-  /** `waiting`: the agent does nothing more until the owner answers. */
-  state: "waiting" | "active" | "ended";
-  /** Holt paused its work, which waits for the owner's word. */
-  paused?: boolean;
   /** True when the chat has a command running in the background. */
   runningWork?: boolean;
 }
 
 /** What goes on in a chat, in words. */
-function stateOf({ state, paused, runningWork }: NavSession): string {
-  return [
-    paused === true ? "paused" : state === "waiting" ? "waiting for you" : "",
-    runningWork === true ? "command running" : state === "active" ? "running" : "",
-  ]
+function stateOf({ state, label, runningWork }: NavSession): string {
+  return [state === "ended" ? "" : label, runningWork === true ? "command running" : ""]
     .filter(Boolean)
     .join(", ");
 }
@@ -158,7 +152,7 @@ function ChatLink({
     <Link
       to={session.to}
       className={`nav-session${current ? " active" : ""}`}
-      data-state={session.state}
+      data-kind={session.kind}
       aria-current={current ? "page" : undefined}
       title={session.title}
     >
@@ -168,7 +162,7 @@ function ChatLink({
         <span className="nav-session-dot" aria-hidden="true" />
       )}
       <span className="nav-session-title">{session.title}</span>
-      {session.paused === true && !stateShown ? (
+      {session.state === "paused" && !stateShown ? (
         <span className="nav-session-mark" aria-hidden="true">
           Paused
         </span>
@@ -267,7 +261,7 @@ export function PrimaryNav({
 }) {
   const { pathname } = useLocation();
   const activeSessions = sessions.filter(({ state }) => state !== "ended").length;
-  const waitingSessions = sessions.filter(({ state }) => state === "waiting").length;
+  const waitingSessions = sessions.filter(waitsForOwner).length;
   const phone = usePhone();
   const keyboard = useKeyboardOpen();
   const [opened, setOpen] = useState<"more" | "chats" | null>(null);

@@ -15,7 +15,7 @@ import {
   WorkIcon,
 } from "../components/icons.js";
 import type { NavSession } from "../components/PrimaryNav.js";
-import { WorkSpinner } from "../components/RunningWork.js";
+import { ChatRow } from "./ChatRow.js";
 import { useBackCloses, useKeyboardOpen } from "../phone.js";
 import { SYSTEM_PAGES, type HoltApp } from "./app-model.js";
 
@@ -149,20 +149,12 @@ export function MobileBar({
           ) : (
             <ul className="sidebar-list">
               {chatSessions.map((s) => (
-                <li key={s.id}>
-                  <Link
-                    to={s.to}
-                    className={`shell-row${s.to === pathname ? " active" : ""}`}
-                    onClick={() => setSheet(null)}
-                  >
-                    {s.runningWork === true ? (
-                      <WorkSpinner />
-                    ) : s.state === "waiting" || s.state === "active" ? (
-                      <span className="shell-dot" data-state={s.state} aria-hidden="true" />
-                    ) : null}
-                    <span className="shell-row-title">{s.title}</span>
-                  </Link>
-                </li>
+                <ChatRow
+                  key={s.id}
+                  session={s}
+                  current={s.to === pathname}
+                  onOpen={() => setSheet(null)}
+                />
               ))}
             </ul>
           )}

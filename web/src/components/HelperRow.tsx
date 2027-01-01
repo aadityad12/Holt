@@ -8,6 +8,7 @@ import { Link } from "react-router-dom";
 import { ApiResponseError, fetchSession, postStopSession, UnauthorizedError } from "../api.js";
 import { CheckIcon, CrossIcon } from "./icons.js";
 import { formatWorkElapsed, useWorkClock, WorkSpinner } from "./RunningWork.js";
+import { chatState } from "./session-status.js";
 import "./helper-row.css";
 
 const POLL_MS = 4000;
@@ -75,7 +76,11 @@ export function HelperRow({
 
   const state: State =
     last?.event.outcome ??
-    (isOver(session) ? "stopped" : session?.status === "waiting" ? "waiting" : "working");
+    (isOver(session)
+      ? "stopped"
+      : session !== undefined && chatState(session).state === "waiting"
+        ? "waiting"
+        : "working");
   const now = useWorkClock(!over);
   const until = end?.ts ?? (over ? session?.ended_at : undefined);
   const [, model, title] = /^Helper (?:on (.+?)|\w+): (.+)$/s.exec(start.event.text) ?? [];

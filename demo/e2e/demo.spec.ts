@@ -39,7 +39,7 @@ function watchErrors(page: Page): string[] {
 const PAGES: [string, string][] = [
   ["/", "New chat"],
   ["/inbox", "Vector tiles at scale"],
-  ["/dashboard", "Working now"],
+  ["/dashboard", "Under way"],
   ["/picks", "Tiles at the antimeridian render with a seam"],
   ["/picks", "ICS export drops the time zone"],
   ["/picks/new", "Repository"],
@@ -183,9 +183,7 @@ test.describe("on a phone", () => {
     await page.getByRole("link", { name: /^Chats/ }).tap();
     await expect(page.getByRole("heading", { name: "Chats", exact: true })).toBeVisible();
     await expectFits(page);
-    await page
-      .getByRole("link", { name: /Waiting for you: Move the release script to Node/ })
-      .tap();
+    await page.getByRole("link", { name: /Move the release script to Node\s*,\s*Paused/ }).tap();
     await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport({ ratio: 1 });
     await expectFits(page);
   });

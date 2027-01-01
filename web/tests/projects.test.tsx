@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import type { ProjectDto, SessionDto } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation, type InitialEntry } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  type InitialEntry,
+} from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewChatPage } from "../src/components/NewChatPage.js";
 import { repoFromText } from "../src/components/ProjectChoice.js";
@@ -93,12 +100,17 @@ afterEach(() => {
 describe("the project of a new chat", () => {
   beforeEach(() => window.localStorage.clear());
 
-  async function open(path: InitialEntry = "/new", sessions: SessionDto[] = []) {
+  async function open(
+    path: InitialEntry = "/new",
+    sessions: SessionDto[] = [],
+    maxSessions?: number,
+  ) {
     render(
       <MemoryRouter initialEntries={[path]}>
         <NewChatPage
           catalog={CATALOG}
           sessions={sessions}
+          maxSessions={maxSessions}
           onPreference={() => undefined}
           onStarted={async () => undefined}
           onUnauthorized={() => undefined}
@@ -179,6 +191,60 @@ describe("the project of a new chat", () => {
       expect(box().value).toBe("My draft");
     });
 
+    it("belongs to its project, and is not shown in another one", async () => {
+      serve(works);
+      await open(`/new?project=${ALPHA}`);
+      type("About Alpha");
+      cleanup();
+      await open();
+      expect(box().value).toBe("");
+      type("About nothing");
+      cleanup();
+      await open(`/new?project=${ALPHA}`);
+      expect(box().value).toBe("About Alpha");
+      fireEvent.change(select(), { target: { value: EMPTY } });
+      expect(box().value, "left where it was written on an earlier visit").toBe("");
+      fireEvent.change(select(), { target: { value: ALPHA } });
+      expect(box().value).toBe("About Alpha");
+    });
+
+    it("goes along when its project is chosen after it was written", async () => {
+      serve(works);
+      await open();
+      type("Written first");
+      fireEvent.change(select(), { target: { value: ALPHA } });
+      expect(box().value).toBe("Written first");
+      cleanup();
+      await open(`/new?project=${ALPHA}`);
+      expect(box().value).toBe("Written first");
+      fireEvent.change(select(), { target: { value: "" } });
+      expect(box().value).toBe("");
+    });
+
+    it("never replaces the draft another project has", async () => {
+      serve(works);
+      await open(`/new?project=${ALPHA}`);
+      type("Kept in Alpha");
+      cleanup();
+      await open(`/new?project=${EMPTY}`);
+      type("Just typed");
+      fireEvent.change(select(), { target: { value: ALPHA } });
+      expect(box().value).toBe("Kept in Alpha");
+      fireEvent.change(select(), { target: { value: EMPTY } });
+      expect(box().value).toBe("Just typed");
+    });
+
+    it("is not given to the last project by what comes from the Inbox", async () => {
+      serve(works);
+      await open();
+      fireEvent.change(select(), { target: { value: ALPHA } });
+      cleanup();
+      await open({ pathname: "/new", state: { prefillMessage: "From the Inbox" } });
+      expect(select().value).toBe("");
+      fireEvent.change(select(), { target: { value: EMPTY } });
+      expect(box().value, "it stays when a project is chosen").toBe("From the Inbox");
+    });
+
     it("works on where nothing can be stored", async () => {
       serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
       vi.stubGlobal("localStorage", {
@@ -255,7 +321,177 @@ describe("the project of a new chat", () => {
     await open(`/new?project=${EMPTY}`, [
       chat("a", { project: { id: EMPTY, name: "Notes", repo: null } }),
     ]);
-    expect(screen.getByText(/Stop it before you start another/)).toBeTruthy();
+    expect(screen.getByText(/This folder has one chat at a time/)).toBeTruthy();
+  });
+
+  describe("when there is no place", () => {
+    const inNotes = { project: { id: EMPTY, name: "Notes", repo: null } };
+    const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+    const type = (value: string) =>
+      fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value } });
+
+    it("does not offer Send for a folder whose chat works, and does once that is stopped", async () => {
+      const posted = serve({
+        "GET /api/projects": [200, { projects: PROJECTS }],
+        "POST /api/sessions/a/stop": [200, { session: chat("a", { status: "ended" }) }],
+      });
+      await open(`/new?project=${EMPTY}`, [chat("a", { ...inNotes, agent_state: "working" })]);
+      type("Sort my notes");
+      expect(button("Send").disabled).toBe(true);
+      expect(screen.getByRole("link", { name: "Chat a" }).getAttribute("href")).toBe(
+        "/work/a/chat",
+      );
+      fireEvent.click(button("Stop: Chat a"));
+      await settle();
+      expect(posted.map(({ path }) => path)).toEqual(["/api/sessions/a/stop"]);
+      expect(button("Send").disabled).toBe(false);
+      expect(screen.queryByRole("link", { name: "Chat a" })).toBeNull();
+    });
+
+    it("leaves Send to a folder whose chat can rest, but not when a command runs in it", async () => {
+      serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+      const idle = chat("a", { ...inNotes, agent_state: "idle" });
+      await open(`/new?project=${EMPTY}`, [idle]);
+      type("Sort my notes");
+      expect(button("Send").disabled).toBe(false);
+      cleanup();
+      const work = [
+        {
+          id: "1-1",
+          command: "make",
+          started_at: CREATED,
+          line: null,
+          progress: null,
+          checked: true,
+        },
+      ];
+      await open(`/new?project=${EMPTY}`, [{ ...idle, work }]);
+      expect(button("Send").disabled).toBe(true);
+    });
+
+    it("says so when every place is taken, and not when one of the chats can rest", async () => {
+      serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+      const busy = [chat("a", { agent_state: "working" }), chat("b", { agent_state: "waiting" })];
+      await open("/new", busy, 2);
+      type("Hello");
+      expect(screen.getByText(/Every place is taken: 2 are active/)).toBeTruthy();
+      expect(button("Send").disabled).toBe(true);
+      cleanup();
+      await open("/new", [busy[0]!, chat("b", { agent_state: "idle" })], 2);
+      expect(button("Send").disabled).toBe(false);
+      cleanup();
+      await open("/new", busy, 3);
+      expect(button("Send").disabled).toBe(false);
+    });
+
+    it("shows what the server says is in the way, idle first, and sends again once one is stopped", async () => {
+      let full = true;
+      const posted = serve({
+        "GET /api/projects": [200, { projects: PROJECTS }],
+        "POST /api/sessions": () =>
+          full
+            ? [
+                409,
+                {
+                  error: "2 sessions are active already",
+                  blockers: [
+                    chat("a", { agent_state: "working" }),
+                    chat("b", { agent_state: "idle" }),
+                  ],
+                },
+              ]
+            : [201, { session: chat("holt-00000001") }],
+        "POST /api/sessions/b/stop": () => {
+          full = false;
+          return [200, { session: chat("b", { status: "ended" }) }];
+        },
+      });
+      await open();
+      await send("Do not lose this");
+      expect(screen.getByRole("alert").textContent).toBe("2 sessions are active already");
+      expect(
+        screen
+          .getAllByRole("link")
+          .map(({ textContent, parentElement }) => [
+            textContent,
+            parentElement!.querySelector(".session-state")!.textContent,
+          ]),
+      ).toEqual([
+        ["Chat b", "Ready"],
+        ["Chat a", "Working"],
+      ]);
+      fireEvent.click(button("Stop and send: Chat b"));
+      await settle();
+      expect(posted.map(({ path }) => path)).toEqual([
+        "/api/sessions",
+        "/api/sessions/b/stop",
+        "/api/sessions",
+      ]);
+      expect(posted[2]!.body["message"]).toBe("Do not lose this");
+    });
+
+    it("keeps what the owner made of a hand-over when they look at a chat in the way", async () => {
+      serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+      const busy = chat("a", { agent_state: "working" });
+      const page = (
+        <NewChatPage
+          catalog={CATALOG}
+          sessions={[busy]}
+          maxSessions={1}
+          onPreference={() => undefined}
+          onStarted={async () => undefined}
+          onUnauthorized={() => undefined}
+        />
+      );
+      function Other() {
+        const navigate = useNavigate();
+        return <button onClick={() => navigate(-1)}>Back</button>;
+      }
+      render(
+        <MemoryRouter initialEntries={[{ pathname: "/new", state: { prefillMessage: "Saved" } }]}>
+          <Routes>
+            <Route path="/new" element={page} />
+            <Route path="*" element={<Other />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      await settle();
+      fireEvent.change(select(), { target: { value: ALPHA } });
+      type("Saved, and my question");
+      fireEvent.click(screen.getByRole("link", { name: "Chat a" }));
+      fireEvent.click(button("Back"));
+      await settle();
+      expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe(
+        "Saved, and my question",
+      );
+      expect(select().value).toBe(ALPHA);
+    });
+
+    it("says when the chat in the way could not be stopped", async () => {
+      serve({
+        "GET /api/projects": [200, { projects: PROJECTS }],
+        "POST /api/sessions/a/stop": [502, { error: "The runner does not answer." }],
+      });
+      await open(`/new?project=${EMPTY}`, [chat("a", { ...inNotes, agent_state: "working" })]);
+      type("Sort my notes");
+      fireEvent.click(button("Stop: Chat a"));
+      await settle();
+      expect(screen.getByRole("alert").textContent).toBe("The runner does not answer.");
+      expect(button("Send").disabled).toBe(true);
+    });
+
+    it("drops the complaint when another project is chosen", async () => {
+      serve({
+        "GET /api/projects": [200, { projects: PROJECTS }],
+        "POST /api/sessions": [409, { error: "No room", blockers: [chat("a")] }],
+      });
+      await open();
+      await send("Hello");
+      expect(screen.getByRole("alert")).toBeTruthy();
+      fireEvent.change(select(), { target: { value: ALPHA } });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("link", { name: "Chat a" })).toBeNull();
+    });
   });
 
   it("adds a project in the same place and chooses it", async () => {
@@ -416,7 +652,7 @@ describe("chats by project in Work", () => {
     expect(within(alpha).getByRole("link", { name: "Alpha" }).getAttribute("href")).toBe(
       `/projects/${ALPHA}`,
     );
-    expect(screen.getByRole("region", { name: "Projects" }).textContent).toContain("2 running");
+    expect(screen.getByRole("region", { name: "Projects" }).textContent).toContain("2 active");
   });
 
   it("can retry the project list independently of sessions", () => {

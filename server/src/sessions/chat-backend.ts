@@ -1,4 +1,4 @@
-import type { ChatEffort, ChatPermission, SessionMode } from "@holt/shared";
+import type { AgentState, ChatEffort, ChatPermission, SessionMode } from "@holt/shared";
 import type { StoredAttachmentRecord } from "../chat/attachments.js";
 import type { ChatKind } from "./providers.js";
 import type { TmuxSessionInfo } from "./runner.js";
@@ -54,6 +54,8 @@ export interface ChatBackend {
   stop(id: string): Promise<void>;
   /** `missing` when this process holds no runner of that session (after a restart). */
   status(id: string): TmuxSessionInfo;
+  /** What the viewers of a chat are told its agent does; undefined while none runs. */
+  agentState(id: string): AgentState | undefined;
   /** Whether a turn runs, or something waits to be sent. */
   working(id: string): boolean;
   /** Pauses the work at the next point where no step is cut. Asked again, it changes nothing. */
@@ -62,6 +64,8 @@ export interface ChatBackend {
   keepWorking(id: string): void;
   /** The work of a paused chat goes on; `goOn` as in `ChatStartRequest`. */
   resume(id: string, goOn: boolean): void;
+  /** How long a chat has had nothing to do; undefined when it has, or somebody watches it. */
+  quietFor(id: string): number | undefined;
   /**
    * Ends the runner of a chat that has had nothing to do for `quietMs`, and keeps what waits to
    * be sent. Undefined, with nothing done, when it is not so. Decided in one step, so a message

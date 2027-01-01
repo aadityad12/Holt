@@ -58,8 +58,7 @@ import { LoadError } from "./LoadError.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
 import { ScoutNotConnected } from "./ScoutNotConnected.js";
-import { isIdle } from "./session-status.js";
-import { needsOwner } from "./SessionRow.js";
+import { chatState, isIdle, needsOwner } from "./session-status.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
 export interface PicksListProps {
@@ -864,7 +863,8 @@ function PickCard({
         : activeSession !== undefined
           ? needsOwner(activeSession)
             ? { kind: "warn", text: "The agent is waiting for you" }
-            : isIdle(activeSession)
+            : isIdle(activeSession) ||
+                (chatState(activeSession).state === "ready" && !activeSession.work?.length)
               ? { kind: "ok", text: "The agent is done for now" }
               : { kind: "ok", text: "The agent is on it" }
           : known !== undefined && (known.state === "taken" || known.state === "maybe")

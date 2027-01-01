@@ -1,6 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { sessionResponseSchema, sessionsResponseSchema, type SessionDto } from "@holt/shared";
+import {
+  sessionErrorSchema,
+  sessionResponseSchema,
+  sessionsResponseSchema,
+  type SessionDto,
+} from "@holt/shared";
 import { describe, expect, it, vi } from "vitest";
 import { AgentEventService } from "../src/events/service.js";
 import { ORIGIN } from "./dispatch-helpers.js";
@@ -441,6 +446,10 @@ describe("limits and concurrency", () => {
           ok: false,
           status: 429,
           error: "2 sessions are active already; stop one first",
+          blockers: expect.arrayContaining([
+            expect.objectContaining({ key: "a/a#1" }),
+            expect.objectContaining({ key: "b/b#1" }),
+          ]),
         });
         expect(s.rows("session.refused").map(detailOf)).toMatchObject([
           { key: "c/c#1", status: 429 },
@@ -469,6 +478,7 @@ describe("limits and concurrency", () => {
           status: 429,
           error:
             "2 sessions are active already (1 in Work, 1 background document run); stop one first",
+          blockers: [expect.objectContaining({ key: "a/a#1" })],
         });
         documents = 0;
         expect(manager.atCapacity()).toBe(false);
@@ -1389,7 +1399,9 @@ describe("the session API", () => {
         expect((await s.post({ key: "p/q#1", provider: "claude" })).statusCode).toBe(201);
         const limited = await s.post({ key: "x/y#1", provider: "claude" });
         expect(limited.statusCode).toBe(429);
-        expect(limited.json()).toEqual({ error: "2 sessions are active already; stop one first" });
+        const { error, blockers } = sessionErrorSchema.parse(limited.json());
+        expect(error).toBe("2 sessions are active already; stop one first");
+        expect(blockers?.map(({ key }) => key).sort()).toEqual([KEY, "p/q#1"]);
       },
       { sessions: { max_sessions: 2 } },
     );

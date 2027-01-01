@@ -90,10 +90,13 @@ describe("appOf", () => {
   });
 });
 
+const WAITING = { state: "waiting", label: "Needs approval", kind: "warn" } as const;
+const WORKING = { state: "working", label: "Working", kind: "busy" } as const;
+const ENDED = { state: "ended", label: "Ended", kind: "ended" } as const;
 const sessions: NavSession[] = [
-  { id: "1", to: chatPath, title: "Review release", state: "active" },
-  { id: "2", to: "/work/holt-00000002/chat", title: "Review docs", state: "waiting" },
-  { id: "3", to: "/work/holt-00000003/chat", title: "Old release", state: "ended" },
+  { id: "1", to: chatPath, title: "Review release", ...WORKING },
+  { id: "2", to: "/work/holt-00000002/chat", title: "Review docs", ...WAITING },
+  { id: "3", to: "/work/holt-00000003/chat", title: "Old release", ...ENDED },
 ];
 const themeSwitch = <button type="button">Dark</button>;
 const apps = {
@@ -211,13 +214,13 @@ describe("ChatSidebar", () => {
     const waiting = screen.getByRole("region", { name: "Waiting for you" });
     const recent = screen.getByRole("region", { name: "Recent chats" });
     expect(screen.getAllByRole("region")).toEqual([waiting, recent]);
-    expect(within(waiting).getByRole("link")).toBe(link("Review docs, waiting for you"));
+    expect(within(waiting).getByRole("link")).toBe(link("Review docs,Needs approval"));
     expect(within(recent).getByRole("heading", { name: "Recent" })).toBeTruthy();
     expect(within(recent).getAllByRole("link")).toEqual([
-      link("Review release, running"),
+      link("Review release,Working"),
       link("Old release"),
     ]);
-    expect(screen.getByRole("link", { current: "page" })).toBe(link("Review release, running"));
+    expect(screen.getByRole("link", { current: "page" })).toBe(link("Review release,Working"));
     expect(link("New chat").getAttribute("href")).toBe("/new");
     expect(link("All work & projects").getAttribute("href")).toBe("/work");
   });
@@ -226,7 +229,7 @@ describe("ChatSidebar", () => {
     renderAt(<Sidebar />);
     filter("  DOCS   rev ");
     expect(screen.queryByRole("region", { name: "Recent chats" })).toBeNull();
-    expect(link("Review docs, waiting for you")).toBeTruthy();
+    expect(link("Review docs,Needs approval")).toBeTruthy();
     filter("nothing");
     expect(screen.getByText("No matching chats.")).toBeTruthy();
     press("Escape");
@@ -300,13 +303,13 @@ it("keeps the All view focused on existing projects when there are no sessions",
 
 describe("CommandPalette", () => {
   const chats: PaletteChat[] = [
-    { id: "1", to: chatPath, title: "Release notes", app: "chat", state: "active" },
+    { id: "1", to: chatPath, title: "Release notes", app: "chat", ...WORKING },
     {
       id: "2",
       to: "/work/holt-00000002/chat",
       title: "Release fix",
       app: "scout",
-      state: "waiting",
+      ...WAITING,
     },
   ];
 
@@ -469,7 +472,7 @@ describe("MobileBar", () => {
     expect(chat().ariaExpanded).toBe("false");
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(chat());
-    fireEvent.click(link("Review release"));
+    fireEvent.click(link("Review release,Working"));
     expect(screen.getByTestId("pathname").textContent).toBe(chatPath);
     expect(screen.queryByRole("dialog")).toBeNull();
   });

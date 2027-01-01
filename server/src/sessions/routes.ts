@@ -121,6 +121,7 @@ function answer(reply: FastifyReply, outcome: SessionOutcome, created = false) {
     return reply.code(outcome.status).send({
       error: outcome.error,
       ...(outcome.availability === undefined ? {} : { availability: outcome.availability }),
+      ...(outcome.blockers === undefined ? {} : { blockers: outcome.blockers }),
     });
   }
   const body: SessionResponse = sessionResponseSchema.parse({ session: outcome.session });

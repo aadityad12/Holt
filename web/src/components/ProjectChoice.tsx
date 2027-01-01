@@ -187,6 +187,7 @@ export function ProjectChoice({
   const select = useRef<HTMLSelectElement>(null);
   const busy =
     chosen !== undefined &&
+    chosen.repo !== null &&
     sessions.some(
       (session) =>
         session.project?.id === chosen.id &&
@@ -236,9 +237,7 @@ export function ProjectChoice({
         />
       ) : !busy ? null : (
         <p className="field-hint">
-          {chosen.repo === null
-            ? "A chat is running in this project. Stop it before you start another here."
-            : "A chat is running in this project, so this one will work in a separate copy."}
+          Another chat works in this project, so this one will work in a separate copy.
         </p>
       )}
     </div>

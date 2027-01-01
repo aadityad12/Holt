@@ -10,7 +10,7 @@ import {
   RailIcon,
   SearchIcon,
 } from "../components/icons.js";
-import { WorkSpinner } from "../components/RunningWork.js";
+import { ChatMark, ChatTag } from "../shell/ChatRow.js";
 import { useKept } from "./layout.js";
 import { groupByRepo, parsePins, togglePin, type RepoGroup, type ScoutChat } from "./repos.js";
 
@@ -18,28 +18,15 @@ const PINS = "holt:scout:pins";
 /** Of the ended chats of one repository, before "Show more". */
 const ENDED_SHOWN = 4;
 
-const STATE = { waiting: "Waiting for you", active: "Under way", ended: "Ended" };
-
 function ChatRow({ chat }: { chat: ScoutChat }) {
   return (
     <li>
       <NavLink to={chat.to} className="shell-row scout-chat" title={chat.title}>
-        {chat.runningWork ? (
-          <span className="scout-chat-work" title="A command is running">
-            <WorkSpinner />
-            <span className="visually-hidden">A command is running: </span>
-          </span>
-        ) : (
-          <>
-            {chat.state === "ended" ? null : (
-              <span className="shell-dot" data-state={chat.state} aria-hidden="true" />
-            )}
-            <span className="visually-hidden">{STATE[chat.state]}: </span>
-          </>
-        )}
+        <ChatMark {...chat} />
         {chat.number === null ? null : <span className="scout-chat-number">#{chat.number}</span>}
         <span className="shell-row-title">{chat.title}</span>
         {chat.replied ? <span className="scout-tag">Reply</span> : null}
+        <ChatTag {...chat} />
       </NavLink>
     </li>
   );

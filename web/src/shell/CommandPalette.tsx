@@ -12,14 +12,12 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { AppSymbol, CloseIcon, SearchIcon } from "../components/icons.js";
+import type { NavSession } from "../components/PrimaryNav.js";
+import { ChatMark, ChatTag } from "./ChatRow.js";
 import { appOf, APP_LABELS, SYSTEM_PAGES, type HoltApp } from "./app-model.js";
 
-export interface PaletteChat {
-  id: string;
-  to: string;
-  title: string;
+export interface PaletteChat extends NavSession {
   app: "chat" | "scout";
-  state: "waiting" | "active" | "ended";
 }
 
 interface PaletteItem {
@@ -27,6 +25,7 @@ interface PaletteItem {
   label: string;
   group: "Apps" | "Chats" | "System";
   tag?: string;
+  chat?: PaletteChat;
   to: string;
   external?: boolean;
 }
@@ -99,6 +98,7 @@ export function CommandPalette({
       label: c.title,
       group: "Chats",
       tag: APP_LABELS[c.app as HoltApp],
+      chat: c,
       to: c.to,
     }));
 
@@ -202,7 +202,9 @@ export function CommandPalette({
                   onClick={() => choose(item)}
                 >
                   {item.group !== "Chats" && <AppSymbol name={appOf(item.to)} />}
+                  {item.chat === undefined ? null : <ChatMark {...item.chat} />}
                   <span className="palette-item-label">{item.label}</span>
+                  {item.chat === undefined ? null : <ChatTag {...item.chat} />}
                   {item.tag ? <span className="palette-item-tag">{item.tag}</span> : null}
                 </button>
               </li>

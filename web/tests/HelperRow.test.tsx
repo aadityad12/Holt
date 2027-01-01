@@ -103,7 +103,7 @@ describe("a helper in the chat that started it", () => {
   });
 
   it("says that it waits for the owner", async () => {
-    says({ status: "waiting" });
+    says({ agent_state: "waiting" });
     await show([START]);
     expect(row().textContent).toContain("Needs your approval");
     expect(screen.getByRole("link", { name: "Review" }).getAttribute("href")).toBe(
