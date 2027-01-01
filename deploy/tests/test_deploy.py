@@ -228,8 +228,98 @@ echo after
     def test_no_package_manager_is_loud(self) -> None:
         source = PROVISION.read_text()
         for line in source.splitlines():
-            if re.search(r"\b(apt-get|npm) (update|install)\b", line) and not line.lstrip().startswith("#"):
+            if re.search(r"\b(apt_get|npm) (update|install)\b", line) and not line.lstrip().startswith("#"):
                 self.assertIn("quietly ", line)
+        calls = [line.strip() for line in source.splitlines() if re.match(r"\s*[^#]*\bapt-get\b", line)]
+        self.assertEqual(calls, ['apt-get "$@" || code=$?'] * 2)
+
+
+class ProvisionWaitsForAptTest(unittest.TestCase):
+    """Ubuntu updates itself, and setup waits for that instead of stopping with an error."""
+
+    HOLD = (
+        "import fcntl, sys, time\n"
+        "file = open(sys.argv[1], 'w')\n"
+        "fcntl.lockf(file, fcntl.LOCK_EX)\n"
+        "print('held', flush=True)\n"
+        "time.sleep(float(sys.argv[2]))\n"
+    )
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.lock = self.folder / "lists-lock"
+        self.calls = self.folder / "calls"
+        self.calls.touch()
+
+    def hold(self, seconds: float) -> int:
+        holder = subprocess.Popen(
+            [sys.executable, "-c", self.HOLD, str(self.lock), str(seconds)], stdout=subprocess.PIPE, text=True
+        )
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        assert holder.stdout is not None
+        self.addCleanup(holder.stdout.close)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        return holder.pid
+
+    def update(self, apt_get: str, minutes: int = 1) -> subprocess.CompletedProcess[str]:
+        """Runs apt_update_if_needed with APT_GET as the body of apt-get, which also counts its runs."""
+        source = PROVISION.read_text()
+        names = ("quietly", "apt_user", "until_apt_is_free", "wait_for_apt", "apt_get", "apt_update_if_needed")
+        found = [re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", source, re.MULTILINE | re.DOTALL) for name in names]
+        functions = "".join(match.group(0) for match in found if match)
+        script = f"""
+set -euo pipefail
+TMP_DIR={self.folder} NEED_APT_UPDATE=1 APT_WAIT_MINUTES={minutes}
+APT_LOCKS=(/nowhere/lock {shlex.quote(str(self.lock))})
+die() {{ echo "provision: $*" >&2; exit 1; }}
+apt-get() {{ echo "$*" >>{self.calls}; {apt_get}; }}
+{functions}
+apt_update_if_needed
+echo after
+"""
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30)
+
+    def test_says_nothing_when_apt_is_free(self) -> None:
+        self.lock.touch()
+        result = self.update("true")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.splitlines(), ["  reading the package lists done", "after"])
+
+    def test_waits_for_the_program_that_holds_a_lock_and_names_it(self) -> None:
+        pid = self.hold(1)
+        result = self.update("true")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        first, *rest = result.stdout.splitlines()
+        self.assertRegex(first, rf"^  waiting while another program installs updates \(\S+, process {pid}\) done$")
+        self.assertEqual(rest, ["  reading the package lists done", "after"])
+        self.assertEqual(self.calls.read_text().splitlines(), ["update -qq"])
+
+    def test_stops_with_the_name_of_a_program_that_never_finishes(self) -> None:
+        pid = self.hold(60)
+        result = self.update("true", minutes=0)
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr, rf"After 0 minutes another program \(\S+, process {pid}\) is still installing")
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_tries_again_when_another_program_got_in_first(self) -> None:
+        # The first apt-get finds the lock taken, as by an update that started just before it.
+        hold = shlex.join([sys.executable, "-c", self.HOLD, str(self.lock), "1"])
+        ready = self.folder / "ready"
+        result = self.update(
+            f'[[ $(wc -l <{self.calls}) != 1 ]] || {{ {hold} >{ready} & until [[ -s {ready} ]]; do sleep 0.05; done; return 100; }}'
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.splitlines(), ["  reading the package lists done", "after"])
+        self.assertEqual(self.calls.read_text().splitlines(), ["update -qq", "update -qq"])
+
+    def test_does_not_try_again_after_an_ordinary_failure(self) -> None:
+        result = self.update("echo E: no network >&2; return 100")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("E: no network", result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["update -qq"])
 
 
 def unit_settings(unit: Path = UNIT) -> dict[str, list[str]]:

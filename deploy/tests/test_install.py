@@ -763,7 +763,7 @@ class UpgradeScriptTest(unittest.TestCase):
         self.assertLess(trap, source.index("stop_holt\n"))
         self.assertIn("trap 'echo; say \"stopped\"; exit 130' INT TERM HUP", source)
         # The tarball is checked, and Holt keeps running, before the trap is set.
-        for check in ("sha256sum --check", "version_lt", "need_space", "need_network"):
+        for check in ("sha256sum --check", "version_lt", "need_space", "need_network", "--wait-for-apt"):
             self.assertLess(source.index(check), trap, check)
         self.assertNotIn("/tmp/", source)
         self.assertNotIn("/run/lock/", COMMON.read_text())

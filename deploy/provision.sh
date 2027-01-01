@@ -103,6 +103,11 @@ OWNER=${HOLT_OWNER:-${SUDO_USER:-}}
 
 export DEBIAN_FRONTEND=noninteractive
 
+# Who installs software on Ubuntu holds these, and everybody else is refused meanwhile.
+APT_LOCKS=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock
+  /var/cache/apt/archives/lock)
+APT_WAIT_MINUTES=30
+
 STATUS=unchanged
 NEED_APT_UPDATE=0
 APT_UPDATED_ONCE=0
@@ -325,9 +330,57 @@ quietly() {
   echo "done"
 }
 
+# Says which program holds one of apt's locks, and is false when none does. It only looks:
+# taking a lock to try it could make Ubuntu's own update fail.
+apt_user() {
+  local command pid path lock
+  while read -r command pid path; do
+    for lock in "${APT_LOCKS[@]}"; do
+      if [[ $path == "$lock" ]]; then
+        echo "$command, process $pid"
+        return 0
+      fi
+    done
+  done < <(lslocks --noheadings --raw --output COMMAND,PID,PATH 2>/dev/null)
+  return 1
+}
+
+until_apt_is_free() {
+  local user end=$((SECONDS + APT_WAIT_MINUTES * 60))
+  while user=$(apt_user); do
+    if ((SECONDS >= end)); then
+      echo "After $APT_WAIT_MINUTES minutes another program ($user) is still installing software."
+      echo "Let it finish or close it, then run this again."
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+# A new Ubuntu machine updates itself soon after it starts, which can take minutes.
+wait_for_apt() {
+  local user
+  if user=$(apt_user); then
+    quietly "waiting while another program installs updates ($user)" until_apt_is_free
+  fi
+}
+
+# apt_get ARGUMENT...: apt-get, and once more if another program got in just before it.
+apt_get() {
+  local code=0
+  apt-get "$@" || code=$?
+  if ((code)) && apt_user >/dev/null; then
+    until_apt_is_free || return
+    code=0
+    apt-get "$@" || code=$?
+  fi
+  return "$code"
+}
+
 apt_update_if_needed() {
   if ((NEED_APT_UPDATE)); then
-    quietly "reading the package lists" apt-get update -qq
+    wait_for_apt
+    quietly "reading the package lists" apt_get update -qq
     NEED_APT_UPDATE=0
     APT_UPDATED_ONCE=1
   fi
@@ -337,7 +390,8 @@ apt_update_if_needed() {
 apt_get_install() {
   local what=$1
   shift
-  quietly "installing $what" apt-get install -y -qq \
+  wait_for_apt
+  quietly "installing $what" apt_get install -y -qq \
     -o Dpkg::Options::=--force-confdef \
     -o Dpkg::Options::=--force-confold \
     "$@"
@@ -2019,8 +2073,14 @@ step_ntfy_serve() {
 
 # --- main ------------------------------------------------------------------
 
+WAIT_FOR_APT_ONLY=0
 while (($#)); do
   case $1 in
+  # For upgrade.sh, which waits while Holt still runs. Nothing else happens.
+  --wait-for-apt)
+    WAIT_FOR_APT_ONLY=1
+    shift
+    ;;
   --only)
     (($# >= 2)) || die "--only takes the steps to run, such as --only packages,users,tailscale"
     HOLT_ONLY=$2
@@ -2037,6 +2097,10 @@ done
 . /etc/os-release
 [[ $ID == ubuntu ]] || die "this script is for Ubuntu, found $ID"
 dpkg --compare-versions "$VERSION_ID" ge 24.04 || die "needs Ubuntu 24.04 or newer, found $VERSION_ID"
+if ((WAIT_FOR_APT_ONLY)); then
+  wait_for_apt
+  exit 0
+fi
 
 # LaTeX is there for Applier's resumes only, so it is kept where it already is and
 # otherwise added when asked for: HOLT_LATEX=yes, --only latex, or install.sh --latex.

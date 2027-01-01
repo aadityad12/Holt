@@ -217,6 +217,8 @@ mv "$OPT_DIR/.unpack/$top" "$NEW_DIR"
 rmdir "$OPT_DIR/.unpack"
 rm -rf "$FAILED_DIR" "$OLD_DIR" "$ROLLBACK_LOG"
 report unpack "Holt $NEW_VERSION"
+# The new provision.sh may install packages, and would wait for this with Holt stopped.
+"$NEW_DIR/deploy/provision.sh" --wait-for-apt || die "nothing was changed: see above"
 
 LOCAL_SOCKET_ACTIVE=0
 if local_socket_active; then

@@ -22,7 +22,8 @@ sudo /opt/holt/app/deploy/upgrade.sh holt-<version>-linux-x64.tar.gz
 ```
 
 Either way, it checks the file against its `.sha256` and its name before it stops
-anything, and refuses an older version than the one installed. Then it:
+anything, and refuses an older version than the one installed. If Ubuntu is
+installing its own updates, it waits for them while Holt keeps running. Then it:
 
 1. stops Holt (open pages lose their connection for a minute or two);
 2. backs the database up into `/var/lib/holt/backups`;

@@ -109,6 +109,12 @@ hand"](install.md#a-holt-set-up-by-hand).
 DNS does not work, or a firewall blocks the host. Nothing was changed. Check
 with `curl -I https://deb.nodesource.com/`.
 
+**"waiting while another program installs updates".** A new Ubuntu machine updates
+itself soon after it starts, and only one program can install software at a time.
+Setup goes on by itself when that is done, which can take some minutes. After 30
+minutes it stops and names the program. Let that finish, then run the same command
+again.
+
 **"needs about N MB free".** Make room on that disk (`df -h` shows which) and
 run the command again.
 
