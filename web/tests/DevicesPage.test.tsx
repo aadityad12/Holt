@@ -187,18 +187,19 @@ describe("pairing a phone", () => {
     vi.useFakeTimers();
     press("Pair a device");
     await act(() => vi.advanceTimersByTimeAsync(10));
-    expect(api.of("POST", "/api/devices/pairing-codes")).toMatchObject([
-      { body: { scope: "full" }, contentType: "application/json" },
-    ]);
+    // Installing Tailscale can take longer than a code lives.
+    expect(api.of("POST", "/api/devices/pairing-codes")).toEqual([]);
     const steps = within(
       screen.getByRole("region", { name: "Pair a phone or browser" }),
     ).getAllByRole("listitem");
     expect(steps[0]!.textContent).toBe(
-      "Install Tailscale on your phone and sign in as owner@example.com.",
+      "On the phone, install Tailscale, sign in as owner@example.com and leave it on.",
     );
-    expect(steps[1]!.textContent).toBe(
-      `Scan this code or open ${ORIGIN}/pair and enter the code below. Works once, for 5 minutes.`,
-    );
+    press("Show QR code");
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(api.of("POST", "/api/devices/pairing-codes")).toMatchObject([
+      { body: { scope: "full" }, contentType: "application/json" },
+    ]);
     expect(screen.getByRole("img", { name: /QR code/ })).toBeTruthy();
     expect(screen.getByText(CODE)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy address" })).toBeTruthy();
@@ -243,14 +244,9 @@ describe("pairing a phone", () => {
     vi.useFakeTimers();
     const api = stubApi({ [`GET ${STATUS}`]: { id: 9, status: "pending" }, ...answers });
     const view = render(
-      <PairDevicePanel
-        publicOrigin={ORIGIN}
-        tailscaleLogin=""
-        canPairBrowsers
-        onUnauthorized={vi.fn()}
-        {...props}
-      />,
+      <PairDevicePanel tailscaleLogin="" canPairBrowsers onUnauthorized={vi.fn()} {...props} />,
     );
+    if (props.canPairBrowsers !== false) press("Show QR code");
     return { api, ...view, wait: (ms = 10) => act(() => vi.advanceTimersByTimeAsync(ms)) };
   }
 
@@ -411,7 +407,7 @@ describe("pairing a phone", () => {
   });
 
   it.each([
-    [429, "rate_limited", /Too many codes were made in the last hour/],
+    [429, "rate_limited", /Too many codes were made here in the last hour/],
     [403, "only_direct_session_can_pair", /was added from another browser/],
     [403, "issuer_not_allowed", /Sign in again/],
     [500, "internal", /Unable to make a code/],
@@ -427,7 +423,7 @@ describe("pairing a phone", () => {
   it("gives the host's command to a browser that may not pair another", async () => {
     const { api, wait } = panel({}, { canPairBrowsers: false });
     await wait();
-    expect(screen.getByText("sudo -u holt holt-admin pair --qr")).toBeTruthy();
+    expect(screen.getByText("holt pair")).toBeTruthy();
     expect(api.calls).toEqual([]);
   });
 });
@@ -464,7 +460,7 @@ describe("laptops that send usage", () => {
     const steps = screen.getByText("Connect a laptop").closest("details")!;
     expect(steps.open).toBe(false);
     fireEvent.click(screen.getByText("Connect a laptop"));
-    expect(steps.textContent).toContain("holt-admin pair --scope usage:push --label laptop");
+    expect(steps.textContent).toContain("holt pair --scope usage:push --label laptop");
     expect(steps.textContent).toContain(`holt usage pair ${ORIGIN}/pair`);
     expect(steps.textContent).toContain("holt usage push --dry-run");
 
@@ -503,6 +499,7 @@ describe("laptops that send usage", () => {
     press("Make a code");
     await screen.findByText(CODE);
     press("Pair a device");
+    press("Show QR code");
     await screen.findByRole("img", { name: /QR code/ });
     expect(screen.getAllByText(CODE)).toHaveLength(1);
     press("Make a code");

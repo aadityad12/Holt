@@ -58,7 +58,7 @@ type Pairing =
 function refusal(error: unknown): string {
   if (error instanceof ApiResponseError) {
     if (error.status === 429) {
-      return "Too many codes were made in the last hour. Try again later.";
+      return "Too many codes were made here in the last hour. Run holt pair on the host for another.";
     }
     if (error.detail === "only_direct_session_can_pair") {
       return "This browser was added from another browser, so it cannot add one itself.";
@@ -224,7 +224,6 @@ export function TimeLeft({ until }: { until: number }) {
 }
 
 export interface PairDevicePanelProps {
-  publicOrigin: string;
   tailscaleLogin: string;
   /** False for a browser that was itself added by a browser. */
   canPairBrowsers: boolean;
@@ -234,11 +233,11 @@ export interface PairDevicePanelProps {
 }
 
 /**
- * Pairs a phone or another browser: a QR code, and the same code to type. It makes the code as
- * it opens, so open it only where the owner asked for one.
+ * Pairs a phone or another browser: a QR code, and the same code to type. The code is made when
+ * the owner asks for it, not as this opens: its five minutes would run out while they still
+ * install Tailscale.
  */
 export function PairDevicePanel({
-  publicOrigin,
   tailscaleLogin,
   canPairBrowsers,
   onPaired,
@@ -250,13 +249,6 @@ export function PairDevicePanel({
     onPaired,
     onUnauthorized,
   });
-  useEffect(() => {
-    if (!canPairBrowsers) return undefined;
-    // Later, so that StrictMode's second mount does not use up a code.
-    const timer = setTimeout(() => void start({ scope: "full" }));
-    return () => clearTimeout(timer);
-  }, [canPairBrowsers, start]);
-
   const close =
     onClose === undefined ? null : (
       <button type="button" className="btn-quiet" onClick={onClose}>
@@ -272,7 +264,7 @@ export function PairDevicePanel({
           This browser was added from another browser. Only one that was paired on the host itself
           can add more. To pair a device from the host, run:
         </p>
-        <CopyLine text="sudo -u holt holt-admin pair --qr" what="command" />
+        <CopyLine text="holt pair" what="command" />
         <div className="pair-actions">{close}</div>
       </section>
     );
@@ -296,19 +288,25 @@ export function PairDevicePanel({
       <div className="pair-body">
         <ol className="pair-steps">
           <li>
-            Install Tailscale on your phone and sign in{" "}
+            On the phone, install Tailscale, sign in{" "}
             {tailscaleLogin === "" ? (
               "with your owner account"
             ) : (
               <>
                 as <strong>{tailscaleLogin}</strong>
               </>
-            )}
-            .
+            )}{" "}
+            and leave it on.
           </li>
           <li>
-            Scan this code or open <strong>{code?.url ?? `${publicOrigin}/pair`}</strong> and enter
-            the code below. Works once, for 5 minutes.
+            {code === null ? (
+              "When that is done, show the code here. It works once, for 5 minutes."
+            ) : (
+              <>
+                Scan the code with the phone’s camera, or open <strong>{code.url}</strong> and type
+                it in.
+              </>
+            )}
           </li>
         </ol>
         {code === null ? null : (
@@ -354,7 +352,7 @@ export function PairDevicePanel({
                 className="btn-primary"
                 onClick={() => void start({ scope: "full" })}
               >
-                {pairing.step === "idle" ? "Pair a device" : "Make a new code"}
+                {pairing.step === "idle" ? "Show QR code" : "Make a new code"}
               </button>
             )}
             {close}

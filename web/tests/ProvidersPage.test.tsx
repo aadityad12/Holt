@@ -28,8 +28,8 @@ function provider(
 }
 
 const signedOut = provider("codex", "signed_out", {
-  detail: "Not signed in. Run on the host: sudo -u agent -i, then codex login --device-auth",
-  sign_in_command: "codex login --device-auth",
+  detail: "Not signed in. On the host, run: holt providers login codex",
+  sign_in_command: "holt providers login codex",
 });
 
 const row = (name: string) => screen.getByRole("button", { name: `Check ${name}` }).closest("li")!;
@@ -61,10 +61,10 @@ describe("providers page", () => {
     stubApi({ "GET /api/providers": { providers: [provider("claude", "ready"), signedOut] } });
     show();
     await screen.findByText("Ready");
-    expect(within(row("Claude")).queryByText("sudo -u agent -i")).toBeNull();
-    expect(within(row("Codex")).getByText("sudo -u agent -i")).toBeTruthy();
+    expect(within(row("Claude")).queryByText(/holt providers login/)).toBeNull();
+    expect(within(row("Codex")).getByText("holt providers login codex")).toBeTruthy();
     fireEvent.click(within(row("Codex")).getByRole("button", { name: "Copy sign-in command" }));
-    expect(writeText).toHaveBeenCalledWith("codex login --device-auth");
+    expect(writeText).toHaveBeenCalledWith("holt providers login codex");
     expect(await screen.findByRole("button", { name: "Copied sign-in command" })).toBeTruthy();
   });
 
@@ -97,7 +97,7 @@ describe("providers page", () => {
     expect(await screen.findByText("Codex is signed in and ready.")).toBeTruthy();
     expect(within(row("Codex")).getByText("Ready")).toBeTruthy();
     expect(row("Codex").textContent).toContain("5 models");
-    expect(within(row("Codex")).queryByText("sudo -u agent -i")).toBeNull();
+    expect(within(row("Codex")).queryByText("holt providers login codex")).toBeNull();
     expect(onChanged).toHaveBeenCalledOnce();
     expect(api.of("POST", "/api/providers/codex/check")).toMatchObject([
       { body: {}, contentType: "application/json" },
@@ -120,7 +120,8 @@ describe("providers page", () => {
     show();
     await screen.findByText("Ready");
     fireEvent.click(screen.getByRole("button", { name: "Check Codex" }));
-    expect(await screen.findByText("codex login --device-auth")).toBeTruthy();
+    expect(await screen.findByText("holt providers login codex")).toBeTruthy();
+    expect(screen.getByText("Still not signed in.")).toBeTruthy();
     expect(screen.getByText("Sign in required")).toBeTruthy();
   });
 

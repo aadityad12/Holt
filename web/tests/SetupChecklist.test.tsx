@@ -34,7 +34,7 @@ const provider = (state: string, more: object = {}) => ({
 });
 const ready = { providers: [provider("ready")] };
 const signedOut = {
-  providers: [provider("signed_out", { sign_in_command: "claude auth login" })],
+  providers: [provider("signed_out", { sign_in_command: "holt providers login claude" })],
 };
 
 const model = (name: string, more: object = {}) => ({
@@ -167,17 +167,21 @@ describe("when the setup card is there", () => {
     expect(api.of("GET", "/api/setup")).toEqual([]);
   });
 
-  it("links to what is optional", async () => {
+  it("opens only the step that is next", async () => {
     show({ "GET /api/setup": setup(), "GET /api/providers": ready });
-    const links = within(await card());
-    expect(links.getByText(/phone notifications off · LaTeX for resumes on/)).toBeTruthy();
-    for (const [name, to] of [
-      ["OSS Scout", "/picks"],
-      ["Providers", "/providers"],
-      ["Devices", "/devices"],
-    ]) {
-      expect(links.getByRole("link", { name: name! }).getAttribute("href")).toBe(to);
-    }
+    await card();
+    const open = (title: string) => step(title).querySelector("details")?.open;
+    expect(open("Connect a provider")).toBeUndefined();
+    expect(open("Try a read-only task")).toBe(true);
+    expect(open("Pair your phone")).toBe(false);
+  });
+
+  it("names what is optional and not there yet", async () => {
+    show({ "GET /api/setup": setup(), "GET /api/providers": ready });
+    const shown = within(await card());
+    expect(shown.getByText("holt notifications")).toBeTruthy();
+    expect(shown.queryByText("holt add latex")).toBeNull();
+    expect(shown.getByRole("link", { name: "OSS Scout" }).getAttribute("href")).toBe("/picks");
   });
 });
 
@@ -195,13 +199,13 @@ describe("connecting a provider", () => {
       },
     });
     await card();
-    expect(within(step("Connect a provider")).getByText("claude auth login")).toBeTruthy();
-    // Once, however many providers there are.
-    expect(screen.getByText("sudo -u agent -i")).toBeTruthy();
+    expect(
+      within(step("Connect a provider")).getByText("holt providers login claude"),
+    ).toBeTruthy();
     press("Check Claude");
     expect(await screen.findByText("1 of 3")).toBeTruthy();
     expect(step("Connect a provider").dataset["done"]).toBe("true");
-    expect(screen.queryByText("claude auth login")).toBeNull();
+    expect(screen.queryByText("holt providers login claude")).toBeNull();
     expect(onProvidersChanged).toHaveBeenCalledOnce();
   });
 
@@ -212,7 +216,7 @@ describe("connecting a provider", () => {
     });
     await card();
     expect(screen.getByText(/None of these can be used yet/)).toBeTruthy();
-    expect(screen.queryByText("sudo -u agent -i")).toBeNull();
+    expect(screen.queryByText(/holt providers login/)).toBeNull();
   });
 
   it("does not claim that none is signed in when it could not tell", async () => {
@@ -349,8 +353,10 @@ describe("pairing the phone", () => {
     await card();
     expect(api.of("POST", "/api/devices/pairing-codes")).toEqual([]);
     vi.useFakeTimers();
+    press("Pair a phone");
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(api.of("POST", "/api/devices/pairing-codes")).toEqual([]);
     press("Show QR code");
-    await act(() => vi.advanceTimersByTimeAsync(0));
     await act(() => vi.advanceTimersByTimeAsync(10));
     const code = within(step("Pair your phone")).getByRole("img", { name: /QR code/ });
     expect(code).toBeTruthy();

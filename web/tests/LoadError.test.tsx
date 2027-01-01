@@ -11,7 +11,6 @@ import { LimitsPage } from "../src/components/LimitsPage.js";
 import { NewChatPage } from "../src/components/NewChatPage.js";
 import { ProjectPage } from "../src/components/ProjectPage.js";
 import { ProvidersPage } from "../src/components/ProvidersPage.js";
-import { UsageDevicesPage } from "../src/components/UsageDevicesPage.js";
 import { UsagePage } from "../src/components/UsagePage.js";
 import { WorkView } from "../src/components/WorkView.js";
 
@@ -30,7 +29,6 @@ it.each<[string, string, ReactNode]>([
   ["Usage", "/api/usage", <UsagePage onUnauthorized={no} />],
   ["Devices", "/api/devices", <DevicesPage onUnauthorized={no} />],
   ["Providers", "/api/providers", <ProvidersPage onUnauthorized={no} />],
-  ["Usage devices", "/api/usage/devices", <UsageDevicesPage onUnauthorized={no} />],
   ["Inbox", "/api/inbox", <InboxPage onUnauthorized={no} />],
   [
     "a project",

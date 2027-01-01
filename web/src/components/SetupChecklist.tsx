@@ -20,9 +20,9 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { sessionWorkPath } from "../pick-helpers.js";
-import { CopyLine, PairDevicePanel } from "./PairDevicePanel.js";
+import { PairDevicePanel } from "./PairDevicePanel.js";
 import { repoFromText } from "./ProjectChoice.js";
-import { AGENT_SHELL, needsSignIn, ProviderRow, withProvider } from "./ProvidersPage.js";
+import { needsSignIn, ProviderRow, withProvider } from "./ProvidersPage.js";
 import "../styles/setup.css";
 
 const FIRST_REPO = "sindresorhus/ky";
@@ -49,11 +49,14 @@ function Step({
   number,
   title,
   done,
+  current,
   children,
 }: {
   number: number;
   title: string;
   done: boolean;
+  /** The first step that is not done. It is open, and the ones after it open on a click. */
+  current: boolean;
   children: ReactNode;
 }) {
   return (
@@ -61,13 +64,19 @@ function Step({
       <span className="setup-mark" aria-hidden="true">
         {done ? "✓" : number}
       </span>
-      <div className="setup-step-body">
+      {done ? (
         <h3>
           {title}
-          {done ? <span className="visually-hidden"> (done)</span> : null}
+          <span className="visually-hidden"> (done)</span>
         </h3>
-        {done ? null : children}
-      </div>
+      ) : (
+        <details className="setup-step-body" open={current}>
+          <summary>
+            <h3>{title}</h3>
+          </summary>
+          {children}
+        </details>
+      )}
     </li>
   );
 }
@@ -198,7 +207,7 @@ function FirstTask({
   );
 }
 
-/** The QR code, once asked for. */
+/** How to pair the phone, once asked for. */
 function PairPhone({
   onPaired,
   onUnauthorized,
@@ -212,7 +221,6 @@ function PairPhone({
   if (devices !== null) {
     return (
       <PairDevicePanel
-        publicOrigin={devices.public_origin}
         tailscaleLogin={devices.tailscale_login}
         canPairBrowsers={devices.can_pair_browsers}
         onPaired={onPaired}
@@ -238,7 +246,7 @@ function PairPhone({
     <>
       <p>Open Holt on your phone to answer agents and approve work from anywhere.</p>
       <button type="button" className="btn-secondary" disabled={state === "loading"} onClick={open}>
-        Show QR code
+        Pair a phone
       </button>
       {state === "failed" ? (
         <p className="error-text" role="alert">
@@ -298,6 +306,7 @@ export function SetupChecklist({
   const ready = providers?.some(({ state }) => state === "ready") === true;
   const done = [ready, setup.has_completed_chat, setup.has_paired_second_device];
   const count = done.filter(Boolean).length;
+  const current = done.indexOf(false);
   // Providers that could not be read are no reason to show it once the rest is done.
   if (count === 3 || (providers === null && count === 2)) return null;
   const unknown = providers === null || providers.every(({ state }) => state === "unknown");
@@ -337,7 +346,7 @@ export function SetupChecklist({
         </p>
       )}
       <ol className="setup-steps">
-        <Step number={1} title="Connect a provider" done={ready}>
+        <Step number={1} title="Connect a provider" done={ready} current={current === 0}>
           {providers?.length === 0 ? (
             <p>
               No chat provider is set up. Add one to Holt’s config file (usually{" "}
@@ -349,10 +358,9 @@ export function SetupChecklist({
                 {unknown
                   ? "Holt could not tell whether a provider is signed in. Check one, or just try a chat."
                   : signIn
-                    ? "One is enough. On the host, open a shell as the agent, sign in, then check here:"
+                    ? "One is enough. Run its command on the host, then check here:"
                     : "None of these can be used yet. One is enough."}
               </p>
-              {signIn ? <CopyLine text={AGENT_SHELL} what="shell command" /> : null}
               {providers === null ? null : (
                 <ul className="provider-list" aria-label="Providers">
                   {providers.map((provider) => (
@@ -377,41 +385,48 @@ export function SetupChecklist({
             </Link>
           </p>
         </Step>
-        <Step number={2} title="Try a read-only task" done={setup.has_completed_chat}>
+        <Step
+          number={2}
+          title="Try a read-only task"
+          done={setup.has_completed_chat}
+          current={current === 1}
+        >
           <FirstTask
             startedId={setup.first_task_session_id}
             onStarted={() => void onStarted?.()}
             onUnauthorized={onUnauthorized}
           />
         </Step>
-        <Step number={3} title="Pair your phone" done={setup.has_paired_second_device}>
+        <Step
+          number={3}
+          title="Pair your phone"
+          done={setup.has_paired_second_device}
+          current={current === 2}
+        >
           <PairPhone
             onPaired={() => setAttempt((value) => value + 1)}
             onUnauthorized={onUnauthorized}
           />
         </Step>
       </ol>
+      {/* Whether a phone gets the alerts is not known here, so that is not said. */}
       <div className="setup-optional">
-        <p>
-          Optional: phone notifications {optional.ntfy_configured ? "on" : "off"} · LaTeX for
-          resumes {optional.latex_enabled ? "on" : "off"} · <Link to="/picks">OSS Scout</Link>{" "}
-          {optional.scout_connected ? "connected" : "not connected"}.
-          {optional.ntfy_configured && optional.latex_enabled && optional.scout_connected ? null : (
-            <>
-              {" "}
-              See <code>docs/install.md</code> in the repository.
-            </>
+        <p>Optional, whenever you like:</p>
+        <ul>
+          <li>
+            <code>holt notifications</code> on the host sets up alerts on your phone.
+          </li>
+          {optional.latex_enabled ? null : (
+            <li>
+              <code>holt add latex</code> on the host lets Applier make PDF resumes.
+            </li>
           )}
-        </p>
-        <p>
-          <Link to="/providers" className="setup-link">
-            Providers
-          </Link>{" "}
-          ·{" "}
-          <Link to="/devices" className="setup-link">
-            Devices
-          </Link>
-        </p>
+          {optional.scout_connected ? null : (
+            <li>
+              <Link to="/picks">OSS Scout</Link> finds open-source issues to work on.
+            </li>
+          )}
+        </ul>
       </div>
     </section>
   );

@@ -263,7 +263,7 @@ function ConnectLaptop({
               <LaptopCode {...code} />
               <p className="usage-note">Or make it on the host:</p>
               <pre>
-                <code>sudo -u holt holt-admin pair --scope usage:push --label laptop</code>
+                <code>holt pair --scope usage:push --label laptop</code>
               </pre>
             </li>
             <li>
@@ -456,7 +456,6 @@ export function DevicesPage({ onUnauthorized }: { onUnauthorized: () => void }) 
         {pairing && devices.data !== null ? (
           <div className="card">
             <PairDevicePanel
-              publicOrigin={devices.data.public_origin}
               tailscaleLogin={devices.data.tailscale_login}
               canPairBrowsers={devices.data.can_pair_browsers}
               onPaired={devices.reload}

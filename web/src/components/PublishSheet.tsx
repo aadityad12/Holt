@@ -545,7 +545,7 @@ export function PublishSheet({
                 )}
                 {sent.stale ? (
                   <p>
-                    Make a code on the box with <code>sudo -u holt holt-admin pair</code>, then{" "}
+                    Make a code on the box with <code>holt pair</code>, then{" "}
                     <a href="/pair">pair this browser again</a>.
                   </p>
                 ) : null}

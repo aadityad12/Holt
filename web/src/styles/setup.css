@@ -270,10 +270,18 @@
   min-width: 0;
 }
 
-.setup-step-body > h3 {
+.setup-step h3 {
   margin: 0;
   font-size: var(--text-base);
   line-height: 1.5rem;
+}
+
+.setup-step summary {
+  cursor: pointer;
+}
+
+.setup-step summary h3 {
+  display: inline;
 }
 
 .setup-step[data-done="true"] h3 {
@@ -287,18 +295,23 @@
 }
 
 .setup-optional {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.25rem 1rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--text-sm);
 }
 
-.setup-optional p {
+.setup-optional :is(p, ul) {
   margin: 0;
+}
+
+.setup-optional ul {
+  padding-left: 1.25rem;
+}
+
+/* Connecting a provider is the first step below, with the same reasons and what to do. */
+.new-chat:has(.setup-step:first-child[data-done="false"]) .new-chat-unavailable {
+  display: none;
 }
 
 /* The step above it says the same. */

@@ -85,7 +85,7 @@ for (const width of [390, 1280]) {
       route.fulfill({ contentType: "text/javascript", body: buildPairScript("/") }),
     );
     await page.goto("/pair");
-    const command = page.getByText("sudo -u holt holt-admin pair");
+    const command = page.getByText("holt pair", { exact: true });
     await expect(command).toBeHidden();
     await page.getByText("Need a new code?").click();
     await expect(command).toBeVisible();
@@ -131,6 +131,6 @@ test("pairing submits once and lets the owner retry after a network failure", as
   await page.getByRole("button", { name: "Pair" }).click();
   await expect(page.getByRole("status")).toContainText("could not check the code");
   await expect(page.getByRole("button", { name: "Pair" })).toBeEnabled();
-  await expect(page.getByText("sudo -u holt holt-admin pair")).toBeHidden();
+  await expect(page.getByText("holt pair", { exact: true })).toBeHidden();
   expect(requests).toBe(2);
 });

@@ -15,9 +15,6 @@ const STATES: Readonly<Record<ProviderReadinessState, { label: string; badge: st
   unknown: { label: "Status unavailable", badge: "badge" },
 };
 
-/** Opens the shell the sign-in commands are for. */
-export const AGENT_SHELL = "sudo -u agent -i";
-
 export const needsSignIn = (state: ProviderReadinessState): boolean =>
   state === "signed_out" || state === "sign_in_expired";
 
@@ -29,7 +26,7 @@ export function ProviderRow({
   onUnauthorized,
 }: {
   provider: ProviderStatusDto;
-  /** In the setup card, which says once how to open the shell the command is for. */
+  /** In the setup card, which says once where to run the command. */
   brief?: boolean;
   /** With the state the check found. */
   onChecked: (provider: ProviderStatusDto) => void;
@@ -57,7 +54,9 @@ export function ProviderRow({
       if (signal.aborted) return;
       const signIn = command ?? listed?.sign_in_command;
       setChecking(false);
-      setSaid({ failed: false, text: found.detail });
+      // The command below says the rest.
+      const stillOut = needsSignIn(found.state) && signIn !== undefined;
+      setSaid({ failed: false, text: stillOut ? "Still not signed in." : found.detail });
       onChecked({
         ...provider,
         state: found.state,
@@ -110,12 +109,7 @@ export function ProviderRow({
       ) : null}
       {signIn === undefined ? null : (
         <div className="provider-sign-in">
-          {brief ? null : (
-            <>
-              <p>On the host, open a shell as the agent, sign in, then check here again:</p>
-              <CopyLine text={AGENT_SHELL} what="shell command" />
-            </>
-          )}
+          {brief ? null : <p>Run this on the host, then check here again:</p>}
           <CopyLine text={signIn} what="sign-in command" />
         </div>
       )}
