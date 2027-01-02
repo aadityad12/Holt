@@ -26,16 +26,11 @@ pnpm install
 pnpm demo
 ```
 
-It builds the web app, starts Holt and prints one link:
+It builds the web app, starts Holt and prints a private sign-in link. Open it
+in a browser on the same computer. Anyone on that computer with the link can
+sign in while the demo is running.
 
-```
-Holt is running with made-up data. Nothing it does leaves this computer.
-
-  Open http://127.0.0.1:43217/demo/sign-in/…
-```
-
-Open that link in a browser on the same computer. It signs that browser in and
-opens Holt. Press Ctrl+C to stop the demo; everything it made is removed then.
+Press Ctrl+C to stop the demo and delete its data.
 pnpm may print `ELIFECYCLE Command failed` after Ctrl+C. That is pnpm's note
 about the signal; the demo stopped cleanly.
 
@@ -43,6 +38,22 @@ about the signal; the demo stopped cleanly.
 
 The demo refuses to start as `root`, `holt` or `agent`. Run it as your own user,
 in a clone of Holt.
+
+### Troubleshooting
+
+- **Wrong Node.js or pnpm version?** In the Holt folder, run `node --version`
+  and `pnpm --version`. The [README](../README.md#try-it-locally) requires
+  Node.js 22.12 or newer in the 22.x line. Switch to that version, then run
+  `corepack enable` to use the pnpm version pinned in
+  [package.json](../package.json) under `packageManager`. Check both versions
+  again, then rerun `pnpm install` and `pnpm demo`.
+- **Port already in use (`EADDRINUSE`)?** Run `pnpm demo` without `--port`
+  to let Holt pick a free port, or choose another with `pnpm demo --port 4801`.
+- **Switching browser profiles?** Open the link from the running demo's
+  terminal in the new profile. The address in the browser after sign-in
+  won't sign in another profile. If you lost the link or need a fresh one,
+  press Ctrl+C and run `pnpm demo` again. This resets the demo data and
+  invalidates the old link. Open the newly printed link in the profile you want.
 
 ## What it is
 
@@ -69,7 +80,7 @@ What would leave the computer or start a process is replaced, in
 | Publish (`ownerctl publish`)      | The real screens, then "Demo: nothing was sent"                             |
 | GitHub, Scout sync, ntfy          | Refused; Scout's data is `demo/seed/picks.toml`                             |
 | The followed pull requests        | Answers from `demo/seed/pulls.toml`                                         |
-| Tailscale sign-in                 | A one-time sign-in link for the printed address                             |
+| Tailscale sign-in                 | A private sign-in link valid for the current demo run                       |
 | Agents in the Arena               | Runs that take a few seconds and say that they are made up                  |
 | The LaTeX compiler                | A plain PDF of the document's text                                          |
 | Reading a job link in the Applier | Not opened; the role is added and waits for the posting's text              |
